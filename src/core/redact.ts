@@ -1207,10 +1207,11 @@ export function redactSecretAssignments(text: string): string {
 
 /**
  * Replace every spelling of each known URL with its redacted form. All
- * spellings of all known URLs are matched against the original text in one
- * left-to-right pass, taking the longest spelling at each position, so a
- * shorter known URL that is a prefix of a longer one (`?auth=Bearer` vs
- * `?auth=Bearer TOKEN`) cannot cut the longer match and expose its tail.
+ * spellings of all known URLs are matched against the original text, every
+ * occurrence found (overlapping ones included), and overlapping matches are
+ * merged, so a shorter known URL that overlaps a longer one (a prefix like
+ * `?auth=Bearer` vs `?auth=Bearer TOKEN`, or a `git+` spelling starting
+ * earlier) cannot cut the longer match and expose its tail.
  */
 function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
 	const replacements = new Map<string, string>();
@@ -1243,20 +1244,63 @@ function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
 		}
 	}
 	if (replacements.size === 0) return text;
-	const ordered = [...replacements.keys()].sort((a, b) => b.length - a.length);
+	// Every occurrence of every spelling (overlapping ones included) is found
+	// with a linear-time search, then overlapping matches are merged so the
+	// whole extent of each is covered whatever offset it starts at.
+	const spans: RedactionSpan[] = [];
+	for (const [spelling, replacement] of replacements) {
+		for (const start of findAllOccurrences(text, spelling))
+			spans.push({ start, end: start + spelling.length, replacement });
+	}
+	if (spans.length === 0) return text;
+	spans.sort((a, b) => a.start - b.start || b.end - a.end);
 	let result = "";
-	let i = 0;
-	while (i < text.length) {
-		const match = ordered.find((s) => text.startsWith(s, i));
-		if (match === undefined) {
-			result += text[i];
-			i += 1;
-		} else {
-			result += replacements.get(match);
-			i += match.length;
+	let pos = 0;
+	for (let i = 0; i < spans.length; ) {
+		const first = spans[i];
+		let end = first.end;
+		let replacement = first.replacement;
+		let j = i + 1;
+		while (j < spans.length && spans[j].start < end) {
+			// A match that extends past the region merges with it; the
+			// merged region is masked as a whole (fail closed).
+			if (spans[j].end > end) {
+				end = spans[j].end;
+				replacement = "***";
+			}
+			j++;
+		}
+		result += text.slice(pos, first.start) + replacement;
+		pos = end;
+		i = j;
+	}
+	return result + text.slice(pos);
+}
+
+/**
+ * Start offsets of every (possibly overlapping) occurrence of `pattern` in
+ * `text`, in O(text + pattern) time (Knuth-Morris-Pratt), so repeated-prefix
+ * inputs cannot make redaction quadratic.
+ */
+function findAllOccurrences(text: string, pattern: string): number[] {
+	const m = pattern.length;
+	const found: number[] = [];
+	if (m === 0 || m > text.length) return found;
+	const fail = new Int32Array(m);
+	for (let i = 1, k = 0; i < m; i++) {
+		while (k > 0 && pattern[i] !== pattern[k]) k = fail[k - 1];
+		if (pattern[i] === pattern[k]) k++;
+		fail[i] = k;
+	}
+	for (let i = 0, k = 0; i < text.length; i++) {
+		while (k > 0 && text[i] !== pattern[k]) k = fail[k - 1];
+		if (text[i] === pattern[k]) k++;
+		if (k === m) {
+			found.push(i - m + 1);
+			k = fail[k - 1];
 		}
 	}
-	return result;
+	return found;
 }
 
 /**

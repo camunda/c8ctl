@@ -560,11 +560,15 @@ with one plugin, `@c8ctl/sample-js-plugin`, whose `source` is
 `c8 list plugin --json`, `c8 sync plugin`,
 `c8 upgrade plugin @c8ctl/sample-js-plugin` (also with `--json`) and
 `c8 downgrade plugin @c8ctl/sample-js-plugin 0.9.0` (also with `--json`).
-Check that no c8ctl output line (npm's own `npm error` lines aside) contains
+Capture stdout and stderr unmodified (e.g. `2>err.txt >out.txt`) and check
+that no line of either stream, npm's own `npm error` lines included, contains
 `pw-SECRET`, and that `list` and `sync` show the source as
 `http://***@127.0.0.1:9/p.tgz`. Repeat with the source
 `https://127.0.0.1:9/p.tgz?auth=Bearer tok-SECRET` and check that `tok-SECRET`
-appears nowhere either.
+appears in neither stream either. Repeat once more with token-only userinfo,
+`https://tok-SECRET@127.0.0.1:9/p.tgz`, and with a query token,
+`https://127.0.0.1:9/p.tgz?token=tok-SECRET`, and check that `tok-SECRET`
+appears in neither unmodified stream.
 
 ## Phase 5: sync
 

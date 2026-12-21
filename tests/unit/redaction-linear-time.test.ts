@@ -118,6 +118,32 @@ describe("redaction runs in linear time (#1513)", () => {
 		}
 	}
 
+	test("a repeated-prefix known URL is matched in linear time", () => {
+		const base = "https://h.example/";
+		const run = (n: number) =>
+			timed(() =>
+				redactText(base.repeat(2 * n), {
+					knownUrls: [`${base.repeat(n)}?auth=CANARY`],
+				}),
+			);
+		const small = Math.max(run(1000), 1);
+		const large = Math.min(run(4000), run(4000));
+		assert.ok(
+			large < BUDGET_MS || large / small < 8,
+			`took ${Math.round(large)} ms, ${(large / small).toFixed(1)}x a quarter-size input`,
+		);
+	});
+
+	test("overlapping known URLs starting at different offsets are both covered", () => {
+		const short = "https://h.example/r.git?auth=Bearer";
+		const long = `${short} CANARY`;
+		const out = redactText(`npm error git+${long} failed`, {
+			knownUrls: [long, `git+${short}`],
+		});
+		assert.ok(!out.includes("CANARY"), out);
+		assert.ok(out.endsWith(" failed"), out);
+	});
+
 	test("the detail survives redaction unchanged", () => {
 		const detail = `x ${"-".repeat(SIZE)}`;
 		assert.strictEqual(redactText(detail), detail);
