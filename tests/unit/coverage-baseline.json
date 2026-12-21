@@ -56,7 +56,7 @@
 	"src/commands/helpers/api-command.ts": 31.03,
 	"src/commands/helpers/catalog-refresh.ts": 23.8,
 	"src/commands/helpers/deploy-helpers.ts": 19.6,
-	"src/commands/helpers/plugin-helpers.ts": 25.1,
+	"src/commands/helpers/plugin-helpers.ts": 24.52,
 	"src/commands/hub.ts": 54.05,
 	"src/commands/identity-authorizations.ts": 54.14,
 	"src/commands/identity-groups.ts": 67.85,

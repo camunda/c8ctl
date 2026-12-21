@@ -39,8 +39,10 @@ import {
 	type ExecFileSyncOptions,
 	execFileSync,
 	execSync,
+	type SpawnSyncReturns,
+	spawnSync,
 } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 export interface NpmInvocation {
@@ -69,6 +71,13 @@ interface NpmArgsWithOutput extends NpmArgs {
 interface NpmArgsWithoutOutput extends NpmArgs {
 	stdio?: ExecFileSyncOptions["stdio"];
 	stdout?: false;
+	/**
+	 * Rewrite npm's own output before it reaches the user: when set,
+	 * npm's stdout and stderr are piped instead of inherited, passed through
+	 * this function (e.g. core `redactText`), and written to this process's
+	 * streams, on success and on failure. `stdio` is then ignored.
+	 */
+	filterOutput?: (text: string) => string;
 }
 
 /** Characters that cannot be represented inside a double-quoted cmd.exe argument: quotes, line breaks and NUL. */
@@ -357,6 +366,29 @@ export function npm({
 	// an args array is combined with shell: true. execSync(commandString) takes a
 	// pre-built string instead of an array, so it is not subject to DEP0190.
 	// On POSIX, shell is false and execFileSync is used directly (no change).
+	if (!opts.stdout && opts.filterOutput) {
+		runFiltered(
+			[command, ...resolvedArgs].join(" "),
+			() =>
+				shell
+					? spawnSync([command, ...resolvedArgs].join(" "), {
+							stdio: ["inherit", "pipe", "pipe"],
+							maxBuffer: NPM_CAPTURE_MAX_BUFFER,
+							encoding: "utf-8",
+							shell: true,
+							cwd,
+						})
+					: spawnSync(command, resolvedArgs, {
+							stdio: ["inherit", "pipe", "pipe"],
+							maxBuffer: NPM_CAPTURE_MAX_BUFFER,
+							encoding: "utf-8",
+							shell: false,
+							cwd,
+						}),
+			opts.filterOutput,
+		);
+		return undefined;
+	}
 	if (shell) {
 		const cmdLine = [command, ...resolvedArgs].join(" ");
 		if (opts.stdout) {
@@ -385,4 +417,63 @@ export function npm({
 	}
 	execFileSync(command, resolvedArgs, { stdio: opts.stdio, shell: false, cwd });
 	return undefined;
+}
+
+/**
+ * Run a piped npm call and write both of its streams through `filter`, on
+ * success as well as on failure, so npm's warnings and notices still reach
+ * the user. A failure throws an error whose message is a single line
+ * (`Command failed: <npm command line>`, filtered) and carries no raw output: the unfiltered
+ * stderr must not reach the user, nor reach them twice.
+ */
+export function runFiltered(
+	commandLine: string,
+	run: () => SpawnSyncReturns<string>,
+	filter: (text: string) => string,
+): void {
+	const result = run();
+	// A spawn error (ENOBUFS past the capture limit, ENOENT, ...) means the
+	// captured streams may be truncated mid-URL, where known-URL redaction no
+	// longer matches: never print them, report only the sanitized error. A
+	// child killed by a signal may likewise stop mid-URL, so its output is
+	// withheld too.
+	if (!result.error && !result.signal) {
+		if (result.stdout) writeAllSync(1, filter(result.stdout));
+		if (result.stderr) writeAllSync(2, filter(result.stderr));
+	}
+	if (result.error) {
+		// A fresh error: the spawn error's spawnargs/path/cmd hold the raw
+		// command line, so only safe metadata is carried over.
+		const error = new Error(
+			filter(result.error.message.split("\n", 1)[0] ?? ""),
+		);
+		const code = Reflect.get(result.error, "code");
+		if (typeof code === "string") Reflect.set(error, "code", code);
+		throw error;
+	}
+	if (result.status !== 0) {
+		const error = new Error(filter(`Command failed: ${commandLine}`));
+		Reflect.set(error, "status", result.status);
+		Reflect.set(error, "signal", result.signal);
+		throw error;
+	}
+}
+
+/**
+ * Write `text` to `fd` synchronously and completely. A failed command is
+ * followed by `process.exit(1)`, which would drop output still queued on an
+ * asynchronous pipe stream, truncating npm's diagnostics. A non-blocking pipe
+ * may answer `EAGAIN`; retry until everything is written.
+ */
+function writeAllSync(fd: number, text: string): void {
+	let buffer = Buffer.from(text, "utf-8");
+	while (buffer.length > 0) {
+		try {
+			const written = writeSync(fd, buffer);
+			buffer = buffer.subarray(written);
+		} catch (error) {
+			if (Reflect.get(Object(error), "code") === "EAGAIN") continue;
+			throw error;
+		}
+	}
 }

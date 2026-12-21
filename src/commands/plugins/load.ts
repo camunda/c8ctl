@@ -17,6 +17,7 @@ import {
 	localSourceUrlOfSpec,
 	packageNameOfSpec,
 	STORE_NPM_FLAGS,
+	storeSourceUrlSpellings,
 	toNpmInstallSpec,
 } from "../helpers/plugin-helpers.ts";
 
@@ -108,7 +109,10 @@ export const loadPluginCommand = defineCommand(
 							pluginsDir,
 							...STORE_NPM_FLAGS,
 						],
-						stdio: "inherit",
+						filterOutput: (text) =>
+							redactText(text, {
+								knownUrls: storeSourceUrlSpellings(fromUrl),
+							}),
 					});
 				} catch (npmError) {
 					const raw =
@@ -166,7 +170,10 @@ export const loadPluginCommand = defineCommand(
 						pluginsDir,
 						...STORE_NPM_FLAGS,
 					],
-					stdio: "inherit",
+					filterOutput: (text) =>
+						redactText(text, {
+							knownUrls: storeSourceUrlSpellings(packageName),
+						}),
 				});
 
 				if (named === null && existingPluginNames) {

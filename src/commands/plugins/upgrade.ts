@@ -19,6 +19,7 @@ import {
 	pluginSourceUrlSpellings,
 	resolveInstallTarget,
 	STORE_NPM_FLAGS,
+	storeSourceUrlSpellings,
 	stripVersionSuffix,
 	toNpmInstallSpec,
 	unpinnedSource,
@@ -108,7 +109,10 @@ export const upgradePluginCommand = defineCommand(
 						pluginsDir,
 						...STORE_NPM_FLAGS,
 					],
-					stdio: "inherit",
+					filterOutput: (text) =>
+						redactText(text, {
+							knownUrls: storeSourceUrlSpellings(installTarget),
+						}),
 				});
 			} catch (npmError) {
 				// npm's `Command failed: npm install <source>` quotes the raw
@@ -116,7 +120,7 @@ export const upgradePluginCommand = defineCommand(
 				throw new Error(
 					redactText(
 						npmError instanceof Error ? npmError.message : String(npmError),
-						{ knownUrls: pluginSourceUrlSpellings(installTarget) },
+						{ knownUrls: storeSourceUrlSpellings(installTarget) },
 					),
 				);
 			}
