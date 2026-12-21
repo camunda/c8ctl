@@ -307,7 +307,7 @@ test("redactArgv keeps URL credentials out when the query contains `=`", async (
 				`${argv.join(" ")} leaked ${leak}: ${out}`,
 			);
 		}
-		assert.ok(out.includes("example.com"), out);
+		assert.match(out, /\/\/\*\*\*@example\.com\/x\?<redacted>/);
 	}
 	assert.deepStrictEqual(redactArgv([`-u${url}`]), [
 		"-uhttps://***@example.com/x?<redacted>",
