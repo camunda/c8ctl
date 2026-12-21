@@ -22,7 +22,7 @@ import {
 	type McpConfigPlan,
 	writeMcpConfig,
 } from "../../src/utils/command-local/mcp-install-helpers.ts";
-import { c8, c8WithOptions, parseJson } from "../utils/cli.ts";
+import { c8, c8WithOptions, cliEntry, parseJson } from "../utils/cli.ts";
 import { isRecord } from "../utils/guards.ts";
 import { asyncSpawn } from "../utils/spawn.ts";
 
@@ -861,21 +861,21 @@ test("MCP help and shell completions expose target selection and uninstall", asy
 	}
 });
 
-const SRC_CLI = resolve(import.meta.dirname, "../../src/index.ts");
 const DIST_CLI = resolve(import.meta.dirname, "../../dist/index.js");
 
 // The installed orchestration entry spawns `<node> <cli-entry> mcp-proxy`:
 // if the entry path the installer writes does not match the layout the CLI
 // actually runs from (source checkout vs. bundled dist), every harness
 // config c8ctl writes is dead on arrival. Pin the entry for both layouts.
-test("orchestration entry points at the source CLI entry when running from src", async (t) => {
+test("orchestration entry points at the CLI entry the test helper runs", async (t) => {
+	// The helper runs src/ or, with C8CTL_TEST_CLI=dist, the compiled entry.
 	const s = sandbox(t);
 	const result = await s.run("mcp", "install", "cursor");
 	assert.equal(result.status, 0, result.stderr);
 	assert.deepEqual(serversAt(s.paths.cursor, "cursor").camunda, {
 		type: "stdio",
 		command: process.execPath,
-		args: [realpathSync(SRC_CLI), "mcp-proxy", "--profile", "local"],
+		args: [realpathSync(cliEntry()), "mcp-proxy", "--profile", "local"],
 		env: { C8CTL_DATA_DIR: s.env.C8CTL_DATA_DIR },
 	});
 });
