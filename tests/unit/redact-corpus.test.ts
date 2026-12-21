@@ -234,6 +234,42 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 	},
 	{
 		fn: redactRequestUrl,
+		input: "https://host.example/api;token=CANARYa/CANARYtail",
+		expected: "https://host.example/api;token=***",
+		source: "#1644: matrix secret value with a '/' suffix stays masked",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://host.example/api&token=CANARY/x",
+		expected: "https://host.example/api&token=***",
+		source: "#1644: '&token=' in a path is masked",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://host.example;token=CANARY/x",
+		expected: "https://host.example;token=***/",
+		source: "#1644: matrix-like authority parameter is masked",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://bad host/password=CANARY",
+		expected: "https://bad host/password=***",
+		source: "#1644: parser-rejected URL masks password= in its path",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "password=CANARY",
+		expected: "password=***",
+		source: "#1644: non-URL value masks password=",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "data:text/plain,password=CANARY",
+		expected: "data:text/plain,password=***",
+		source: "#1644: data: value masks password=",
+	},
+	{
+		fn: redactRequestUrl,
 		input: "user:pw@host.example",
 		expected: "***@host.example",
 		source: "scheme-less request URL keeps its host",

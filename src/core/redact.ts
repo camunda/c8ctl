@@ -266,9 +266,14 @@ function maskPathParams(path: string): string {
  */
 export function redactRequestUrl(url: string): string {
 	// The WHATWG parser removes tabs and line breaks anywhere in a URL.
-	const clean = sanitizeTerminalText(url)
-		.replace(/[\t\n\r]/g, "")
-		.trim();
+	// Secret-named parameters are masked textually first, wherever they sit
+	// (authority, path, query, a value the parser rejects or a non-URL), so
+	// the structural pass below can only mask more, never expose one.
+	const clean = maskSecretAssignments(
+		sanitizeTerminalText(url)
+			.replace(/[\t\n\r]/g, "")
+			.trim(),
+	);
 	const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(clean);
 	const isUrl =
 		scheme !== null &&
@@ -304,6 +309,20 @@ export function redactRequestUrl(url: string): string {
 		}
 	}
 	return redactSchemelessAddress(clean);
+}
+
+/**
+ * `text` with the value of every secret-named `name=value` masked, whatever
+ * precedes the name (`?`, `&`, `;`, `/`, `,`, `:` or the start). A value runs
+ * to the next `&`, `;`, `#`, `?` or `@` (left to the structural checks): a `/`
+ * inside it (`;token=a/b`) does not end it.
+ */
+function maskSecretAssignments(text: string): string {
+	return text.replace(
+		/(^|[^A-Za-z0-9_.%~+-])([A-Za-z0-9_.%~+-]+)=([^&;#@?]*)/g,
+		(match, lead: string, name: string) =>
+			isSecretParamName(name) ? `${lead}${name}=***` : match,
+	);
 }
 
 /** A parsed URL with userinfo, query values and fragment redacted. */
