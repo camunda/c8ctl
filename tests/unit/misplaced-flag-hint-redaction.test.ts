@@ -1,0 +1,135 @@
+/**
+ * #1440: the "Did you mean" hint for a flag placed before the command must
+ * not echo credentials from argv (URL userinfo, secret query values, secret
+ * flag values), in text or JSON output, and must strip terminal control
+ * sequences before redacting.
+ */
+import assert from "node:assert";
+import { test } from "node:test";
+import { c8 } from "../utils/cli.ts";
+
+const PW = "dummyPw1440";
+
+async function hint(...args: string[]): Promise<string> {
+	const r = await c8(...args);
+	assert.notStrictEqual(r.status, 0);
+	return r.stdout + r.stderr;
+}
+
+test("--from URL userinfo is redacted in the hint", async () => {
+	const out = await hint(
+		"--from",
+		`https://user:${PW}@127.0.0.1:9/p.tgz`,
+		"load",
+		"plugin",
+	);
+	assert.match(
+		out,
+		/Did you mean: c8ctl load plugin --from https:\/\/\*\*\*@127\.0\.0\.1:9\/p\.tgz/,
+	);
+	assert.ok(!out.includes(PW), out);
+});
+
+test("--from URL userinfo is redacted in the JSON message", async () => {
+	const out = await hint(
+		"--json",
+		"--from",
+		`https://user:${PW}@127.0.0.1:9/p.tgz`,
+		"load",
+		"plugin",
+	);
+	assert.match(out, /"message":.*Did you mean/);
+	assert.ok(!out.includes(PW), out);
+});
+
+test("--baseUrl userinfo is redacted in the hint", async () => {
+	const out = await hint(
+		"--baseUrl",
+		`http://user:${PW}@127.0.0.1:9`,
+		"add",
+		"profile",
+		"x",
+	);
+	assert.match(out, /--baseUrl http:\/\/\*\*\*@127\.0\.0\.1:9/);
+	assert.ok(!out.includes(PW), out);
+});
+
+test("--clientSecret value is printed as ***", async () => {
+	const out = await hint(
+		"--clientSecret",
+		PW,
+		"add",
+		"profile",
+		"x",
+		"--baseUrl",
+		"http://127.0.0.1:9",
+	);
+	assert.match(
+		out,
+		/Did you mean: c8ctl add profile x --baseUrl http:\/\/127\.0\.0\.1:9 --clientSecret \*\*\*/,
+	);
+	assert.ok(!out.includes(PW), out);
+});
+
+test("--clientSecret=value is printed as --clientSecret=***", async () => {
+	const out = await hint(
+		`--clientSecret=${PW}`,
+		"add",
+		"profile",
+		"x",
+		"--baseUrl",
+		"http://127.0.0.1:9",
+	);
+	assert.match(out, /--clientSecret=\*\*\*/);
+	assert.ok(!out.includes(PW), out);
+});
+
+test("secret query values are redacted", async () => {
+	const out = await hint(
+		"--from",
+		`https://127.0.0.1:9/p.tgz?token=${PW}`,
+		"load",
+		"plugin",
+	);
+	assert.match(out, /Did you mean/);
+	assert.ok(!out.includes(PW), out);
+});
+
+test("control sequences are stripped before redacting", async () => {
+	const out = await hint(
+		"--baseUrl",
+		`http://user:x\u001b[31m${PW}@127.0.0.1:9`,
+		"add",
+		"profile",
+		"x",
+	);
+	assert.match(out, /Did you mean/);
+	assert.ok(!out.includes(PW), out);
+	assert.ok(!out.includes("\u001b[31m"), out);
+});
+
+test("redactArgv masks secret flag values and URL credentials", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	assert.deepStrictEqual(
+		redactArgv([
+			"add",
+			"profile",
+			"--clientSecret",
+			PW,
+			`--password=${PW}`,
+			`--baseUrl=http://u:${PW}@h.example`,
+			"--limit",
+			"5",
+		]),
+		[
+			"add",
+			"profile",
+			"--clientSecret",
+			"***",
+			"--password=***",
+			"--baseUrl=http://***@h.example/",
+			"--limit",
+			"5",
+		],
+	);
+});

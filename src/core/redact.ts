@@ -1525,6 +1525,42 @@ export function redactField(
 }
 
 /**
+ * Command-line tokens (e.g. a suggested command line) safe to print (#1440): terminal
+ * control sequences are stripped first, then the value of a credential flag
+ * (`--clientSecret x`, `--password=x`) becomes `***` and every other token
+ * is redacted by its shape (URL userinfo and secret query values masked).
+ */
+export function redactArgv(tokens: readonly string[]): string[] {
+	const out: string[] = [];
+	let secretNext = false;
+	for (const raw of tokens) {
+		const token = sanitizeTerminalText(raw);
+		if (secretNext) {
+			secretNext = false;
+			out.push("***");
+			continue;
+		}
+		const flag = /^--?([^=]+)(=?)/.exec(token);
+		if (flag && isSecretKeyName(flag[1])) {
+			if (flag[2]) {
+				out.push(`${token.slice(0, flag[0].length)}***`);
+			} else {
+				out.push(token);
+				secretNext = true;
+			}
+			continue;
+		}
+		if (flag?.[2]) {
+			const head = token.slice(0, flag[0].length);
+			out.push(head + redactField(token.slice(head.length), flag[1]));
+			continue;
+		}
+		out.push(redactField(token));
+	}
+	return out;
+}
+
+/**
  * JSON-like data (a log event) with every string redacted by `redactField`.
  * Plain objects and arrays are copied, `Error`s (also nested) are copied by
  * `redactError` so their message, stack and cause survive, other values

@@ -28,6 +28,7 @@
  */
 
 import { parseArgs } from "node:util";
+import { redactArgv, sanitizeTerminalText } from "../core/index.ts";
 import {
 	COMMAND_REGISTRY_BY_VERB,
 	type FlagDef,
@@ -737,7 +738,7 @@ function suggestOrder({
 				...moved,
 				...remaining.slice(cut),
 			];
-			return `c8ctl ${corrected.map(display).join(" ")}`;
+			return `c8ctl ${redactArgv(corrected).map(display).join(" ")}`;
 		}
 	}
 	return undefined;
@@ -758,7 +759,9 @@ export function describeMisplacedFlags({
 	pluginFlags: Record<string, TypedFlagDefs>;
 }): string {
 	const names = misplaced.map((m) =>
-		m.token.startsWith("--") ? `--${m.name}` : `-${m.name}`,
+		sanitizeTerminalText(
+			m.token.startsWith("--") ? `--${m.name}` : `-${m.name}`,
+		),
 	);
 	const list = names.join(", ");
 	const head =
