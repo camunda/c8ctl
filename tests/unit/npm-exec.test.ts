@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 /**
  * Unit tests for the cross-platform npm invocation helper (#484).
  *
@@ -467,30 +468,40 @@ describe("npm filterOutput", async () => {
 	});
 });
 
-describe("npm filterOutput on success", async () => {
-	const { npm } = await import("../../src/utils/shared/npm-exec.ts");
-	test("forwards npm's stderr through the filter when npm exits 0", (t) => {
-		const errWrites: string[] = [];
-		const outWrites: string[] = [];
-		t.mock.method(process.stderr, "write", (chunk: string) => {
-			errWrites.push(String(chunk));
-			return true;
-		});
-		t.mock.method(process.stdout, "write", (chunk: string) => {
-			outWrites.push(String(chunk));
-			return true;
-		});
-		try {
-			npm({
-				args: ["--version", "--loglevel=info"],
-				filterOutput: (s) => s.replaceAll("npm info", "FILTERED"),
-			});
-		} finally {
-			t.mock.restoreAll();
-		}
-		const err = errWrites.join("");
-		assert.match(err, /FILTERED/, err);
-		assert.ok(!err.includes("npm info"), err);
-		assert.match(outWrites.join(""), /\d+\.\d+\.\d+/);
+describe("npm filterOutput output", () => {
+	const moduleUrl = new URL(
+		"../../src/utils/shared/npm-exec.ts",
+		import.meta.url,
+	).href;
+	const runChild = (body: string) =>
+		spawnSync(
+			process.execPath,
+			[
+				"--experimental-strip-types",
+				"--input-type=module",
+				"-e",
+				`const { npm } = await import(${JSON.stringify(moduleUrl)});\n${body}`,
+			],
+			{ encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 },
+		);
+
+	test("forwards npm's stderr through the filter when npm exits 0", () => {
+		const r = runChild(
+			`npm({ args: ["--version", "--loglevel=info"], filterOutput: (s) => s.replaceAll("npm info", "FILTERED") });`,
+		);
+		assert.equal(r.status, 0, r.stderr);
+		assert.match(r.stderr, /FILTERED/, r.stderr);
+		assert.ok(!r.stderr.includes("npm info"), r.stderr);
+		assert.match(r.stdout, /\d+\.\d+\.\d+/);
+	});
+
+	test("flushes all filtered output to a pipe before process.exit after a failure", () => {
+		const r = runChild(
+			`try { npm({ args: ["--loglevel=silly", "install", "--no-save", "--offline", "c8ctl-no-such-package-xyz"], filterOutput: (s) => s.replaceAll("silly", "SILLY") }); } catch { process.stderr.write("\\nEND-MARKER"); process.exit(1); }`,
+		);
+		assert.equal(r.status, 1, r.stderr);
+		assert.ok(r.stderr.includes("SILLY"), r.stderr.slice(0, 500));
+		assert.ok(!/\bsilly\b/.test(r.stderr), r.stderr.slice(0, 500));
+		assert.ok(r.stderr.endsWith("END-MARKER"), r.stderr.slice(-500));
 	});
 });

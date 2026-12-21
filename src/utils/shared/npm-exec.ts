@@ -42,7 +42,7 @@ import {
 	type SpawnSyncReturns,
 	spawnSync,
 } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 export interface NpmInvocation {
@@ -432,8 +432,8 @@ function runFiltered(
 	filter: (text: string) => string,
 ): void {
 	const result = run();
-	if (result.stdout) process.stdout.write(filter(result.stdout));
-	if (result.stderr) process.stderr.write(filter(result.stderr));
+	if (result.stdout) writeAllSync(1, filter(result.stdout));
+	if (result.stderr) writeAllSync(2, filter(result.stderr));
 	if (result.error) {
 		result.error.message = filter(result.error.message.split("\n", 1)[0] ?? "");
 		throw result.error;
@@ -443,5 +443,24 @@ function runFiltered(
 		Reflect.set(error, "status", result.status);
 		Reflect.set(error, "signal", result.signal);
 		throw error;
+	}
+}
+
+/**
+ * Write `text` to `fd` synchronously and completely. A failed command is
+ * followed by `process.exit(1)`, which would drop output still queued on an
+ * asynchronous pipe stream, truncating npm's diagnostics. A non-blocking pipe
+ * may answer `EAGAIN`; retry until everything is written.
+ */
+function writeAllSync(fd: number, text: string): void {
+	let buffer = Buffer.from(text, "utf-8");
+	while (buffer.length > 0) {
+		try {
+			const written = writeSync(fd, buffer);
+			buffer = buffer.subarray(written);
+		} catch (error) {
+			if (Reflect.get(Object(error), "code") === "EAGAIN") continue;
+			throw error;
+		}
 	}
 }
