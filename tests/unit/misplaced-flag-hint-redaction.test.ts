@@ -313,3 +313,48 @@ test("redactArgv keeps URL credentials out when the query contains `=`", async (
 		"-uhttps://***@example.com/x?<redacted>",
 	]);
 });
+
+test("redactArgv masks attached and clustered -H header values", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	for (const argv of [
+		["-HAuthorization: Bearer CANARY"],
+		["-H=Authorization: Bearer CANARY"],
+		["-qH", "Authorization: Bearer CANARY"],
+	]) {
+		const out = redactArgv(argv).join(" ");
+		assert.ok(!out.includes("CANARY"), `${argv.join(" ")} leaked: ${out}`);
+	}
+});
+
+test("redactArgv scans a short cluster past `=` for sensitive aliases", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const opts = { sensitiveShorts: ["s"] };
+	assert.deepStrictEqual(redactArgv(["-q=s", "CANARY"], opts), [
+		"-q***",
+		"***",
+	]);
+	const out = redactArgv(["-q=sCANARY"], opts).join(" ");
+	assert.ok(!out.includes("CANARY"), out);
+	assert.deepStrictEqual(
+		redactArgv(["--clientSecret", "-q=s", "CANARY"], opts),
+		["--clientSecret", "***", "***"],
+	);
+});
+
+test("redactArgv redacts credentials in a malformed long-option token", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const token = "--https://alice:CANARY@example.com/x?token=QCANARY";
+	const out = redactArgv([token]).join(" ");
+	for (const leak of ["alice", "CANARY"]) {
+		assert.ok(!out.includes(leak), `leaked ${leak}: ${out}`);
+	}
+});
+
+test("a malformed long-option URL is redacted in the text and JSON hint", async () => {
+	const token = "--https://alice:CANARY@example.com/x?token=QCANARY";
+	for (const pre of [[], ["--json"]]) {
+		const out = await hint(...pre, "--from", token, "load", "plugin");
+		assert.match(out, /--https:\/\/\*\*\*@example\.com/);
+		assert.ok(!out.includes("CANARY") && !out.includes("alice"), out);
+	}
+});

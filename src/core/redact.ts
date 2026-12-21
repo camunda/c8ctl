@@ -1539,13 +1539,19 @@ export function redactArgv(
 ): string[] {
 	// Short aliases of credential flags, from the command's flag definitions:
 	// a single-character name cannot be classified by its spelling.
+	// The built-in header alias always counts: its value may be
+	// `Authorization: …`.
 	const shorts = new Set(options.sensitiveShorts ?? []);
+	shorts.add("H");
 	const out: string[] = [];
 	let secretNext = false;
 	// Whether `token` is a credential flag still waiting for its value: a
 	// valueless sensitive flag (`--clientSecret`, `-s`) or a short cluster
 	// ending in a sensitive alias (`-qs`, `-rus`).
 	const leavesValuePending = (token: string): boolean => {
+		if (/^-[^-]/.test(token) && shorts.has(token[token.length - 1])) {
+			return true;
+		}
 		const flag = /^--?([^=]+)(=?)/.exec(token);
 		if (flag === null || flag[2]) return false;
 		if (isSecretKeyName(flag[1]) || SENSITIVE_ARGV_FLAGS.has(flag[1])) {
@@ -1571,9 +1577,10 @@ export function redactArgv(
 		// first option letter and mask the rest; if the cluster ends in a
 		// sensitive alias, its value may be the next token, so mask that too.
 		if (/^-[^-]/.test(token)) {
-			const end = token.includes("=") ? token.indexOf("=") : token.length;
+			// Scan the whole cluster, `=` included: lenient parsing reads
+			// option letters after an `=` too (`-q=s`, `-q=sVALUE`).
 			let at = -1;
-			for (let i = 1; i < end; i++) {
+			for (let i = 1; i < token.length; i++) {
 				if (shorts.has(token[i])) {
 					at = i;
 					break;
@@ -1587,7 +1594,8 @@ export function redactArgv(
 				} else {
 					out.push(`${token.slice(0, 2)}***`);
 				}
-				secretNext = leavesValuePending(token);
+				// Ends in a sensitive alias: its value may be the next token.
+				secretNext = shorts.has(token[token.length - 1]);
 				continue;
 			}
 			// No credential alias: everything after the first option letter
@@ -1601,6 +1609,17 @@ export function redactArgv(
 			}
 		}
 		const flag = /^--?([^=]+)(=?)/.exec(token);
+		// A malformed long option (`--https://u:p@host/?token=x`): its "name"
+		// is not a flag name, so splitting at `=` would print the URL's
+		// credentials as the name. Redact everything after the dashes as one
+		// value.
+		if (flag !== null && !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(flag[1])) {
+			const dashes = token.startsWith("--") ? 2 : 1;
+			const rest = token.slice(dashes);
+			const red = redactField(rest);
+			out.push(token.slice(0, dashes) + red);
+			continue;
+		}
 		const sensitive =
 			flag !== null &&
 			(isSecretKeyName(flag[1]) ||
