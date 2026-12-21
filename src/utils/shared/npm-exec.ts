@@ -435,8 +435,14 @@ function runFiltered(
 	if (result.stdout) writeAllSync(1, filter(result.stdout));
 	if (result.stderr) writeAllSync(2, filter(result.stderr));
 	if (result.error) {
-		result.error.message = filter(result.error.message.split("\n", 1)[0] ?? "");
-		throw result.error;
+		// A fresh error: the spawn error's spawnargs/path/cmd hold the raw
+		// command line, so only safe metadata is carried over.
+		const error = new Error(
+			filter(result.error.message.split("\n", 1)[0] ?? ""),
+		);
+		const code = Reflect.get(result.error, "code");
+		if (typeof code === "string") Reflect.set(error, "code", code);
+		throw error;
 	}
 	if (result.status !== 0) {
 		const error = new Error(filter(`Command failed: ${commandLine}`));

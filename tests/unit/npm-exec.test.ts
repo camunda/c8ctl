@@ -439,35 +439,6 @@ describe("hardenInstallArgs (#551 — audit hang on file: deps)", () => {
 	});
 });
 
-describe("npm filterOutput", async () => {
-	const { npm } = await import("../../src/utils/shared/npm-exec.ts");
-	test("pipes npm's output through the filter and trims the error message", (t) => {
-		const writes: string[] = [];
-		t.mock.method(process.stderr, "write", (chunk: string) => {
-			writes.push(String(chunk));
-			return true;
-		});
-		t.mock.method(process.stdout, "write", (chunk: string) => {
-			writes.push(String(chunk));
-			return true;
-		});
-		let thrown: unknown;
-		try {
-			npm({
-				args: ["no-such-command-SECRET"],
-				filterOutput: (s) => s.replaceAll("SECRET", "***"),
-			});
-		} catch (e) {
-			thrown = e;
-		}
-		t.mock.restoreAll();
-		assert.ok(thrown instanceof Error);
-		assert.ok(!thrown.message.includes("\n"), thrown.message);
-		const all = writes.join("");
-		assert.ok(!all.includes("SECRET"), all);
-	});
-});
-
 describe("npm filterOutput output", () => {
 	const moduleUrl = new URL(
 		"../../src/utils/shared/npm-exec.ts",
@@ -484,6 +455,25 @@ describe("npm filterOutput output", () => {
 			],
 			{ encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 },
 		);
+
+	test("masks npm's output and the error when npm fails", () => {
+		const r = runChild(
+			`try { npm({ args: ["no-such-command-SECRET"], filterOutput: (s) => s.replaceAll("SECRET", "***") }); } catch (e) { process.stdout.write("\\nMSG:" + JSON.stringify(e.message)); }`,
+		);
+		assert.equal(r.status, 0, r.stderr);
+		const all = r.stdout + r.stderr;
+		assert.ok(!all.includes("SECRET"), all);
+		assert.ok(all.includes("no-such-command-***"), all);
+		const msg = JSON.parse(r.stdout.split("MSG:")[1] ?? '""');
+		assert.ok(!msg.includes("\n"), msg);
+	});
+
+	test("a spawn error carries no unfiltered metadata", () => {
+		const r = runChild(
+			`process.env.PATH = ""; process.env.npm_execpath = ""; try { npm({ args: ["install", "SECRET"], filterOutput: (s) => s.replaceAll("SECRET", "***") }); } catch (e) { const { inspect } = await import("node:util"); process.stdout.write("ERR:" + inspect(e, { showHidden: true, depth: 5 })); }`,
+		);
+		assert.ok(!r.stdout.includes("SECRET"), r.stdout);
+	});
 
 	test("forwards npm's stderr through the filter when npm exits 0", () => {
 		const r = runChild(
