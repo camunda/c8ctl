@@ -8,7 +8,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,9 +69,23 @@ describe("deploy prints a rejection detail without credentials in full", () => {
 	let server: Server;
 	let port = 0;
 	let dir = "";
+	let requests: {
+		method?: string;
+		url?: string;
+		type?: string;
+		body: string;
+	}[] = [];
 	before(async () => {
 		dir = mkdtempSync(join(tmpdir(), "c8ctl-deploy-detail-redaction-"));
-		server = createServer((_req, res) => {
+		server = createServer(async (req, res) => {
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(Buffer.from(chunk));
+			requests.push({
+				method: req.method,
+				url: req.url,
+				type: req.headers["content-type"],
+				body: Buffer.concat(chunks).toString("utf8"),
+			});
 			res.writeHead(400, { "content-type": "application/problem+json" });
 			res.end(
 				JSON.stringify({
@@ -94,6 +108,7 @@ describe("deploy prints a rejection detail without credentials in full", () => {
 
 	for (const mode of ["text", "--json", "--verbose"]) {
 		test(mode, async () => {
+			requests = [];
 			const result = await c8WithOptions(
 				{
 					env: {
@@ -129,6 +144,23 @@ describe("deploy prints a rejection detail without credentials in full", () => {
 			assert.match(out, /ERROR: Missing job type/);
 			assert.match(out, /invalid recipient ops@example\.com/);
 			assert.match(out, /service-tasks\//);
+			// The CLI sent the deployment: a multipart POST carrying the BPMN.
+			const deploys = requests.filter((r) => r.method === "POST");
+			assert.equal(deploys.length, 1, JSON.stringify(requests));
+			const [deploy] = deploys;
+			assert.equal(deploy.url, "/v2/deployments");
+			assert.match(deploy.type ?? "", /^multipart\/form-data; *boundary=/);
+			assert.match(deploy.body, /filename="simple\.bpmn"/);
+			assert.ok(
+				deploy.body.includes(readFileSync(BPMN, "utf8").trim()),
+				deploy.body,
+			);
+			if (mode === "text") {
+				// The rejection lines are errors: on stderr, never on stdout.
+				assert.match(result.stderr, /ERROR: Missing job type/);
+				assert.match(result.stderr, /invalid recipient ops@example\.com/);
+				assert.ok(!result.stdout.includes("ERROR:"), result.stdout);
+			}
 			if (mode === "--json") {
 				// The structured error record carries the full, unformatted detail.
 				const records = result.stderr
