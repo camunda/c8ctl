@@ -388,12 +388,23 @@ function needsPlugins(
 	isDryRun: boolean,
 ): boolean {
 	if (verb === undefined || !PLUGIN_FREE_VERBS.has(verb)) return true;
+	let afterTerminator = false;
 	for (const token of rest) {
-		if (token === "--") break;
-		if (token === "--help" || token === "-h") return true;
+		if (token === "--") {
+			afterTerminator = true;
+			continue;
+		}
+		if (!afterTerminator && (token === "--help" || token === "-h")) return true;
+		// The resource may follow the option terminator
+		// (`list -- plugin`); loading plugins needlessly is only slower.
 		if (token === "plugin" || token === "plugins") return true;
 	}
-	return !isDryRun && staleCompletionShells().length > 0;
+	if (isDryRun) return false;
+	// `cluster-api refresh` / `hub refresh` regenerate installed completion
+	// scripts after changing the catalog, so the scripts must list plugins.
+	if ((verb === "cluster-api" || verb === "hub") && rest.includes("refresh"))
+		return true;
+	return staleCompletionShells().length > 0;
 }
 
 /**
@@ -485,15 +496,18 @@ async function main() {
 	// a built-in or plugin command always wins over an extension name).
 	// Plugins are loaded on demand: a built-in command that never consults
 	// them skips loading them, a large share of start-up (#1627).
-	if (needsPlugins(stage1.verb, stage1.rest, c8ctl.dryRun ?? false)) {
-		await loadInstalledPlugins();
-	}
+	// Extensions load first: the completion stamp the staleness check in
+	// `needsPlugins` compares includes the installed extensions, and loading
+	// them only reads their cache (name collisions are checked lazily).
 	loadInstalledExtensions({
 		onProgress: (event) => {
 			if (event.type === "warning")
 				getLogger(c8ctl.outputMode).warn(event.message);
 		},
 	});
+	if (needsPlugins(stage1.verb, stage1.rest, c8ctl.dryRun ?? false)) {
+		await loadInstalledPlugins();
+	}
 
 	// Only global flags may precede the command. A command-specific flag
 	// there would also make stage 1 mistake the flag's value for the verb

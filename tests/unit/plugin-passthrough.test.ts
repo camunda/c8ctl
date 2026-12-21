@@ -381,6 +381,23 @@ describe("Passthrough plugin contract (#366)", () => {
 			);
 		});
 
+		test("a plugin resource after the option terminator loads plugins (#1627)", async () => {
+			const result = await c8("--json", "list", "--", "plugin");
+			assert.ok(
+				result.stderr.includes('"status":"warning"'),
+				`expected plugin load diagnostics for list -- plugin. stderr: ${result.stderr}`,
+			);
+		});
+
+		test("cluster-api refresh loads plugins, as it regenerates completions (#1627)", async () => {
+			// The refresh may fail without a cluster; plugins load before it runs.
+			const result = await c8("--json", "cluster-api", "refresh");
+			assert.ok(
+				result.stderr.includes('"status":"warning"'),
+				`expected plugin load diagnostics for cluster-api refresh. stderr: ${result.stderr}`,
+			);
+		});
+
 		test("a command declaring both passthrough:true AND flags is rejected and unreachable", async () => {
 			// The fixture's `bad-passthrough-with-flags` command violates the
 			// mutual-exclusion rule. After load-time validation it must NOT
