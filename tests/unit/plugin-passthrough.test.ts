@@ -384,7 +384,7 @@ describe("Passthrough plugin contract (#366)", () => {
 		for (const args of [
 			["-h", "deploy"],
 			["--help", "list"],
-			["list", "pi", "-vh"],
+			["list", "pi", "-qh"],
 			["list", "pi", "-hv"],
 		]) {
 			test(`help as ${args.join(" ")} loads plugins and reports validation diagnostics (#1627)`, async () => {
@@ -561,7 +561,7 @@ describe("Passthrough plugin contract (#366)", () => {
 		for (const args of [
 			["-h", "deploy"],
 			["--help", "list"],
-			["list", "pi", "-vh"],
+			["list", "pi", "-qh"],
 			["list", "pi", "-hv"],
 		]) {
 			test(`help as ${args.join(" ")} reports the duplicate at load time (#1627)`, async () => {
