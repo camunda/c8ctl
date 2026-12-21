@@ -151,11 +151,11 @@ test("a valueless credential flag keeps the next credential redacted", async () 
 	const { redactArgv } = await import("../../src/core/index.ts");
 	assert.deepStrictEqual(
 		redactArgv(["--clientSecret", "--password", PW, "--limit", "5"]),
-		["--clientSecret", "--password", "***", "--limit", "5"],
+		["--clientSecret", "***", "***", "--limit", "5"],
 	);
 	assert.deepStrictEqual(redactArgv(["--clientSecret", `--password=${PW}`]), [
 		"--clientSecret",
-		"--password=***",
+		"***",
 	]);
 });
 
@@ -184,4 +184,41 @@ test("--header value is redacted in the text and JSON hint", async () => {
 		assert.match(out, /Did you mean/);
 		assert.ok(!out.includes(PW), out);
 	}
+});
+
+test("a dash-prefixed credential value is masked, not taken for a flag", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	for (const value of [`-${PW}`, "-keep-this-secret"]) {
+		const out = redactArgv(["--password", value, "--limit", "5"]);
+		assert.deepStrictEqual(out.slice(0, 2), ["--password", "***"]);
+		assert.ok(!out.join(" ").includes(value), out.join(" "));
+	}
+});
+
+test("a dash-prefixed password is redacted in the hint", async () => {
+	const out = await hint(
+		"--baseUrl",
+		"http://127.0.0.1:9",
+		"add",
+		"profile",
+		"x",
+		"--password",
+		"-keep-this-secret",
+	);
+	assert.ok(!out.includes("keep-this-secret"), out);
+});
+
+test("short aliases of credential flags are redacted", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const opts = { sensitiveShorts: ["s", "H"] };
+	assert.deepStrictEqual(
+		redactArgv(["--region", "eu", "secure", "-s", PW], opts),
+		["--region", "eu", "secure", "-s", "***"],
+	);
+	assert.deepStrictEqual(
+		redactArgv([`-s${PW}`, `-s=${PW}`, "-r", "eu"], opts),
+		["-s***", "-s=***", "-r", "eu"],
+	);
+	// Without the command's definitions a short alias is not a credential.
+	assert.deepStrictEqual(redactArgv(["-r", "eu"]), ["-r", "eu"]);
 });

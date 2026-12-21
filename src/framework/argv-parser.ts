@@ -28,7 +28,11 @@
  */
 
 import { parseArgs } from "node:util";
-import { redactArgv, sanitizeTerminalText } from "../core/index.ts";
+import {
+	isSecretKeyName,
+	redactArgv,
+	sanitizeTerminalText,
+} from "../core/index.ts";
 import {
 	COMMAND_REGISTRY_BY_VERB,
 	type FlagDef,
@@ -676,18 +680,47 @@ function commandDeclares({
 	name: string;
 	type: string;
 }): boolean {
+	const defs = commandDefs({ argv, pluginFlags });
+	return defs !== undefined && findFlagType({ defs, name }) === type;
+}
+
+/** The flag definitions of the command `argv` dispatches to, if any. */
+function commandDefs({
+	argv,
+	pluginFlags,
+}: {
+	argv: readonly string[];
+	pluginFlags: Record<string, TypedFlagDefs>;
+}): TypedFlagDefs | undefined {
 	const { verb, rest } = splitGlobals(argv);
-	if (!verb) return false;
+	if (!verb) return undefined;
 	if (getCommandDef(verb)) {
 		const parsed = parseVerbArgs({ rawVerb: verb, rest });
-		const defs = stage2Options({
+		return stage2Options({
 			verb: parsed.verb,
 			resource: parsed.normalizedResource,
 		});
-		return findFlagType({ defs, name }) === type;
 	}
-	const defs = Object.hasOwn(pluginFlags, verb) ? pluginFlags[verb] : undefined;
-	return defs !== undefined && findFlagType({ defs, name }) === type;
+	return Object.hasOwn(pluginFlags, verb) ? pluginFlags[verb] : undefined;
+}
+
+/** Short aliases of flags whose value may be a credential. */
+function sensitiveShortsOf(
+	defSets: readonly Record<string, object | undefined>[],
+): Set<string> {
+	const shorts = new Set<string>();
+	for (const defs of defSets) {
+		for (const [name, def] of Object.entries(defs)) {
+			const short =
+				def && "short" in def && typeof def.short === "string"
+					? def.short
+					: undefined;
+			if (short && (isSecretKeyName(name) || name === "header")) {
+				shorts.add(short);
+			}
+		}
+	}
+	return shorts;
 }
 
 /**
@@ -738,7 +771,13 @@ function suggestOrder({
 				...moved,
 				...remaining.slice(cut),
 			];
-			return `c8ctl ${redactArgv(corrected).map(display).join(" ")}`;
+			const sensitiveShorts = sensitiveShortsOf([
+				GLOBAL_FLAGS,
+				commandDefs({ argv: remaining, pluginFlags }) ?? {},
+			]);
+			return `c8ctl ${redactArgv(corrected, { sensitiveShorts })
+				.map(display)
+				.join(" ")}`;
 		}
 	}
 	return undefined;

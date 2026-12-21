@@ -1533,28 +1533,40 @@ export function redactField(
 /** Flags whose whole value may carry a credential (e.g. `Authorization: …`). */
 const SENSITIVE_ARGV_FLAGS = new Set(["header", "H"]);
 
-export function redactArgv(tokens: readonly string[]): string[] {
+export function redactArgv(
+	tokens: readonly string[],
+	options: { sensitiveShorts?: Iterable<string> } = {},
+): string[] {
+	// Short aliases of credential flags, from the command's flag definitions:
+	// a single-character name cannot be classified by its spelling.
+	const shorts = new Set(options.sensitiveShorts ?? []);
 	const out: string[] = [];
 	let secretNext = false;
 	for (const raw of tokens) {
 		const token = sanitizeTerminalText(raw);
+		// `-sVALUE`: a sensitive short alias with its value attached.
+		if (
+			/^-[^-]/.test(token) &&
+			shorts.has(token[1]) &&
+			token.length > 2 &&
+			!secretNext
+		) {
+			out.push(`${token.slice(0, token[2] === "=" ? 3 : 2)}***`);
+			continue;
+		}
 		const flag = /^--?([^=]+)(=?)/.exec(token);
 		const sensitive =
 			flag !== null &&
-			(isSecretKeyName(flag[1]) || SENSITIVE_ARGV_FLAGS.has(flag[1]));
+			(isSecretKeyName(flag[1]) ||
+				SENSITIVE_ARGV_FLAGS.has(flag[1]) ||
+				(!token.startsWith("--") && shorts.has(flag[1])));
 		if (secretNext) {
-			// A credential flag given no value: the token after it is still a
-			// flag (and may itself carry a secret), so keep redaction pending.
-			if (flag && sensitive && !flag[2]) {
-				out.push(token);
-				continue;
-			}
-			secretNext = false;
-			if (flag && sensitive && flag[2]) {
-				out.push(`${token.slice(0, flag[0].length)}***`);
-				continue;
-			}
+			// Fail closed: the token after a valueless credential flag is
+			// masked even when it looks like a flag (a password may start with
+			// `-`). If it looks like another valueless credential flag, keep
+			// redaction pending for the token after it too.
 			out.push("***");
+			secretNext = Boolean(flag && sensitive && !flag[2]);
 			continue;
 		}
 		if (flag && sensitive) {
