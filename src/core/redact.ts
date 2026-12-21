@@ -225,7 +225,15 @@ function secretParamSpansWithView(text: string): RedactionSpan[] {
  */
 function stripEncodedControls(url: string): string {
 	if (!/%(?:[01][0-9A-F]|7F|C2%[89][0-9A-F])/i.test(url)) return url;
-	const decoded = url.replace(
+	// A complete escape sequence whose parameter or intermediate bytes are
+	// themselves encoded (`%1B%20F`, `%1B[%3C1m`) is removed whole first, so
+	// its encoded bytes cannot be left behind inside a parameter name. String
+	// introducers (`]`, `P`, `X`, `^`, `_`) and ST (`\`) are left to the decode below.
+	const withoutSequences = url.replace(
+		/(?:%1B(?:\[|%5B)?|%C2%9B)(?:%[23][0-9A-F]|[ -$&-?])*(?:%[4-7][0-9A-F](?<!%(?:5C|5D|50|58|5E|5F|7F))|[@-OQ-WYZ[`-~])/gi,
+		"",
+	);
+	const decoded = withoutSequences.replace(
 		/%C2%([89][0-9A-F])|%([01][0-9A-F]|7F|5B|5D|5C)/gi,
 		(_m, c1: string | undefined, b: string | undefined) =>
 			String.fromCharCode(Number.parseInt(c1 ?? b ?? "", 16)),
@@ -246,9 +254,13 @@ export function redactRequestUrl(url: string): string {
 	// The WHATWG parser removes tabs and line breaks anywhere in a URL
 	// (`?to\nken=…` is `token`): remove them from this single value first.
 	// A fragment is never sent but may hold a secret: drop it.
-	const clean = stripEncodedControls(
-		sanitizeTerminalText(url).replace(/[\t\n\r]/g, ""),
-	);
+	// Raw escape introducers are encoded first, so a sequence mixing raw and
+	// encoded bytes (`\x1b[%3C1m`) is recognised whole by one pass.
+	const clean = sanitizeTerminalText(
+		stripEncodedControls(
+			url.replace(/\u001b/g, "%1B").replace(/\u009b/g, "%C2%9B"),
+		),
+	).replace(/[\t\n\r]/g, "");
 	try {
 		const parsed = new URL(clean);
 		const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)/i.exec(clean);
@@ -274,6 +286,9 @@ export function redactRequestUrl(url: string): string {
 	// sit inside a password); the fragment is dropped after the mask.
 	const masked = maskSecretParams(clean, true);
 	const at = masked.lastIndexOf("@");
+	// A `#` before that `@` makes the boundary ambiguous: the `@` may sit in
+	// a fragment (`/v2#x@SECRET`) or in a password (`u:p#w@host`). Fail closed.
+	if (at !== -1 && masked.lastIndexOf("#", at) !== -1) return "(invalid URL)";
 	if (at === -1) return redactText(masked.replace(/#.*$/s, ""));
 	// Only an anchored `scheme://` starts the authority: a `//` inside a
 	// password is not a delimiter, so otherwise mask from the start.

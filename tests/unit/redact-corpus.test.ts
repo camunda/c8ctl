@@ -793,3 +793,19 @@ describe("review round 25: spaced query candidates, dotted-host password tails",
 		});
 	}
 });
+
+describe("redactRequestUrl: fragment '@' and encoded escape bytes", () => {
+	for (const input of [
+		"http://host.example/v2#ignored@CANARYfrag",
+		"http://u:p#CANARY@host.example/x",
+		"https://host.example/x?to\u001b Fken=CANARY",
+		"https://host.example/x?to%1B%20Fken=CANARY",
+		"https://host.example/x?to\u001b[%3C1mken=CANARY",
+		"https://host.example/x?to%1B[%3C1%20mken=CANARY",
+	]) {
+		test(JSON.stringify(input), () => {
+			const out = redactRequestUrl(input);
+			assert.ok(!out.includes("CANARY"), out);
+		});
+	}
+});
