@@ -775,7 +775,7 @@ describe("hub Console credential set", () => {
 		["CAMUNDA_CLIENT_*", () => clusterClient()],
 		["no", () => ({})],
 	] as const) {
-		test(`--verbose with CAMUNDA_AUTH_STRATEGY=NONE and the ${set} set says no authentication is used (#1436)`, async () => {
+		test(`--verbose with CAMUNDA_AUTH_STRATEGY=NONE and the ${set} set says no authentication is used`, async () => {
 			const result = await hubInfo(
 				{
 					...extra(),
