@@ -322,7 +322,7 @@ that moved.
   physical disk exhaustion or interruption of a blocked kernel syscall. The unit
   suite runs on Windows; POSIX signal, permission and EPIPE cases skip it. Confirm no writer is active before
   manually inspecting/removing leftovers.
-- **Unavailable `--to` pins (evaluated in #1500, not optimized).** A pin to a
+- **Unavailable `--to` pins (evaluated, not optimized).** A pin to a
   version that exists neither locally nor in the cache still loads the vendor
   bundle, builds the headless modeler and imports the diagram before
   `resolveTarget` reports `has no version <n>`. Measured on the compiled CLI
@@ -336,8 +336,9 @@ that moved.
   the template and an unusable `--recipe` are reported before a missing pin
   today), and redaction of the diagnostic relies on the selected elements'
   values. Keeping that order without the modeler means a second XML parse or
-  parallel selection logic, both ruled out. The existing diagnostic already
-  names only the numeric version and the available ones. CLI coverage:
+  parallel selection logic, both ruled out. The existing diagnostic names the
+  template ID, the requested version and the available versions; it carries no
+  element values. CLI coverage:
   `tests/unit/element-template-update-pinned-versions.test.ts` (missing, valid,
   shadowed and cold-cache pins). Revisit if the bundle grows substantially.
 - **Extraction.** `migration/` has no c8ctl dependencies, so it can be moved
