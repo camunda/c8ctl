@@ -47,6 +47,16 @@ const TS_STRIP_DIAGNOSTICS = pathToFileURL(
 ).href;
 
 /**
+ * Node flags put before the CLI entry. The compiled entry needs no type
+ * stripping, so it gets no TypeScript preload either: loading one would
+ * start the type stripper the `dist` mode exists to avoid.
+ */
+const ENTRY_NODE_ARGS =
+	CLI === DIST_CLI
+		? []
+		: ["--experimental-strip-types", "--import", TS_STRIP_DIAGNOSTICS];
+
+/**
  * A shared temp data dir with outputMode set to "json" so that tests
  * produce deterministic output regardless of the host environment.
  */
@@ -170,14 +180,7 @@ export async function c8WithOptions(
 	for (const [key, value] of Object.entries(opts.env ?? {})) {
 		if (value === undefined) delete env[key];
 	}
-	const argv = [
-		"--experimental-strip-types",
-		"--import",
-		TS_STRIP_DIAGNOSTICS,
-		...(opts.nodeArgs ?? []),
-		CLI,
-		...args,
-	];
+	const argv = [...ENTRY_NODE_ARGS, ...(opts.nodeArgs ?? []), CLI, ...args];
 	const options = {
 		env,
 		timeout: opts.timeout ?? DEFAULT_CLI_TIMEOUT,
@@ -212,21 +215,11 @@ export function c8WithClosedStdout(
 		if (value === undefined) delete env[key];
 	}
 	return new Promise((resolvePromise, reject) => {
-		const child = spawn(
-			"node",
-			[
-				"--experimental-strip-types",
-				"--import",
-				TS_STRIP_DIAGNOSTICS,
-				CLI,
-				...args,
-			],
-			{
-				env,
-				stdio: ["ignore", "pipe", "pipe"],
-				timeout: opts.timeout ?? DEFAULT_CLI_TIMEOUT,
-			},
-		);
+		const child = spawn("node", [...ENTRY_NODE_ARGS, CLI, ...args], {
+			env,
+			stdio: ["ignore", "pipe", "pipe"],
+			timeout: opts.timeout ?? DEFAULT_CLI_TIMEOUT,
+		});
 		let stderr = "";
 		child.stderr.setEncoding("utf-8");
 		child.stderr.on("data", (chunk: string) => {
@@ -255,22 +248,12 @@ export function c8SignalledWhen(
 		if (value === undefined) delete env[key];
 	}
 	return new Promise((resolvePromise, reject) => {
-		const child = spawn(
-			"node",
-			[
-				"--experimental-strip-types",
-				"--import",
-				TS_STRIP_DIAGNOSTICS,
-				CLI,
-				...args,
-			],
-			{
-				env,
-				stdio: ["ignore", "pipe", "pipe"],
-				timeout: opts.timeout ?? DEFAULT_CLI_TIMEOUT,
-				killSignal: "SIGKILL",
-			},
-		);
+		const child = spawn("node", [...ENTRY_NODE_ARGS, CLI, ...args], {
+			env,
+			stdio: ["ignore", "pipe", "pipe"],
+			timeout: opts.timeout ?? DEFAULT_CLI_TIMEOUT,
+			killSignal: "SIGKILL",
+		});
 		let stdout = "";
 		let stderr = "";
 		child.stdout.setEncoding("utf-8");
