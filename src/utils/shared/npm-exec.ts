@@ -432,8 +432,13 @@ function runFiltered(
 	filter: (text: string) => string,
 ): void {
 	const result = run();
-	if (result.stdout) writeAllSync(1, filter(result.stdout));
-	if (result.stderr) writeAllSync(2, filter(result.stderr));
+	// A spawn error (ENOBUFS past the capture limit, ENOENT, ...) means the
+	// captured streams may be truncated mid-URL, where known-URL redaction no
+	// longer matches: never print them, report only the sanitized error.
+	if (!result.error) {
+		if (result.stdout) writeAllSync(1, filter(result.stdout));
+		if (result.stderr) writeAllSync(2, filter(result.stderr));
+	}
 	if (result.error) {
 		// A fresh error: the spawn error's spawnargs/path/cmd hold the raw
 		// command line, so only safe metadata is carried over.
