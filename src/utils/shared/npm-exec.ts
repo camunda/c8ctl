@@ -39,6 +39,8 @@ import {
 	type ExecFileSyncOptions,
 	execFileSync,
 	execSync,
+	type SpawnSyncReturns,
+	spawnSync,
 } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -70,7 +72,7 @@ interface NpmArgsWithoutOutput extends NpmArgs {
 	stdio?: ExecFileSyncOptions["stdio"];
 	stdout?: false;
 	/**
-	 * Rewrite npm's own output before it reaches the user (#1439): when set,
+	 * Rewrite npm's own output before it reaches the user: when set,
 	 * npm's stdout and stderr are piped instead of inherited, passed through
 	 * this function (e.g. core `redactText`), and written to this process's
 	 * streams, on success and on failure. `stdio` is then ignored.
@@ -366,15 +368,17 @@ export function npm({
 	// On POSIX, shell is false and execFileSync is used directly (no change).
 	if (!opts.stdout && opts.filterOutput) {
 		runFiltered(
+			[command, ...resolvedArgs].join(" "),
 			() =>
 				shell
-					? execSync([command, ...resolvedArgs].join(" "), {
+					? spawnSync([command, ...resolvedArgs].join(" "), {
 							stdio: ["inherit", "pipe", "pipe"],
 							maxBuffer: NPM_CAPTURE_MAX_BUFFER,
 							encoding: "utf-8",
+							shell: true,
 							cwd,
 						})
-					: execFileSync(command, resolvedArgs, {
+					: spawnSync(command, resolvedArgs, {
 							stdio: ["inherit", "pipe", "pipe"],
 							maxBuffer: NPM_CAPTURE_MAX_BUFFER,
 							encoding: "utf-8",
@@ -415,36 +419,29 @@ export function npm({
 	return undefined;
 }
 
-function asText(value: unknown): string {
-	if (typeof value === "string") return value;
-	if (Buffer.isBuffer(value)) return value.toString("utf-8");
-	return "";
-}
-
 /**
- * Run a piped npm call and write its output through `filter`. On failure the
- * captured output is written the same way, and the error keeps only its
- * first line (`Command failed: …`): Node appends the raw stderr to the
- * message, which must not reach the user unfiltered, nor twice.
+ * Run a piped npm call and write both of its streams through `filter`, on
+ * success as well as on failure, so npm's warnings and notices still reach
+ * the user. A failure throws an error whose message is a single line
+ * (`Command failed: <npm command line>`, filtered) and carries no raw output: the unfiltered
+ * stderr must not reach the user, nor reach them twice.
  */
 function runFiltered(
-	run: () => string,
+	commandLine: string,
+	run: () => SpawnSyncReturns<string>,
 	filter: (text: string) => string,
 ): void {
-	try {
-		const out = run();
-		if (out) process.stdout.write(filter(out));
-	} catch (error) {
-		if (error instanceof Error) {
-			const out = asText(Reflect.get(error, "stdout"));
-			const err = asText(Reflect.get(error, "stderr"));
-			if (out) process.stdout.write(filter(out));
-			if (err) process.stderr.write(filter(err));
-			const firstLine = error.message.split("\n", 1)[0];
-			error.message = firstLine;
-			Reflect.set(error, "stdout", undefined);
-			Reflect.set(error, "stderr", undefined);
-		}
+	const result = run();
+	if (result.stdout) process.stdout.write(filter(result.stdout));
+	if (result.stderr) process.stderr.write(filter(result.stderr));
+	if (result.error) {
+		result.error.message = filter(result.error.message.split("\n", 1)[0] ?? "");
+		throw result.error;
+	}
+	if (result.status !== 0) {
+		const error = new Error(filter(`Command failed: ${commandLine}`));
+		Reflect.set(error, "status", result.status);
+		Reflect.set(error, "signal", result.signal);
 		throw error;
 	}
 }

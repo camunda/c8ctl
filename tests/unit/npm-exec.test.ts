@@ -438,7 +438,7 @@ describe("hardenInstallArgs (#551 — audit hang on file: deps)", () => {
 	});
 });
 
-describe("npm filterOutput (#1439)", async () => {
+describe("npm filterOutput", async () => {
 	const { npm } = await import("../../src/utils/shared/npm-exec.ts");
 	test("pipes npm's output through the filter and trims the error message", (t) => {
 		const writes: string[] = [];
@@ -464,5 +464,33 @@ describe("npm filterOutput (#1439)", async () => {
 		assert.ok(!thrown.message.includes("\n"), thrown.message);
 		const all = writes.join("");
 		assert.ok(!all.includes("SECRET"), all);
+	});
+});
+
+describe("npm filterOutput on success", async () => {
+	const { npm } = await import("../../src/utils/shared/npm-exec.ts");
+	test("forwards npm's stderr through the filter when npm exits 0", (t) => {
+		const errWrites: string[] = [];
+		const outWrites: string[] = [];
+		t.mock.method(process.stderr, "write", (chunk: string) => {
+			errWrites.push(String(chunk));
+			return true;
+		});
+		t.mock.method(process.stdout, "write", (chunk: string) => {
+			outWrites.push(String(chunk));
+			return true;
+		});
+		try {
+			npm({
+				args: ["--version", "--loglevel=info"],
+				filterOutput: (s) => s.replaceAll("npm info", "FILTERED"),
+			});
+		} finally {
+			t.mock.restoreAll();
+		}
+		const err = errWrites.join("");
+		assert.match(err, /FILTERED/, err);
+		assert.ok(!err.includes("npm info"), err);
+		assert.match(outWrites.join(""), /\d+\.\d+\.\d+/);
 	});
 });

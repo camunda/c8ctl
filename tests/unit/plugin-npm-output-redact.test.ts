@@ -1,6 +1,6 @@
 /**
  * npm's own output during `load plugin --from`, `upgrade`, `downgrade` and
- * `sync plugins` is redacted (#1439): npm masks only a `user:password`
+ * `sync plugins` is redacted: npm masks only a `user:password`
  * userinfo, so a token-only userinfo, a Git-over-HTTPS token and a query
  * token used to reach stderr in npm's `FetchError` / `git ls-remote` lines.
  */
@@ -15,7 +15,7 @@ import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 
 const TOKEN = "ghp_dummyTokenValue1439xyz";
 
-describe("npm output redaction for plugin installs (#1439)", () => {
+describe("npm output redaction for plugin installs", () => {
 	let dataDir: string;
 	let cacheDir: string;
 	beforeEach(() => {
@@ -104,6 +104,26 @@ describe("npm output redaction for plugin installs (#1439)", () => {
 			assert.ok(!result.stderr.includes(TOKEN), result.stderr);
 		});
 	}
+
+	test("sync plugins: a fresh install from a stored token source is redacted in npm output", () => {
+		writeFileSync(
+			join(dataDir, "plugins.json"),
+			JSON.stringify({
+				plugins: [
+					{
+						name: "p1439",
+						source: `https://${TOKEN}@127.0.0.1:9/p.tgz`,
+						installedAt: new Date().toISOString(),
+					},
+				],
+			}),
+		);
+		const result = c8("sync", "plugins");
+		assert.ok(!result.stdout.includes(TOKEN), result.stdout);
+		assert.ok(!result.stderr.includes(TOKEN), result.stderr);
+		// npm's own diagnostic still reaches the user, unmodified by the test.
+		assert.match(result.stderr, /npm (error|ERR!)/);
+	});
 });
 
 describe("npmOutputRedactor strips control sequences before redacting", () => {
