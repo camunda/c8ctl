@@ -802,6 +802,14 @@ describe("redactRequestUrl: fragment '@' and encoded escape bytes", () => {
 		"https://host.example/x?to%1B%20Fken=CANARY",
 		"https://host.example/x?to\u001b[%3C1mken=CANARY",
 		"https://host.example/x?to%1B[%3C1%20mken=CANARY",
+		"https://host.example/x?to%1B7ken=CANARY",
+		"https://host.example/x?to\u001b7ken=CANARY",
+		"https://host.example/x?to%1B8ken=CANARY",
+		"https://host.example/x?to%1B[%3C1^ken=CANARY",
+		"https://host.example/x?to%1B[%3C1_ken=CANARY",
+		"https://host.example/x?to\u001b[1^ken=CANARY",
+		"http://user:CANARY#x?token=a@host.example/v2",
+		"http://user:CAN#ARY?token=a@host.example/v2",
 	]) {
 		test(JSON.stringify(input), () => {
 			const out = redactRequestUrl(input);

@@ -229,10 +229,18 @@ function stripEncodedControls(url: string): string {
 	// themselves encoded (`%1B%20F`, `%1B[%3C1m`) is removed whole first, so
 	// its encoded bytes cannot be left behind inside a parameter name. String
 	// introducers (`]`, `P`, `X`, `^`, `_`) and ST (`\`) are left to the decode below.
-	const withoutSequences = url.replace(
-		/(?:%1B(?:\[|%5B)?|%C2%9B)(?:%[23][0-9A-F]|[\x20-\x24\x26-\x3F])*(?:%[4-7][0-9A-F](?<!%(?:5C|5D|50|58|5E|5F|7F))|[\x40-\x4F\x51-\x57\x59-\x5B\x60-\x7E])/gi,
-		"",
-	);
+	const withoutSequences = url
+		// CSI: parameter bytes, intermediate bytes, then one final byte (`^` and `_` included).
+		.replace(
+			/(?:%1B(?:\[|%5B)|%C2%9B)(?:%3[0-9A-F]|[\x30-\x3F])*(?:%2[0-9A-F]|[\x20-\x24\x26-\x2F])*(?:%[4-7][0-9A-F](?<!%7F)|[\x40-\x7E])/gi,
+			"",
+		)
+		// Other ESC sequences: intermediate bytes then one final byte, so `ESC 7`
+		// ends at the `7` and the parameter name after it is kept.
+		.replace(
+			/%1B(?:%2[0-9A-F]|[\x20-\x24\x26-\x2F])*(?:%[3-7][0-9A-F](?<!%(?:5B|5C|5D|50|58|5E|5F|7F))|[\x30-\x4F\x51-\x57\x59-\x5A\x60-\x7E])/gi,
+			"",
+		);
 	const decoded = withoutSequences.replace(
 		/%C2%([89][0-9A-F])|%([01][0-9A-F]|7F|5B|5D|5C)/gi,
 		(_m, c1: string | undefined, b: string | undefined) =>
@@ -284,6 +292,10 @@ export function redactRequestUrl(url: string): string {
 	// inside a secret's value cannot hide its `token=` name from detection.
 	// The userinfo is found on the whole value, fragment included (a `#` may
 	// sit inside a password); the fragment is dropped after the mask.
+	// The boundary is checked on `clean` too: masking may remove the `@`.
+	const rawAt = clean.lastIndexOf("@");
+	if (rawAt !== -1 && clean.lastIndexOf("#", rawAt) !== -1)
+		return "(invalid URL)";
 	const masked = maskSecretParams(clean, true);
 	const at = masked.lastIndexOf("@");
 	// A `#` before that `@` makes the boundary ambiguous: the `@` may sit in
