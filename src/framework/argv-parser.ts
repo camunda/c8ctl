@@ -797,11 +797,33 @@ export function describeMisplacedFlags({
 	misplaced: readonly MisplacedFlag[];
 	pluginFlags: Record<string, TypedFlagDefs>;
 }): string {
-	const names = misplaced.map((m) =>
-		sanitizeTerminalText(
-			m.token.startsWith("--") ? `--${m.name}` : `-${m.name}`,
-		),
-	);
+	// Credential values may themselves parse as flags (`--password --x`,
+	// `-sVALUE`): name each argv token by its redacted form when redaction
+	// changed it, once per token, so no value reaches the list.
+	const redacted = redactArgv(argv, {
+		sensitiveShorts: sensitiveShortsOf([
+			GLOBAL_FLAGS,
+			...Object.values(pluginFlags),
+			commandDefs({ argv, pluginFlags }) ?? {},
+		]),
+	});
+	const seen = new Set<number>();
+	const names: string[] = [];
+	for (const m of misplaced) {
+		const raw = sanitizeTerminalText(argv[m.index] ?? "");
+		const shown = redacted[m.index];
+		if (shown !== undefined && shown !== raw) {
+			if (seen.has(m.index)) continue;
+			seen.add(m.index);
+			names.push(shown);
+			continue;
+		}
+		names.push(
+			sanitizeTerminalText(
+				m.token.startsWith("--") ? `--${m.name}` : `-${m.name}`,
+			),
+		);
+	}
 	const list = names.join(", ");
 	const head =
 		misplaced.length === 1

@@ -1544,15 +1544,30 @@ export function redactArgv(
 	let secretNext = false;
 	for (const raw of tokens) {
 		const token = sanitizeTerminalText(raw);
-		// `-sVALUE`: a sensitive short alias with its value attached.
-		if (
-			/^-[^-]/.test(token) &&
-			shorts.has(token[1]) &&
-			token.length > 2 &&
-			!secretNext
-		) {
-			out.push(`${token.slice(0, token[2] === "=" ? 3 : 2)}***`);
-			continue;
+		// A short-option cluster (`-s`, `-sVALUE`, `-qs`, `-qsVALUE`): fail
+		// closed on the first sensitive alias anywhere in the cluster, since
+		// the options before it cannot be typed here; everything after it is
+		// its value, or the next token is.
+		if (/^-[^-]/.test(token) && !secretNext) {
+			const end = token.includes("=") ? token.indexOf("=") : token.length;
+			let at = -1;
+			for (let i = 1; i < end; i++) {
+				if (shorts.has(token[i])) {
+					at = i;
+					break;
+				}
+			}
+			if (at !== -1) {
+				if (at + 1 < token.length) {
+					out.push(
+						`${token.slice(0, token[at + 1] === "=" ? at + 2 : at + 1)}***`,
+					);
+				} else {
+					out.push(token);
+					secretNext = true;
+				}
+				continue;
+			}
 		}
 		const flag = /^--?([^=]+)(=?)/.exec(token);
 		const sensitive =

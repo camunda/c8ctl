@@ -222,3 +222,45 @@ test("short aliases of credential flags are redacted", async () => {
 	// Without the command's definitions a short alias is not a credential.
 	assert.deepStrictEqual(redactArgv(["-r", "eu"]), ["-r", "eu"]);
 });
+
+test("credential short aliases inside option clusters are redacted", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const opts = { sensitiveShorts: ["s"] };
+	assert.deepStrictEqual(redactArgv(["secure", "-qs", PW], opts), [
+		"secure",
+		"-qs",
+		"***",
+	]);
+	assert.deepStrictEqual(redactArgv(["secure", `-qs${PW}`], opts), [
+		"secure",
+		"-qs***",
+	]);
+});
+
+test("a credential value parsed as a misplaced flag is not listed", async () => {
+	for (const json of [false, true]) {
+		const out = await hint(
+			...(json ? ["--json"] : []),
+			"--password",
+			`--${PW}`,
+			"add",
+			"profile",
+			"x",
+		);
+		assert.ok(!out.includes(PW), out);
+	}
+});
+
+test("an attached short credential value is not listed", async () => {
+	const { describeMisplacedFlags, splitGlobals } = await import(
+		"../../src/framework/argv-parser.ts"
+	);
+	const argv = [`-s${PW}`, "secure"];
+	const pluginFlags = {
+		secure: { clientSecret: { type: "string" as const, short: "s" } },
+	};
+	const { misplaced } = splitGlobals(argv);
+	const text = describeMisplacedFlags({ argv, misplaced, pluginFlags });
+	assert.ok(!text.includes(PW.slice(1)), text);
+	assert.ok(text.includes("-s***"), text);
+});
