@@ -55,6 +55,12 @@ describe("npm output redaction for plugin installs", () => {
 		["token-only userinfo", `https://${TOKEN}@127.0.0.1:9/p.tgz`],
 		["git+https token", `git+https://${TOKEN}@127.0.0.1:9/repo.git`],
 		["query-string token", `https://127.0.0.1:9/p.tgz?token=${TOKEN}`],
+		// npm reports a Git URL without its `git+` prefix; a spaced query
+		// value must still be masked whole in that spelling.
+		[
+			"git+https spaced query token",
+			`git+https://127.0.0.1:9/repo.git?auth=Bearer ${TOKEN}`,
+		],
 	];
 
 	for (const [name, source] of cases) {

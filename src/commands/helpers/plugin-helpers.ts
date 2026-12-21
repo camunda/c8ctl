@@ -2038,9 +2038,20 @@ function isPlainFileUrl(source: string): boolean {
 	}
 }
 
+function stripGitPrefix(spec: string): string {
+	return spec.replace(/^((?:(?:@[^/@\s]+\/)?[^/@\s:]+@)?\s*)git\+/i, "$1");
+}
+
 function spell(bases: string[]): string[] {
+	// npm's Git diagnostics drop the `git+` transport prefix
+	// (`git+https://…` is reported as `https://…`), so spell the stripped
+	// form too, or a credential in it survives redaction.
 	const known = [
-		...new Set(bases.flatMap((b) => [b, toNpmInstallSpec(b)])),
+		...new Set(
+			bases
+				.flatMap((b) => [b, toNpmInstallSpec(b)])
+				.flatMap((b) => [b, stripGitPrefix(b)]),
+		),
 	].filter((u) => u.length > 0);
 	return [...known, ...known.map((u) => JSON.stringify(u).slice(1, -1))];
 }
