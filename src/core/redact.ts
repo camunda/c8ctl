@@ -269,11 +269,36 @@ export function redactRequestUrl(url: string): string {
 	// Secret-named parameters are masked textually first, wherever they sit
 	// (authority, path, query, a value the parser rejects or a non-URL), so
 	// the structural pass below can only mask more, never expose one.
-	const clean = maskSecretAssignments(
-		sanitizeTerminalText(url)
-			.replace(/[\t\n\r]/g, "")
-			.trim(),
-	);
+	const raw = sanitizeTerminalText(url)
+		.replace(/[\t\n\r]/g, "")
+		.trim();
+	const clean = maskSecretAssignments(raw);
+	// The userinfo boundary is judged on `raw`: masking a secret value cuts
+	// the text there and may drop the `@` that ends the userinfo.
+	const rawScheme = /^([a-z][a-z0-9+.-]*):/i.exec(raw);
+	if (rawScheme) {
+		const rawAuthority = /^[a-z][a-z0-9+.-]*:[/\\]*[^/\\?#]*/i.exec(raw);
+		const rawEnd = rawAuthority ? rawAuthority[0].length : 0;
+		const rawAt = raw.lastIndexOf("@");
+		// Where masking cut `raw` (`raw.length` when it did not).
+		const cut = clean === raw ? raw.length : clean.length - 3;
+		if (rawAt >= cut) {
+			// A masked value swallowed the last `@`. When a `:` precedes the cut
+			// inside the authority, that `@` may end userinfo: show only the
+			// host after it, the userinfo masked.
+			const userinfo = raw
+				.slice(rawScheme[0].length, cut)
+				.replace(/^[/\\]*/, "");
+			if (rawAt < rawEnd && userinfo.includes(":")) {
+				const tail = redactRequestUrl(
+					`${rawScheme[1]}://${raw.slice(rawAt + 1)}`,
+				);
+				return tail === "(invalid URL)"
+					? tail
+					: tail.replace(/^([a-z][a-z0-9+.-]*:\/\/)/i, "$1***@");
+			}
+		}
+	}
 	const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(clean);
 	const isUrl =
 		scheme !== null &&
@@ -331,10 +356,14 @@ function maskSecretAssignments(text: string): string {
 		if (eq <= 0) continue;
 		const name = m[0].slice(0, eq);
 		const bare = name.replace(/^.*[^A-Za-z0-9_.%~+\-![\]]/, "");
-		if (
-			isSecretParamName(bare) ||
-			isSecretParamName(bare.replace(/[^A-Za-z0-9_.%~+-]/g, ""))
-		) {
+		const candidates = [
+			name,
+			bare,
+			name.replace(/[^A-Za-z0-9_.%~+-]/g, ""),
+			bare.replace(/[^A-Za-z0-9_.%~+-]/g, ""),
+			...name.split(/[^A-Za-z0-9_.%~+-]+/),
+		];
+		if (candidates.some((c) => c !== "" && isSecretParamName(c))) {
 			return `${text.slice(0, m.index + eq + 1)}***`;
 		}
 	}

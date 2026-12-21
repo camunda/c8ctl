@@ -985,4 +985,23 @@ describe("redactRequestUrl: structural redaction", () => {
 		assert.equal(redactRequestUrl("/v2"), "/v2");
 		assert.equal(redactRequestUrl("/api;token=a b?x=1"), "/api;token=***");
 	});
+	test("a secret assignment inside userinfo does not hide the '@' boundary", () => {
+		for (const url of [
+			"http://user:token=12345@host.example/operate",
+			"http://user:password=12345@host.example/operate",
+		]) {
+			const out = redactRequestUrl(url);
+			assert.ok(!out.includes("12345"), out);
+		}
+	});
+	test("secret names ending in other punctuation are still masked", () => {
+		for (const url of [
+			"https://host.example;token$=canarysecret/v2",
+			"/a;token$=first/canarytail",
+			"https://host.example/a;secret^=canarysecret/x",
+		]) {
+			const out = redactRequestUrl(url);
+			assert.ok(!out.includes("canary"), out);
+		}
+	});
 });
