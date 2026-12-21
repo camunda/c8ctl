@@ -112,10 +112,16 @@ const CREDENTIALS_HINT = `Hub needs an organization-level API client token. ${HU
 
 /**
  * Which credential set a Hub client authenticates with, as the SDK chose it:
- * the Console set or `CAMUNDA_CLIENT_*`. Never a value.
+ * none when its auth strategy is `NONE` (the SDK sends no credentials then,
+ * whatever credential variables are set), else the Console set or
+ * `CAMUNDA_CLIENT_*`. Never a value.
  */
 export function hubCredentialSetName(client: HubClient): string {
-	return client.getConfig().oauth.credentialSet === "console"
+	const config = client.getConfig();
+	if (config.auth.strategy === "NONE") {
+		return "none (CAMUNDA_AUTH_STRATEGY=NONE: no authentication is used)";
+	}
+	return config.oauth.credentialSet === "console"
 		? "the Console set (CAMUNDA_CONSOLE_CLIENT_*)"
 		: "CAMUNDA_CLIENT_*";
 }

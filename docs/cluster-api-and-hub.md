@@ -198,7 +198,7 @@ export CAMUNDA_CONSOLE_OAUTH_AUDIENCE=api.cloud.camunda.io
 | `CAMUNDA_OAUTH_URL` | Token endpoint. |
 | `CAMUNDA_HUB_TOKEN_AUDIENCE` | Token audience. |
 
-The Hub SDK chooses the credential set as a whole: with both `CAMUNDA_CONSOLE_CLIENT_ID` and `CAMUNDA_CONSOLE_CLIENT_SECRET` set it uses the Console client; with neither it uses `CAMUNDA_CLIENT_*` as before. Setting only one of the Console pair is a configuration error. Cluster commands read only `CAMUNDA_CLIENT_*` and ignore the Console set, so one shell can hold a cluster client and an organization client at the same time. `--verbose` names the set `hub` used, never its values.
+The Hub SDK chooses the credential set as a whole: with both `CAMUNDA_CONSOLE_CLIENT_ID` and `CAMUNDA_CONSOLE_CLIENT_SECRET` set it uses the Console client; with neither it uses `CAMUNDA_CLIENT_*` as before. Setting only one of the Console pair is a configuration error. Cluster commands read only `CAMUNDA_CLIENT_*` and ignore the Console set, so one shell can hold a cluster client and an organization client at the same time. `--verbose` names the set `hub` used, never its values; with `CAMUNDA_AUTH_STRATEGY=NONE` it says that no authentication is used, as the SDK sends no credentials then.
 
 `CAMUNDA_CONSOLE_BASE_URL` is the Console API and is never used as the Hub address: when it is set and `CAMUNDA_HUB_ADDRESS` is not, `hub` fails and says so.
 

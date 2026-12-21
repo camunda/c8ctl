@@ -10,6 +10,7 @@
  */
 
 import {
+	displayUrl,
 	type HubClient,
 	hubCredentialSetName,
 	hubTokenProvider,
@@ -36,7 +37,7 @@ function hubClient(ctx: Pick<CommandContext, "verbose" | "logger">): HubClient {
 	});
 	if (!process.env.CAMUNDA_HUB_ADDRESS?.trim()) {
 		ctx.logger.info(
-			`CAMUNDA_HUB_ADDRESS is not set; using ${client.getConfig().restAddress}. Export it (export CAMUNDA_HUB_ADDRESS=...) for c8ctl to see it.`,
+			`CAMUNDA_HUB_ADDRESS is not set; using ${displayUrl(client.getConfig().restAddress)}. Export it (export CAMUNDA_HUB_ADDRESS=...) for c8ctl to see it.`,
 			{ stream: "stderr" },
 		);
 	}
