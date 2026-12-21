@@ -6,7 +6,11 @@
  * unit-tested without violating the test→commands import boundary (#291).
  */
 
-import { resolveClusterConfig } from "../core/index.ts";
+import {
+	redactRequestUrl,
+	redactUrl,
+	resolveClusterConfig,
+} from "../core/index.ts";
 import { defineCommand } from "../framework/index.ts";
 import {
 	deriveAppUrl,
@@ -34,14 +38,16 @@ export const openAppCommand = defineCommand("open", "", async (ctx) => {
 
 	if (!url) {
 		throw new Error(
-			`Cannot derive ${app} URL from base URL: ${config.baseUrl}. ` +
+			`Cannot derive ${app} URL from base URL: ${redactUrl(config.baseUrl)}. ` +
 				"The open command is only supported for self-managed clusters " +
 				"whose base URL ends with /v<n> (e.g. http://localhost:8080/v2).",
 		);
 	}
 
 	// Under --dry-run the URL is the command's answer.
-	ctx.logger.info(`Opening ${app} at: ${url}`, { essential: dryRun });
+	ctx.logger.info(`Opening ${app} at: ${redactRequestUrl(url)}`, {
+		essential: dryRun,
+	});
 	if (!dryRun) {
 		openUrl(url);
 	}

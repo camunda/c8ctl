@@ -261,6 +261,31 @@ export function redactRequestUrl(url: string): string {
 }
 
 /**
+ * A request preview (`--dry-run`) safe to print: every request `url` goes through the core
+ * `redactRequestUrl` (control sequences stripped first, then userinfo and
+ * secret query values masked), whichever command built the preview.
+ */
+export function redactRequestPreview(
+	info: Record<string, unknown>,
+): Record<string, unknown> {
+	const withUrl = (entry: Record<string, unknown>): Record<string, unknown> =>
+		typeof entry.url === "string"
+			? { ...entry, url: redactRequestUrl(entry.url) }
+			: entry;
+	const out = withUrl(info);
+	return Array.isArray(out.requests)
+		? {
+				...out,
+				requests: out.requests.map((r: unknown) =>
+					typeof r === "object" && r !== null && !Array.isArray(r)
+						? withUrl({ ...r })
+						: r,
+				),
+			}
+		: out;
+}
+
+/**
  * Redacts a single address-like value that has no scheme (`host/x?tok=…`,
  * `[::1]:80/x#tok=…`, `//u:pw@host/x`), which the WHATWG parser rejects.
  * Fails closed: everything from the first `?` or `#` is masked, and

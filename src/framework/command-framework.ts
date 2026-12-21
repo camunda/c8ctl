@@ -33,6 +33,7 @@ import {
 	handleCommandError,
 	isC8ctlError,
 	type Logger,
+	redactRequestPreview,
 	restAddressExactForProfile,
 	restBaseUrlForProfile,
 	type SortOrder,
@@ -685,7 +686,7 @@ export function renderResult(result: CommandResult, ctx: CommandContext): void {
 			break;
 		case "dryRun":
 			// --fields meant for the response must not empty the preview.
-			logger.json(result.info, { fields: "preview" });
+			logger.json(redactRequestPreview(result.info), { fields: "preview" });
 			break;
 		case "info":
 			// An info result is the command's answer (e.g. "no form").
