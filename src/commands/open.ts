@@ -10,6 +10,7 @@ import {
 	redactRequestUrl,
 	redactUrl,
 	resolveClusterConfig,
+	sanitizeTerminalText,
 } from "../core/index.ts";
 import { defineCommand } from "../framework/index.ts";
 import {
@@ -38,7 +39,7 @@ export const openAppCommand = defineCommand("open", "", async (ctx) => {
 
 	if (!url) {
 		throw new Error(
-			`Cannot derive ${app} URL from base URL: ${redactUrl(config.baseUrl)}. ` +
+			`Cannot derive ${app} URL from base URL: ${shownBaseUrl(config.baseUrl)}. ` +
 				"The open command is only supported for self-managed clusters " +
 				"whose base URL ends with /v<n> (e.g. http://localhost:8080/v2).",
 		);
@@ -65,3 +66,28 @@ export const feedbackCommand = defineCommand("feedback", "", async (ctx) => {
 	}
 	return { kind: "none" };
 });
+
+/**
+ * The base URL for an error message: as configured when it holds nothing to
+ * hide (so `http://host:8080` is not shown normalized as `http://host:8080/`),
+ * otherwise redacted.
+ */
+function shownBaseUrl(baseUrl: string): string {
+	const clean = sanitizeTerminalText(baseUrl);
+	try {
+		const u = new URL(clean);
+		if (
+			clean === baseUrl &&
+			!u.username &&
+			!u.password &&
+			!u.search &&
+			!u.hash &&
+			!/[?#@]/.test(clean)
+		) {
+			return clean;
+		}
+	} catch {
+		// Not a URL: redact it below.
+	}
+	return redactUrl(baseUrl);
+}

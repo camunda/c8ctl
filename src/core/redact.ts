@@ -215,6 +215,18 @@ function secretParamSpansWithView(text: string): RedactionSpan[] {
 }
 
 /**
+ * Removes control sequences a URL serializer has already percent-encoded
+ * (`%1B[31m`, `%9B…`, other `%00`–`%1F`/`%7F`), so an escape inside a
+ * parameter name cannot hide `token=` from the secret-parameter mask.
+ */
+function stripEncodedControls(url: string): string {
+	return url
+		.replace(/%1B(?:\[|%5B)[0-?]*[ -/]*[@-~]/gi, "")
+		.replace(/%C2%9B[0-?]*[ -/]*[@-~]/gi, "")
+		.replace(/%(?:[01][0-9A-F]|7F)/gi, "");
+}
+
+/**
  * A request URL safe to print, keeping what helps to debug it: the userinfo
  * becomes `***` and only secret-looking query parameters are masked (a
  * paging parameter stays readable). A well-formed URL is parsed with the
@@ -226,7 +238,10 @@ function secretParamSpansWithView(text: string): RedactionSpan[] {
 export function redactRequestUrl(url: string): string {
 	// The WHATWG parser removes tabs and line breaks anywhere in a URL
 	// (`?to\nken=…` is `token`): remove them from this single value first.
-	const clean = sanitizeTerminalText(url).replace(/[\t\n\r]/g, "");
+	// A fragment is never sent but may hold a secret: drop it.
+	const clean = stripEncodedControls(
+		sanitizeTerminalText(url).replace(/[\t\n\r]/g, ""),
+	).replace(/#.*$/s, "");
 	try {
 		const parsed = new URL(clean);
 		const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)/i.exec(clean);

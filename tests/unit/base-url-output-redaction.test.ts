@@ -1,7 +1,7 @@
 /**
  * The base URL's password, query and fragment must not reach the output of
  * the `use profile` picker, `open`, `cluster-api refresh --from-cluster` or
- * a `--dry-run` request preview (#1448).
+ * a `--dry-run` request preview.
  */
 
 import assert from "node:assert/strict";
@@ -134,5 +134,26 @@ describe("--dry-run request previews", () => {
 		);
 		assertClean(r.all);
 		assert.match(r.all, /\*\*\*@127\.0\.0\.1/);
+	});
+	test("a URL fragment is not shown", async () => {
+		const r = await run(
+			`http://127.0.0.1:59999/v2#${QUERY_SECRET}`,
+			"create",
+			"process-instance",
+			"--id",
+			"p",
+			"--dry-run",
+		);
+		assertClean(r.all);
+	});
+	test("an escape inside a parameter name, multi-request preview", async () => {
+		const r = await run(
+			`http://127.0.0.1:59999/v2?to\x1b[31mken=${QUERY_SECRET}#${SECRET}`,
+			"run",
+			"tests/fixtures/simple.bpmn",
+			"--dry-run",
+		);
+		assertClean(r.all);
+		assert.ok(!r.all.includes("%1B"), r.all);
 	});
 });
