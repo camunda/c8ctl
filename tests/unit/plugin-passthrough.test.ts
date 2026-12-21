@@ -381,6 +381,21 @@ describe("Passthrough plugin contract (#366)", () => {
 			);
 		});
 
+		for (const args of [
+			["-h", "deploy"],
+			["--help", "list"],
+			["list", "pi", "-vh"],
+			["list", "pi", "-hv"],
+		]) {
+			test(`help as ${args.join(" ")} loads plugins and reports validation diagnostics (#1627)`, async () => {
+				const result = await c8("--json", ...args);
+				assert.ok(
+					result.stderr.includes('"status":"warning"'),
+					`expected plugin load diagnostics for ${args.join(" ")}. stderr: ${result.stderr}`,
+				);
+			});
+		}
+
 		test("a plugin resource after the option terminator loads plugins (#1627)", async () => {
 			const result = await c8("--json", "list", "--", "plugin");
 			assert.ok(
@@ -542,6 +557,22 @@ describe("Passthrough plugin contract (#366)", () => {
 				`expected a load-time warning naming the losing plugin and the conflicting command. stderr: ${result.stderr}`,
 			);
 		});
+
+		for (const args of [
+			["-h", "deploy"],
+			["--help", "list"],
+			["list", "pi", "-vh"],
+			["list", "pi", "-hv"],
+		]) {
+			test(`help as ${args.join(" ")} reports the duplicate at load time (#1627)`, async () => {
+				const result = await c8WithConflict(...args);
+				assert.ok(
+					/zzz-plugin-conflicting/.test(result.stderr) &&
+						/duplicate|already/i.test(result.stderr),
+					`expected the collision warning for ${args.join(" ")}. stderr: ${result.stderr}`,
+				);
+			});
+		}
 
 		// Class-scoped guard for the side-effect-free duplicate-name
 		// rejection. The loader must check `loadedPlugins.has(name)`

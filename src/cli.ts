@@ -377,6 +377,29 @@ const PLUGIN_FREE_VERBS = new Set([
 ]);
 
 /**
+ * Whether a token asks for help: `--help`, `--help=…`, or a single-dash
+ * short flag (alone or bundled, e.g. `-h`, `-vh`, `-hv`) containing `h`.
+ * Over-matching only loads plugins needlessly, which is merely slower.
+ */
+function isHelpShaped(token: string): boolean {
+	if (token === "--help" || token.startsWith("--help=")) return true;
+	return /^-[A-Za-z]*h[A-Za-z]*$/.test(token);
+}
+
+/**
+ * Whether any token before the option terminator asks for help, wherever it
+ * sits: before the verb (`c8ctl -h deploy`), after it, or bundled (`-vh`).
+ * Help output carries plugin load diagnostics, so help always loads plugins.
+ */
+function asksForHelp(argv: string[]): boolean {
+	for (const token of argv) {
+		if (token === "--") return false;
+		if (isHelpShaped(token)) return true;
+	}
+	return false;
+}
+
+/**
  * Whether this invocation needs the installed plugins loaded (#1627).
  * Plugins are skipped only for a plugin-free built-in verb that is not asked
  * for help, does not name the plugin resource, and when no installed
@@ -394,7 +417,7 @@ function needsPlugins(
 			afterTerminator = true;
 			continue;
 		}
-		if (!afterTerminator && (token === "--help" || token === "-h")) return true;
+		if (!afterTerminator && isHelpShaped(token)) return true;
 		// The resource may follow the option terminator
 		// (`list -- plugin`); loading plugins needlessly is only slower.
 		if (token === "plugin" || token === "plugins") return true;
@@ -505,7 +528,10 @@ async function main() {
 				getLogger(c8ctl.outputMode).warn(event.message);
 		},
 	});
-	if (needsPlugins(stage1.verb, stage1.rest, c8ctl.dryRun ?? false)) {
+	if (
+		asksForHelp(argv) ||
+		needsPlugins(stage1.verb, stage1.rest, c8ctl.dryRun ?? false)
+	) {
 		await loadInstalledPlugins();
 	}
 
