@@ -240,6 +240,30 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 	},
 	{
 		fn: redactRequestUrl,
+		input: "https://host.example/a;token=sec@canarytail/",
+		expected: "(invalid URL)",
+		source: "#1644: ';' before an outside '@' is an ambiguous boundary",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://bad host/api;token=CANARY",
+		expected: "https://bad host/api;token=***",
+		source: "#1644: unparseable URL keeps matrix parameters masked",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "host.example/api;token=CANARY",
+		expected: "host.example/api;token=***",
+		source: "#1644: scheme-less address keeps matrix parameters masked",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://user:CANARY/v2",
+		expected: "https://user:***/v2",
+		source: "#1644: malformed authority masks its non-numeric port",
+	},
+	{
+		fn: redactRequestUrl,
 		input: "https://u:p/w@host.example/x",
 		expected: "https://***@host.example/x",
 		source: "#1429: '/' in the password of a request URL",

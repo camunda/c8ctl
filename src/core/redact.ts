@@ -281,18 +281,18 @@ export function redactRequestUrl(url: string): string {
 		if (at >= end) {
 			// The parser would read part of the userinfo as a path, query or
 			// fragment: keep only what follows the last `@`.
-			if (/[?#]/.test(clean.slice(0, at))) return "(invalid URL)";
+			if (/[?#;]/.test(clean.slice(0, at))) return "(invalid URL)";
 			const host = clean.slice(at + 1);
 			const rest = redactParsed(`${scheme[1]}://${host}`);
 			return rest === undefined
-				? `${scheme[1]}://***@${redactSchemelessAddress(host)}`
+				? `${scheme[1]}://***@${maskAuthorityPassword(redactSchemelessAddress(host))}`
 				: rest.replace(/^([a-z][a-z0-9+.-]*:\/\/)/i, "$1***@");
 		}
 		// A value the parser rejects (`https://exa mple.com/?x=1`) is redacted
 		// textually with the same structure: userinfo and query masked.
 		return (
 			redactParsed(clean) ??
-			`${scheme[1]}://${redactSchemelessAddress(clean.slice(scheme[0].length).replace(/^[/\\]*/, ""))}`
+			`${scheme[1]}://${maskAuthorityPassword(redactSchemelessAddress(clean.slice(scheme[0].length).replace(/^[/\\]*/, "")))}`
 		);
 	}
 	if (clean.startsWith("/") && !clean.startsWith("//")) {
@@ -367,7 +367,10 @@ export function redactRequestPreview(
 export function redactSchemelessAddress(value: string): string {
 	const trimmed = sanitizeTerminalText(value).trim();
 	const q = trimmed.search(/[?#]/);
-	if (q !== -1 && trimmed.indexOf("@", q) !== -1) return "<redacted>";
+	const semi = trimmed.indexOf(";");
+	const ambiguous = Math.min(...[q, semi].filter((i) => i !== -1), Infinity);
+	if (ambiguous !== Infinity && trimmed.indexOf("@", ambiguous) !== -1)
+		return "<redacted>";
 	let rest = q === -1 ? trimmed : trimmed.slice(0, q);
 	let prefix = "";
 	const at = rest.lastIndexOf("@");
@@ -375,7 +378,20 @@ export function redactSchemelessAddress(value: string): string {
 		prefix = rest.startsWith("//") ? "//***@" : "***@";
 		rest = rest.slice(at + 1);
 	}
-	return `${prefix}${rest}${q === -1 ? "" : "?<redacted>"}`;
+	return `${prefix}${maskPathParams(rest)}${q === -1 ? "" : "?<redacted>"}`;
+}
+
+/**
+ * An address whose authority (before the first `/`, `\\`, `?` or `#`) has a
+ * non-numeric "port" (`user:CANARY/v2`, a malformed `user:password`): that
+ * part is masked, since it may be a password the parser could not place.
+ */
+function maskAuthorityPassword(address: string): string {
+	return address.replace(
+		/^((?:\*\*\*@)?[^/\\?#:[]*):([^/\\?#]*)/,
+		(whole, host: string, port: string) =>
+			/^\d*$/.test(port) ? whole : `${host}:***`,
+	);
 }
 
 /**
