@@ -32,7 +32,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          # Guard (#1237): the fast path holds only while the merge-group
+          # Guard: the fast path holds only while the merge-group
           # commit is the commit that lands on main. Take the run's own
           # head_sha and branch rather than trusting the query filter, and
           # fall back to the full suite unless the run tested exactly this
