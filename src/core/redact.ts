@@ -232,20 +232,29 @@ function stripEncodedControls(url: string): string {
 	const withoutSequences = url
 		// CSI: parameter bytes, intermediate bytes, then one final byte (`^` and `_` included).
 		.replace(
-			/(?:%1B(?:\[|%5B)|%C2%9B)(?:%3[0-9A-F]|[\x30-\x3F])*(?:%2[0-9A-F]|[\x20-\x24\x26-\x2F])*(?:%[4-7][0-9A-F](?<!%7F)|[\x40-\x7E])/gi,
+			/(?:%1[Bb](?:\[|%5[Bb])|%[Cc]2%9[Bb])(?:%3[0-9A-Fa-f]|[\x30-\x3F])*(?:%2[0-9A-Fa-f]|[\x20-\x24\x26-\x2F])*(?:%[4-7][0-9A-Fa-f](?<!%7[Ff])|[\x40-\x7E])/g,
 			"",
 		)
 		// Other ESC sequences: intermediate bytes then one final byte, so `ESC 7`
 		// ends at the `7` and the parameter name after it is kept.
 		.replace(
-			/%1B(?:%2[0-9A-F]|[\x20-\x24\x26-\x2F])*(?:%[3-7][0-9A-F](?<!%(?:5B|5C|5D|50|58|5E|5F|7F))|[\x30-\x4F\x51-\x57\x59-\x5A\x60-\x7E])/gi,
+			/%1[Bb](?:%2[0-9A-Fa-f]|[\x20-\x24\x26-\x2F])*(?:%[3-7][0-9A-Fa-f](?<!%(?:5[BbCcDd0]|58|5[EeFf]|7[Ff]))|[\x30-\x4F\x51-\x57\x59-\x5A\x60-\x7E])/g,
 			"",
 		);
-	const decoded = withoutSequences.replace(
-		/%C2%([89][0-9A-F])|%([01][0-9A-F]|7F|5B|5D|5C)/gi,
-		(_m, c1: string | undefined, b: string | undefined) =>
-			String.fromCharCode(Number.parseInt(c1 ?? b ?? "", 16)),
-	);
+	// Raw finals are matched case-sensitively above: a lowercase `p`/`x` is
+	// an ordinary ESC final, an uppercase one a string introducer.
+	const decoded = withoutSequences
+		// An encoded string introducer (`P`, `X`, `^`, `_`) after ESC is decoded
+		// so the string sequence is removed whole below.
+		.replace(
+			/%1B%(50|58|5E|5F)/gi,
+			(_m, b: string) => `%1B${String.fromCharCode(Number.parseInt(b, 16))}`,
+		)
+		.replace(
+			/%C2%([89][0-9A-F])|%([01][0-9A-F]|7F|5B|5D|5C)/gi,
+			(_m, c1: string | undefined, b: string | undefined) =>
+				String.fromCharCode(Number.parseInt(c1 ?? b ?? "", 16)),
+		);
 	return sanitizeTerminalText(decoded).replace(/[\t\n\r]/g, "");
 }
 

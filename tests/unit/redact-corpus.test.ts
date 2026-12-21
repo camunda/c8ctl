@@ -808,6 +808,13 @@ describe("redactRequestUrl: fragment '@' and encoded escape bytes", () => {
 		"https://host.example/x?to%1B[%3C1^ken=CANARY",
 		"https://host.example/x?to%1B[%3C1_ken=CANARY",
 		"https://host.example/x?to\u001b[1^ken=CANARY",
+		"https://host.example/x?to%1BPpayload%1B%5Cken=CANARY",
+		"https://host.example/x?to%1B%5Epayload%07ken=CANARY",
+		"https://host.example/x?to%1B%50payload%1B%5Cken=CANARY",
+		"https://host.example/x?to%1B%58payload%07ken=CANARY",
+		"https://host.example/x?to%1B%5fpayload%07ken=CANARY",
+		"https://host.example/x?to%1bXpayload%07ken=CANARY",
+		"https://host.example/x?to\u001bPpayload\u001b\\ken=CANARY",
 		"http://user:CANARY#x?token=a@host.example/v2",
 		"http://user:CAN#ARY?token=a@host.example/v2",
 	]) {
