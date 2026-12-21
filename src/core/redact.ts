@@ -1526,7 +1526,9 @@ export function redactField(
 
 /**
  * JSON-like data (a log event) with every string redacted by `redactField`.
- * Plain objects and arrays are copied, other values pass through; past the
+ * Plain objects and arrays are copied, `Error`s (also nested) are copied by
+ * `redactError` so their message, stack and cause survive, other values
+ * pass through; past the
  * depth or size caps a branch becomes `"[truncated]"`.
  */
 export function redactJson(
@@ -1538,6 +1540,9 @@ export function redactJson(
 		if (typeof v === "string") return redactField(v, key, options);
 		if (v === null || typeof v !== "object") return v;
 		if (depth >= MAX_DEPTH || ++nodes > MAX_NODES) return "[truncated]";
+		// An Error's message, stack and cause are not enumerable: copy it
+		// with the error serializer so its details stay visible, redacted.
+		if (v instanceof Error) return redactError(v, options);
 		if (Array.isArray(v)) return v.map((item) => walk(item, depth + 1));
 		return Object.fromEntries(
 			Object.entries(v).map(([k, item]) => [k, walk(item, depth + 1, k)]),
