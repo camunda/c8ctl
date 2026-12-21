@@ -277,7 +277,7 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 	{
 		fn: redactRequestUrl,
 		input: "https://host.example/a;token=sec@canarytail/",
-		expected: "https://host.example/a;token=***",
+		expected: "(invalid URL)",
 		source: "#1644: ';' before an outside '@' masks the secret to the end",
 	},
 	{
@@ -343,20 +343,56 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 	{
 		fn: redactRequestUrl,
 		input: "https://host.example/api&token=CAN@canarytail/",
-		expected: "https://host.example/api&token=***",
+		expected: "(invalid URL)",
 		source: "#1644: secret value with '@' masked to the end",
 	},
 	{
 		fn: redactRequestUrl,
 		input: "/v2/password=CAN@tail",
-		expected: "/v2/password=***",
+		expected: "(invalid URL)",
 		source: "#1644: relative secret value with '@'",
 	},
 	{
 		fn: redactRequestUrl,
 		input: "https://host.example;token=CAN@tail/x",
-		expected: "https://host.example;token=***/",
+		expected: "(invalid URL)",
 		source: "#1644: authority secret value with '@'",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "//user:12345?token=CANARY@host.example/v2",
+		expected: "(invalid URL)",
+		source: "#1644: scheme-less userinfo before a masked '@'",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://host.example:pw?token=CANARY@CANARYtail/v2",
+		expected: "(invalid URL)",
+		source: "#1644: masked '@' never shows the suffix as a host",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://canaryuser;token=CANARY@host.example/x",
+		expected: "(invalid URL)",
+		source: "#1644: token-only userinfo fails closed",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "password = CANARY",
+		expected: "password =***",
+		source: "#1644: whitespace around '='",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "data:text/plain,password:CANARY",
+		expected: "data:text/plain,password:***",
+		source: "#1644: ':' separator",
+	},
+	{
+		fn: redactRequestUrl,
+		input: "https://host.example/a;token =first/CANARYtail",
+		expected: "https://host.example/a;token%20=***",
+		source: "#1644: whitespace in a secret parameter name",
 	},
 	{
 		fn: redactRequestUrl,

@@ -275,30 +275,11 @@ export function redactRequestUrl(url: string): string {
 	const clean = maskSecretAssignments(raw);
 	// The userinfo boundary is judged on `raw`: masking a secret value cuts
 	// the text there and may drop the `@` that ends the userinfo.
-	const rawScheme = /^([a-z][a-z0-9+.-]*):/i.exec(raw);
-	if (rawScheme) {
-		const rawAuthority = /^[a-z][a-z0-9+.-]*:[/\\]*[^/\\?#]*/i.exec(raw);
-		const rawEnd = rawAuthority ? rawAuthority[0].length : 0;
-		const rawAt = raw.lastIndexOf("@");
-		// Where masking cut `raw` (`raw.length` when it did not).
-		const cut = clean === raw ? raw.length : clean.length - 3;
-		if (rawAt >= cut) {
-			// A masked value swallowed the last `@`. When a `:` precedes the cut
-			// inside the authority, that `@` may end userinfo: show only the
-			// host after it, the userinfo masked.
-			const userinfo = raw
-				.slice(rawScheme[0].length, cut)
-				.replace(/^[/\\]*/, "");
-			if (rawAt < rawEnd && userinfo.includes(":")) {
-				const tail = redactRequestUrl(
-					`${rawScheme[1]}://${raw.slice(rawAt + 1)}`,
-				);
-				return tail === "(invalid URL)"
-					? tail
-					: tail.replace(/^([a-z][a-z0-9+.-]*:\/\/)/i, "$1***@");
-			}
-		}
-	}
+	// Where masking cut `raw` (`raw.length` when it did not). A masked value
+	// that swallowed an `@` hides where userinfo ends, so whatever follows
+	// could be a credential or a host: fail closed, with or without a scheme.
+	const cut = clean === raw ? raw.length : clean.length - 3;
+	if (raw.lastIndexOf("@") >= cut) return "(invalid URL)";
 	const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(clean);
 	const isUrl =
 		scheme !== null &&
@@ -349,12 +330,14 @@ export function redactRequestUrl(url: string): string {
  * found.
  */
 function maskSecretAssignments(text: string): string {
-	// One linear pass over the segments between delimiters.
-	const segment = /[^&;#?/@\s]+/g;
-	for (let m = segment.exec(text); m; m = segment.exec(text)) {
-		const eq = m[0].indexOf("=");
-		if (eq <= 0) continue;
-		const name = m[0].slice(0, eq);
+	// One linear pass over `name=value` and `name:value` assignments; a name
+	// may be separated from its `=`/`:` by whitespace.
+	const word = /[^&;#?/@,=:\s]+/g;
+	for (let m = word.exec(text); m; m = word.exec(text)) {
+		let next = m.index + m[0].length;
+		while (/\s/.test(text.charAt(next))) next++;
+		if (text[next] !== "=" && text[next] !== ":") continue;
+		const name = m[0];
 		const bare = name.replace(/^.*[^A-Za-z0-9_.%~+\-![\]]/, "");
 		const candidates = [
 			name,
@@ -364,7 +347,7 @@ function maskSecretAssignments(text: string): string {
 			...name.split(/[^A-Za-z0-9_.%~+-]+/),
 		];
 		if (candidates.some((c) => c !== "" && isSecretParamName(c))) {
-			return `${text.slice(0, m.index + eq + 1)}***`;
+			return `${text.slice(0, next + 1)}***`;
 		}
 	}
 	return text;
