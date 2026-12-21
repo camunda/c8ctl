@@ -111,7 +111,10 @@ export const downgradePluginCommand = defineCommand(
 						pluginsDir,
 						...STORE_NPM_FLAGS,
 					],
-					stdio: "inherit",
+					filterOutput: (text) =>
+						redactText(text, {
+							knownUrls: pluginSourceUrlSpellings(installTarget),
+						}),
 				});
 			} catch (npmError) {
 				// npm's `Command failed: npm install <source>` quotes the raw

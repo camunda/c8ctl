@@ -437,3 +437,32 @@ describe("hardenInstallArgs (#551 — audit hang on file: deps)", () => {
 		assert.ok(!out.includes("--no-fund"), "must not override --fund");
 	});
 });
+
+describe("npm filterOutput (#1439)", async () => {
+	const { npm } = await import("../../src/utils/shared/npm-exec.ts");
+	test("pipes npm's output through the filter and trims the error message", (t) => {
+		const writes: string[] = [];
+		t.mock.method(process.stderr, "write", (chunk: string) => {
+			writes.push(String(chunk));
+			return true;
+		});
+		t.mock.method(process.stdout, "write", (chunk: string) => {
+			writes.push(String(chunk));
+			return true;
+		});
+		let thrown: unknown;
+		try {
+			npm({
+				args: ["no-such-command-SECRET"],
+				filterOutput: (s) => s.replaceAll("SECRET", "***"),
+			});
+		} catch (e) {
+			thrown = e;
+		}
+		t.mock.restoreAll();
+		assert.ok(thrown instanceof Error);
+		assert.ok(!thrown.message.includes("\n"), thrown.message);
+		const all = writes.join("");
+		assert.ok(!all.includes("SECRET"), all);
+	});
+});

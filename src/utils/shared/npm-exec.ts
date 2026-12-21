@@ -69,6 +69,13 @@ interface NpmArgsWithOutput extends NpmArgs {
 interface NpmArgsWithoutOutput extends NpmArgs {
 	stdio?: ExecFileSyncOptions["stdio"];
 	stdout?: false;
+	/**
+	 * Rewrite npm's own output before it reaches the user (#1439): when set,
+	 * npm's stdout and stderr are piped instead of inherited, passed through
+	 * this function (e.g. core `redactText`), and written to this process's
+	 * streams, on success and on failure. `stdio` is then ignored.
+	 */
+	filterOutput?: (text: string) => string;
 }
 
 /** Characters that cannot be represented inside a double-quoted cmd.exe argument: quotes, line breaks and NUL. */
@@ -357,6 +364,27 @@ export function npm({
 	// an args array is combined with shell: true. execSync(commandString) takes a
 	// pre-built string instead of an array, so it is not subject to DEP0190.
 	// On POSIX, shell is false and execFileSync is used directly (no change).
+	if (!opts.stdout && opts.filterOutput) {
+		runFiltered(
+			() =>
+				shell
+					? execSync([command, ...resolvedArgs].join(" "), {
+							stdio: ["inherit", "pipe", "pipe"],
+							maxBuffer: NPM_CAPTURE_MAX_BUFFER,
+							encoding: "utf-8",
+							cwd,
+						})
+					: execFileSync(command, resolvedArgs, {
+							stdio: ["inherit", "pipe", "pipe"],
+							maxBuffer: NPM_CAPTURE_MAX_BUFFER,
+							encoding: "utf-8",
+							shell: false,
+							cwd,
+						}),
+			opts.filterOutput,
+		);
+		return undefined;
+	}
 	if (shell) {
 		const cmdLine = [command, ...resolvedArgs].join(" ");
 		if (opts.stdout) {
@@ -385,4 +413,38 @@ export function npm({
 	}
 	execFileSync(command, resolvedArgs, { stdio: opts.stdio, shell: false, cwd });
 	return undefined;
+}
+
+function asText(value: unknown): string {
+	if (typeof value === "string") return value;
+	if (Buffer.isBuffer(value)) return value.toString("utf-8");
+	return "";
+}
+
+/**
+ * Run a piped npm call and write its output through `filter`. On failure the
+ * captured output is written the same way, and the error keeps only its
+ * first line (`Command failed: …`): Node appends the raw stderr to the
+ * message, which must not reach the user unfiltered, nor twice.
+ */
+function runFiltered(
+	run: () => string,
+	filter: (text: string) => string,
+): void {
+	try {
+		const out = run();
+		if (out) process.stdout.write(filter(out));
+	} catch (error) {
+		if (error instanceof Error) {
+			const out = asText(Reflect.get(error, "stdout"));
+			const err = asText(Reflect.get(error, "stderr"));
+			if (out) process.stdout.write(filter(out));
+			if (err) process.stderr.write(filter(err));
+			const firstLine = error.message.split("\n", 1)[0];
+			error.message = firstLine;
+			Reflect.set(error, "stdout", undefined);
+			Reflect.set(error, "stderr", undefined);
+		}
+		throw error;
+	}
 }
