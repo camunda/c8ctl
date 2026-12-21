@@ -587,8 +587,12 @@ describe("npm filterOutput in-process", () => {
 	});
 
 	test("throws a fresh error carrying only the code on a spawn failure", () => {
+		// On Windows npm runs through cmd.exe (`shell: true`), found via
+		// ComSpec rather than PATH, so point both at nothing.
 		const path = process.env.PATH;
+		const comSpec = process.env.ComSpec;
 		process.env.PATH = "";
+		process.env.ComSpec = join(tmpdir(), "c8ctl-no-such-shell.exe");
 		try {
 			assert.throws(
 				() =>
@@ -603,6 +607,8 @@ describe("npm filterOutput in-process", () => {
 			);
 		} finally {
 			process.env.PATH = path;
+			if (comSpec === undefined) delete process.env.ComSpec;
+			else process.env.ComSpec = comSpec;
 		}
 	});
 });
