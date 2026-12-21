@@ -1530,18 +1530,34 @@ export function redactField(
  * (`--clientSecret x`, `--password=x`) becomes `***` and every other token
  * is redacted by its shape (URL userinfo and secret query values masked).
  */
+/** Flags whose whole value may carry a credential (e.g. `Authorization: …`). */
+const SENSITIVE_ARGV_FLAGS = new Set(["header", "H"]);
+
 export function redactArgv(tokens: readonly string[]): string[] {
 	const out: string[] = [];
 	let secretNext = false;
 	for (const raw of tokens) {
 		const token = sanitizeTerminalText(raw);
+		const flag = /^--?([^=]+)(=?)/.exec(token);
+		const sensitive =
+			flag !== null &&
+			(isSecretKeyName(flag[1]) || SENSITIVE_ARGV_FLAGS.has(flag[1]));
 		if (secretNext) {
+			// A credential flag given no value: the token after it is still a
+			// flag (and may itself carry a secret), so keep redaction pending.
+			if (flag && sensitive && !flag[2]) {
+				out.push(token);
+				continue;
+			}
 			secretNext = false;
+			if (flag && sensitive && flag[2]) {
+				out.push(`${token.slice(0, flag[0].length)}***`);
+				continue;
+			}
 			out.push("***");
 			continue;
 		}
-		const flag = /^--?([^=]+)(=?)/.exec(token);
-		if (flag && isSecretKeyName(flag[1])) {
+		if (flag && sensitive) {
 			if (flag[2]) {
 				out.push(`${token.slice(0, flag[0].length)}***`);
 			} else {

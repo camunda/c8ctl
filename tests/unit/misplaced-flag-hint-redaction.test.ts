@@ -5,13 +5,26 @@
  * sequences before redacting.
  */
 import assert from "node:assert";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { c8 } from "../utils/cli.ts";
+import { c8WithOptions } from "../utils/cli.ts";
+
+// c8() seeds JSON output; hints default to text here, --json opts into JSON.
+const TEXT_DATA_DIR = mkdtempSync(join(tmpdir(), "c8ctl-hint-text-"));
+writeFileSync(
+	join(TEXT_DATA_DIR, "session.json"),
+	JSON.stringify({ outputMode: "text" }),
+);
 
 const PW = "dummyPw1440";
 
 async function hint(...args: string[]): Promise<string> {
-	const r = await c8(...args);
+	const r = await c8WithOptions(
+		{ env: { C8CTL_DATA_DIR: TEXT_DATA_DIR } },
+		...args,
+	);
 	assert.notStrictEqual(r.status, 0);
 	return r.stdout + r.stderr;
 }
@@ -132,4 +145,43 @@ test("redactArgv masks secret flag values and URL credentials", async () => {
 			"5",
 		],
 	);
+});
+
+test("a valueless credential flag keeps the next credential redacted", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	assert.deepStrictEqual(
+		redactArgv(["--clientSecret", "--password", PW, "--limit", "5"]),
+		["--clientSecret", "--password", "***", "--limit", "5"],
+	);
+	assert.deepStrictEqual(redactArgv(["--clientSecret", `--password=${PW}`]), [
+		"--clientSecret",
+		"--password=***",
+	]);
+});
+
+test("--header values are redacted", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const h = `Authorization: Bearer ${PW}`;
+	assert.deepStrictEqual(redactArgv(["--header", h, `--header=${h}`]), [
+		"--header",
+		"***",
+		"--header=***",
+	]);
+});
+
+test("--header value is redacted in the text and JSON hint", async () => {
+	for (const mode of [[], ["--json"]]) {
+		const out = await hint(
+			...mode,
+			"--header",
+			`Authorization: Bearer ${PW}`,
+			"add",
+			"profile",
+			"x",
+			"--baseUrl",
+			"http://127.0.0.1:9",
+		);
+		assert.match(out, /Did you mean/);
+		assert.ok(!out.includes(PW), out);
+	}
 });
