@@ -182,8 +182,7 @@ function secretParamSpans(text: string): RedactionSpan[] {
 		let end = start + m[3].length;
 		// A quoted value may contain whitespace: mask it to its closing quote
 		// (or the end of the line), whatever spelling its name had.
-		const first = text[start];
-		if (first === '"' || first === "'") {
+		if (opensQuote(text, start)) {
 			SECRET_VALUE.lastIndex = start;
 			const v = SECRET_VALUE.exec(text);
 			if (v) end = Math.max(end, start + v[0].length);
@@ -1164,7 +1163,20 @@ const SECRET_ASSIGNMENT_START = new RegExp(
  * closed: punctuation may be part of the credential).
  */
 const SECRET_VALUE =
-	/"(?:[^"\\\n]|\\.)*(?:"|\\?$)|'(?:[^'\\\n]|\\.)*(?:'|\\?$)|\S+/my;
+	/"(?:[^"\\\n]|\\.)*(?:"|\\?$)|'(?:[^'\\\n]|\\.)*(?:'|\\?$)|\\+"[^"]*"?|\\+'[^']*'?|\S+/my;
+
+/**
+ * Whether the value at `i` opens a quote, bare (`"`) or escaped (`\"`, as
+ * in a JSON-encoded string): such a value may contain whitespace, so it
+ * runs to its closing quote. An escaped quote's value may also span lines
+ * (`\n` decoded), so it runs to its closing quote or the end of the text
+ * (fail closed).
+ */
+function opensQuote(text: string, i: number): boolean {
+	let j = i;
+	while (text.charCodeAt(j) === 92) j++;
+	return text[j] === '"' || text[j] === "'";
+}
 
 /** A span of text to redact, with how to render it when it stands alone. */
 export interface RedactionSpan {
@@ -1191,14 +1203,15 @@ function secretAssignmentSpans(text: string): RedactionSpan[] {
 		const at = (m.index ?? 0) + m[0].length;
 		const first = text[at];
 		let end: number;
-		if (at > bareStart && at < bareEnd && first !== '"' && first !== "'") {
+		const quoted = opensQuote(text, at);
+		if (at > bareStart && at < bareEnd && !quoted) {
 			end = bareEnd;
 		} else {
 			SECRET_VALUE.lastIndex = at;
 			const v = SECRET_VALUE.exec(text);
 			if (!v || v[0].length === 0) continue;
 			end = at + v[0].length;
-			if (first !== '"' && first !== "'") {
+			if (!quoted) {
 				bareStart = at;
 				bareEnd = end;
 			}
@@ -1519,10 +1532,8 @@ export function redactText(
 		while (q < queries.length && queries[q].end <= span.start) q++;
 		// Only a bare value is left to the parameter rule: a quoted value may
 		// contain whitespace the parameter rule would stop at.
-		const first = clean[span.start];
 		if (
-			first !== '"' &&
-			first !== "'" &&
+			!opensQuote(clean, span.start) &&
 			paramStarts.has(span.start) &&
 			q < queries.length &&
 			queries[q].start <= span.start &&
@@ -1625,6 +1636,43 @@ function safeGet(value: object, key: string): unknown {
 }
 
 /**
+ * A string cause or aggregate member. One whose first word is a scheme-less
+ * address with a query, fragment or userinfo (`host:port/x?tok=…`) is an
+ * address however much whitespace follows: a server may put spaces, tabs
+ * or line breaks in a query value, so the whole value past the first `?` or
+ * `#` is masked (fail closed). Anything else is redacted by `redactField`.
+ */
+function redactCauseString(value: string, options: RedactTextOptions): string {
+	const clean = sanitizeTerminalText(value);
+	const word = /^\s*(\S*)/.exec(clean)?.[1] ?? "";
+	if (/[@?#]/.test(word) && !looksLikeUrl(word)) {
+		// Decide the query boundary on the original text: masking userinfo
+		// first could erase the `?` and leave a query value's suffix exposed.
+		const q = clean.search(/[?#]/);
+		if (q !== -1 && q < clean.indexOf(word) + word.length) {
+			if (clean.indexOf("@", q) !== -1) return "<redacted>";
+			// A host never holds `=` or a quote before its query: such a word
+			// is an assignment (`password=CANARY#x`, `clientSecret="CANARY?x`)
+			// whose value runs past the boundary, so mask it whole (fail
+			// closed). Likewise when free-text masking finds a credential.
+			const head = clean.slice(0, q);
+			if (
+				/[="'`]/.test(head.slice(clean.indexOf(word))) ||
+				redactText(head, options) !== head
+			) {
+				return "<redacted>";
+			}
+			return redactSchemelessAddress(`${clean.slice(0, q)}?`);
+		}
+		// Mask free-text credentials against the original text first: masking
+		// the address first could erase a `password=` key whose value holds
+		// an `@` and leave the value's suffix exposed.
+		return redactSchemelessAddress(redactText(clean, options));
+	}
+	return redactField(clean, undefined, options);
+}
+
+/**
  * A copy of `error` that is safe to keep as a cause, log or serialize
  * (rule 3). An `Error` becomes a new `Error` with only its `name`,
  * `message`, `stack`, `code`, `status` and RFC 9457 problem fields, its
@@ -1651,8 +1699,7 @@ export function redactError(
 		if (++nodes > MAX_NODES) return undefined;
 		// A string cause or aggregate member is a value, not prose: redact it
 		// by shape so a scheme-less address (`host:port/x?tok=…`) is masked.
-		if (typeof value === "string")
-			return redactField(value, undefined, options);
+		if (typeof value === "string") return redactCauseString(value, options);
 		if (typeof value === "number" || typeof value === "boolean") return value;
 		if (value === null || typeof value !== "object") return undefined;
 		if (Array.isArray(value)) return undefined;

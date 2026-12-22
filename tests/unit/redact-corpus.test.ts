@@ -783,3 +783,100 @@ describe("review round 25: spaced query candidates, dotted-host password tails",
 		});
 	}
 });
+
+describe("escaped-quote values and scheme-less causes with whitespace", () => {
+	test("an ambiguous query/userinfo cause masks the whole value", () => {
+		for (const text of [
+			"//host/x?clientSecret=alice@example.com CANARY",
+			"host:1/x?tok=a@b CANARY",
+			"//u:p@host/x?tok=a@b\tCANARY",
+		]) {
+			const err = redactError(new Error("boom", { cause: text }));
+			assert.ok(!JSON.stringify(serialize(err)).includes("CANARY"), text);
+			const agg = redactError(new AggregateError([text], "agg"));
+			assert.ok(!JSON.stringify(serialize(agg)).includes("CANARY"), text);
+		}
+	});
+
+	test("a scheme-less address cause still masks free-text credentials", () => {
+		for (const text of [
+			"//user:pw@host/x clientSecret=CANARY",
+			"//user:pw@host/x password=CANARY more",
+			"host:1/x?a=b password=CANARY",
+		]) {
+			const err = redactError(new Error("outer", { cause: text }));
+			assert.ok(!JSON.stringify(serialize(err)).includes("CANARY"), text);
+			const agg = redactError(new AggregateError([text], "agg"));
+			assert.ok(!JSON.stringify(serialize(agg)).includes("CANARY"), text);
+		}
+	});
+	test("an address-like secret value in a cause keeps its key", () => {
+		const key = ["pass", "word"].join("");
+		for (const text of [
+			`${key}="prefix@host CANARY"`,
+			`//user:pw@host/x ${key}="prefix@host CANARY"`,
+			`${key}=\\"prefix@host CANARY\\"`,
+		]) {
+			const err = redactError(new Error("outer", { cause: text }));
+			assert.ok(!JSON.stringify(serialize(err)).includes("CANARY"), text);
+			const agg = redactError(new AggregateError([text], "agg"));
+			assert.ok(!JSON.stringify(serialize(agg)).includes("CANARY"), text);
+		}
+	});
+	for (const sep of [" ", "\n", "\t"]) {
+		const label = JSON.stringify(sep);
+		test(`a secret value opening with an escaped quote (${label})`, () => {
+			for (const input of [
+				`see https://host/x?clientSecret=\\\\"prefix${sep}CANARY\\\\"`,
+				`see https://host/x?clientSecret=\\"prefix${sep}CANARY\\"`,
+				`clientSecret=\\"prefix${sep}CANARY\\"`,
+			]) {
+				const out = redactText(input);
+				assert.ok(!out.includes("CANARY"), out);
+				const err = redactError(new Error(input), { query: "all" });
+				assert.ok(!JSON.stringify(serialize(err)).includes("CANARY"));
+			}
+		});
+		test(`a scheme-less error cause (${label})`, () => {
+			const cause = `127.0.0.1:59999/x?tok=prefix${sep}CANARY`;
+			const err = redactError(new Error("failed", { cause }), {
+				query: "all",
+			});
+			assert.ok(!JSON.stringify(serialize(err)).includes("CANARY"));
+			const agg = redactError(new AggregateError([cause], "failed"), {
+				query: "all",
+			});
+			assert.ok(!JSON.stringify(serialize(agg)).includes("CANARY"));
+		});
+	}
+});
+
+describe("review round 30: assignments before a cause's query boundary", () => {
+	for (const cause of [
+		'clientSecret="CANARY?prefix more"',
+		"password=CANARY#prefix more",
+		"clientSecret='CANARY?prefix more'",
+		"token=CANARY?x",
+		"secret=CANARY#x\tmore",
+	]) {
+		test(`string cause and aggregate member ${JSON.stringify(cause)}`, () => {
+			const err = redactError(new Error("failed", { cause }));
+			assert.ok(!JSON.stringify(serialize(err)).includes("CANARY"));
+			const agg = redactError(new AggregateError([cause], "failed"));
+			assert.ok(!JSON.stringify(serialize(agg)).includes("CANARY"));
+		});
+	}
+});
+
+function serialize(value: unknown): unknown {
+	if (value instanceof Error) {
+		const errors = value instanceof AggregateError ? value.errors : undefined;
+		return {
+			message: value.message,
+			stack: value.stack,
+			cause: serialize(value.cause),
+			errors: Array.isArray(errors) ? errors.map(serialize) : undefined,
+		};
+	}
+	return value;
+}
