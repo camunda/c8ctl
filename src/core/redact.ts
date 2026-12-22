@@ -1646,7 +1646,7 @@ function redactCauseString(value: string, options: RedactTextOptions): string {
 	const clean = sanitizeTerminalText(value);
 	const word = /^\s*(\S*)/.exec(clean)?.[1] ?? "";
 	if (/[@?#]/.test(word) && !looksLikeUrl(word)) {
-		return redactSchemelessAddress(clean);
+		return redactText(redactSchemelessAddress(clean), options);
 	}
 	return redactField(clean, undefined, options);
 }
