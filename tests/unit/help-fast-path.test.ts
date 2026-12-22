@@ -66,6 +66,7 @@ describe("lazy SDK loading in the services and framework layers", () => {
 function traceCli(
 	args: string[],
 	dataDir: string,
+	extraEnv: Record<string, string> = {},
 ): { stdout: string; loaded: string[] } {
 	const hook = `
 		import { registerHooks } from "node:module";
@@ -97,6 +98,7 @@ function traceCli(
 				...process.env,
 				C8CTL_DATA_DIR: dataDir,
 				C8CTL_OUTPUT_MODE: "",
+				...extraEnv,
 			},
 		},
 	);
@@ -211,7 +213,7 @@ describe("help and completion fast paths (#1660)", () => {
 			symlinkSync(
 				join(source, "plugins", "node_modules", "fake-fakelinked"),
 				join(dataDir, "plugins", "node_modules", "fake-fakelinked"),
-				"dir",
+				process.platform === "win32" ? "junction" : "dir",
 			);
 			traceCli(["help", "--json"], dataDir);
 			const again = traceCli(["help", "--json"], dataDir);
@@ -222,6 +224,40 @@ describe("help and completion fast paths (#1660)", () => {
 				force: true,
 			});
 			rmSync(source, { recursive: true, force: true });
+		}
+	});
+	test("a plugin that warns while it loads keeps the manifest from being written", () => {
+		const manifest = join(dataDir, "plugin-manifest.json");
+		rmSync(manifest, { force: true });
+		const dir = join(dataDir, "plugins", "node_modules", "fake-fakewarn");
+		installFakePlugin(dataDir, "fakewarn");
+		writeFileSync(
+			join(dir, "c8ctl-plugin.js"),
+			'globalThis.c8ctl.getLogger().warn("fakewarn warning");\nexport const commands = { fakewarn: async () => {} };\n',
+		);
+		try {
+			traceCli(["help", "--json"], dataDir);
+			assert.ok(!existsSync(manifest), "manifest written after a warning");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a failed load removes a manifest recorded earlier", () => {
+		const manifest = join(dataDir, "plugin-manifest.json");
+		const dir = join(dataDir, "plugins", "node_modules", "fake-fakeflaky");
+		installFakePlugin(dataDir, "fakeflaky");
+		writeFileSync(
+			join(dir, "c8ctl-plugin.js"),
+			'if (process.env.FAKE_FLAKY) throw new Error("no profile");\nexport const commands = { fakeflaky: async () => {} };\n',
+		);
+		try {
+			traceCli(["help", "--json"], dataDir);
+			assert.ok(existsSync(manifest), "no manifest after a clean load");
+			traceCli(["help", "fakealpha"], dataDir, { FAKE_FLAKY: "1" });
+			assert.ok(!existsSync(manifest), "manifest kept after a failed load");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 });

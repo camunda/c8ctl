@@ -24,6 +24,7 @@ import {
 	readdirSync,
 	readFileSync,
 	renameSync,
+	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
@@ -166,7 +167,16 @@ export function readFreshPluginManifest(): PluginCommandInfo[] | undefined {
  * effort: a data directory that cannot be written only loses the fast path.
  */
 export function savePluginManifest(): void {
-	if (pluginLoadWarnings() > 0 || pluginLoadFailures() > 0) return;
+	if (pluginLoadWarnings() > 0 || pluginLoadFailures() > 0) {
+		// An incomplete or noisy load must not leave an earlier manifest in
+		// place for later runs to reuse.
+		try {
+			rmSync(manifestPath(), { force: true });
+		} catch {
+			/* best effort */
+		}
+		return;
+	}
 	const fingerprint = pluginFingerprint();
 	if (fingerprint === undefined) return;
 	try {

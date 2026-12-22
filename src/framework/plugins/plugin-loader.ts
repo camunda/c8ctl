@@ -271,13 +271,16 @@ interface LoadedPlugin {
 
 const loadedPlugins = new Map<string, LoadedPlugin>();
 
-/** How many warnings loading the plugins printed (diagnostics help shows). */
+/**
+ * How many warnings and errors loading the plugins printed (diagnostics help
+ * shows), the loader's own and those a plugin prints through the logger
+ * while it is imported.
+ */
 let loadWarnings = 0;
 
 function warnPluginLoad(
 	...args: Parameters<ReturnType<typeof getLogger>["warn"]>
 ): void {
-	loadWarnings++;
 	getLogger().warn(...args);
 }
 
@@ -820,11 +823,22 @@ async function loadDefaultPlugins(): Promise<void> {
  * enforcement (#523) can be exercised against other versions: a source checkout
  * reports the unpublished development version, which by design skips the check.
  */
-export async function loadInstalledPlugins({
+export async function loadInstalledPlugins(
+	options: { hostVersion?: string } = {},
+): Promise<void> {
+	const before = getLogger().diagnostics;
+	try {
+		await loadAllPlugins(options);
+	} finally {
+		loadWarnings += getLogger().diagnostics - before;
+	}
+}
+
+async function loadAllPlugins({
 	hostVersion = c8ctl.version,
 }: {
 	hostVersion?: string;
-} = {}): Promise<void> {
+}): Promise<void> {
 	const logger = getLogger();
 
 	// Expose the runtime to plugins via globalThis.
