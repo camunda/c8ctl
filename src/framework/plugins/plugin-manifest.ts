@@ -162,13 +162,21 @@ export function readFreshPluginManifest(): PluginCommandInfo[] | undefined {
 
 /**
  * Record the loaded plugins' commands in the manifest, after
- * `loadInstalledPlugins()`. Skipped when loading printed a warning (help
+ * `loadInstalledPlugins()`. `fingerprint` is the one taken before the
+ * plugins loaded; when the plugins changed since (an install or upgrade
+ * landed during the load), nothing is written and an earlier manifest is
+ * removed, so the commands loaded are never stored under the new
+ * fingerprint. Skipped when loading printed a warning (help
  * must keep showing it) and when the manifest is already up to date. Best
  * effort: a data directory that cannot be written only loses the fast path.
  */
-export function savePluginManifest(): void {
-	if (pluginLoadWarnings() > 0 || pluginLoadFailures() > 0) {
-		// An incomplete or noisy load must not leave an earlier manifest in
+export function savePluginManifest(fingerprint: string | undefined): void {
+	if (
+		pluginLoadWarnings() > 0 ||
+		pluginLoadFailures() > 0 ||
+		pluginFingerprint() !== fingerprint
+	) {
+		// An incomplete, noisy or raced load must not leave an earlier manifest in
 		// place for later runs to reuse.
 		try {
 			rmSync(manifestPath(), { force: true });
@@ -177,7 +185,6 @@ export function savePluginManifest(): void {
 		}
 		return;
 	}
-	const fingerprint = pluginFingerprint();
 	if (fingerprint === undefined) return;
 	try {
 		const manifest: PluginManifest = {

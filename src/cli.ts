@@ -57,6 +57,7 @@ import {
 	readFreshPluginManifest,
 	refreshCompletionsIfStale,
 	rejectUnsupportedDateFilter,
+	pluginFingerprint,
 	savePluginManifest,
 	showCommandHelp,
 	showHelp,
@@ -591,8 +592,9 @@ async function main() {
 		asksForHelp(argv) ||
 		needsPlugins(stage1.verb, stage1.rest, c8ctl.dryRun ?? false)
 	) {
+		const fingerprint = pluginFingerprint();
 		await loadInstalledPlugins();
-		savePluginManifest();
+		savePluginManifest(fingerprint);
 	}
 
 	// Only global flags may precede the command. A command-specific flag

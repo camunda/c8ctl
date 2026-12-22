@@ -260,4 +260,28 @@ describe("help and completion fast paths (#1660)", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("a plugin that changes while the plugins load leaves no fresh manifest", () => {
+		const manifest = join(dataDir, "plugin-manifest.json");
+		const dir = join(dataDir, "plugins", "node_modules", "fake-fakeracy");
+		installFakePlugin(dataDir, "fakeracy");
+		// Loading the plugin grows its package.json, as an upgrade landing
+		// between the load and the save would.
+		writeFileSync(
+			join(dir, "c8ctl-plugin.js"),
+			`import { appendFileSync } from "node:fs";\nif (process.env.FAKE_RACE) appendFileSync(new URL("./package.json", import.meta.url), " ");\nexport const commands = { fakeracy: async () => {} };\n`,
+		);
+		try {
+			traceCli(["help", "--json"], dataDir);
+			assert.ok(existsSync(manifest), "no manifest after a clean load");
+			traceCli(["help", "fakealpha"], dataDir, { FAKE_RACE: "1" });
+			const next = traceCli(["help", "--json"], dataDir);
+			assert.ok(
+				evaluatedPlugins(next.loaded).length > 0,
+				"manifest written during a racing load was treated as fresh",
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
