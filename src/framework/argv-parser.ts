@@ -776,7 +776,7 @@ function knownFlag(
 }
 
 /**
- * Command-line tokens safe to print in a hint (#1440). Fail closed: a
+ * Command-line tokens safe to print in a hint. Fail closed: a
  * declared flag name (`--name`, `-x`) and a command word are printed; every
  * other token, every flag value (`--name=…`, the token after a flag that may
  * take one) and every token after an unknown option becomes
@@ -792,7 +792,9 @@ export function hintArgv(
 	for (const token of tokens) {
 		if (valueNext) {
 			out.push(HINT_PLACEHOLDER);
-			valueNext = false;
+			// A masked value that looks like an option (`--password --password`)
+			// may itself be read as one, so its next token stays masked too.
+			valueNext = token.startsWith("-") && token.length > 1;
 			continue;
 		}
 		const flag = knownFlag(token, vocab);

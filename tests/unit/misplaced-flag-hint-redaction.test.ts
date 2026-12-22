@@ -1,5 +1,5 @@
 /**
- * #1440: the "Did you mean" hint for a flag placed before the command must
+ * The "Did you mean" hint for a flag placed before the command must
  * not echo credentials from argv (URL userinfo, secret query values, secret
  * flag values), in text or JSON output, and must strip terminal control
  * sequences before redacting.
@@ -675,3 +675,29 @@ test("built-in vocabulary keeps command words and declared flags", async () => {
 		["list", "process-instances", "--json", "***", "--limit", "***"],
 	);
 });
+
+test("a masked dash-prefixed value keeps the next token masked", async () => {
+	const redactArgv = await hintShim();
+	assert.deepStrictEqual(
+		redactArgv(["--password", "--password", "add", "profile"]),
+		["--password", "***", "***", "profile"],
+	);
+});
+
+for (const json of [false, true]) {
+	test(`a password equal to a command word is masked in the ${json ? "JSON" : "text"} hint`, async () => {
+		const out = await hint(
+			...(json ? ["--json"] : []),
+			"--baseUrl",
+			"http://127.0.0.1:9",
+			"add",
+			"profile",
+			"x",
+			"--password",
+			"--password",
+			"deploy",
+		);
+		assert.ok(out.includes("--password *** *** --baseUrl ***"), out);
+		assert.ok(!out.includes("deploy"), out);
+	});
+}
