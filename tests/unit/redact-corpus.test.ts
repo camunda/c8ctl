@@ -1079,3 +1079,36 @@ describe("redactRequestUrl: structural redaction", () => {
 		}
 	});
 });
+
+describe("redactRequestUrl: percent-encoded assignments", () => {
+	test("encoded keys, separators and double encoding are masked", () => {
+		for (const url of [
+			"https://token%3Dcanarysecret.example.com/v2",
+			"https://%74oken=canarysecret.example.com/v2",
+			"https://host.example/password%3Dcanarysecret",
+			"https://host.example/%70assword%3acanarysecret",
+			"https://token%253Dcanarysecret.example.com/v2",
+			"https://%2574oken%253Dcanarysecret.example.com/v2",
+			"https://user%3Apw@host.example/pass%77ord%3Dcanarysecret",
+			"/v2/secret%3Dcanarysecret",
+		]) {
+			const out = redactRequestUrl(url);
+			assert.ok(!out.includes("canary"), `${url} -> ${out}`);
+		}
+	});
+	test("a malformed escape in an assignment name fails closed", () => {
+		for (const url of [
+			"https://to%zzken=canarysecret.example.com/v2",
+			"https://host.example/a%=canarysecret",
+		]) {
+			const out = redactRequestUrl(url);
+			assert.ok(!out.includes("canary"), `${url} -> ${out}`);
+		}
+	});
+	test("plain encoded paths stay readable", () => {
+		assert.equal(
+			redactRequestUrl("https://host.example/v2/a%20b"),
+			"https://host.example/v2/a%20b",
+		);
+	});
+});

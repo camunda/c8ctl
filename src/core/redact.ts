@@ -338,6 +338,53 @@ export function redactRequestUrl(url: string): string {
  * found.
  */
 function maskSecretAssignments(text: string): string {
+	// Detection runs on the percent-decoded view (`%74oken%3Dx`, `token%253Dx`
+	// are `token=x` to a server, and the WHATWG parser decodes a host), and
+	// the cut is mapped back to `text`, so the original span is masked.
+	const { view, origin } = percentDecodedView(text);
+	const cut = secretAssignmentCut(view);
+	if (cut === -1) return text;
+	return `${text.slice(0, origin[cut])}***`;
+}
+
+/**
+ * `text` with its percent-escapes decoded (up to four times, so a double
+ * encoding is decoded too), and for each view index plus its end the index
+ * in `text` where that character's (outermost) escape starts.
+ */
+function percentDecodedView(text: string): { view: string; origin: number[] } {
+	let view = text;
+	let origin = Array.from({ length: text.length + 1 }, (_, i) => i);
+	for (let pass = 0; pass < 4 && view.includes("%"); pass++) {
+		let next = "";
+		const map: number[] = [];
+		for (let i = 0; i < view.length; i++) {
+			if (view[i] === "%" && /^[0-9a-f]{2}$/i.test(view.slice(i + 1, i + 3))) {
+				next += String.fromCharCode(
+					Number.parseInt(view.slice(i + 1, i + 3), 16),
+				);
+				map.push(origin[i]);
+				i += 2;
+			} else {
+				next += view[i];
+				map.push(origin[i]);
+			}
+		}
+		map.push(origin[view.length]);
+		if (next === view) break;
+		view = next;
+		origin = map;
+	}
+	return { view, origin };
+}
+
+/**
+ * The index just after the separator of the first secret-named assignment in
+ * `text`, or -1. A name that still holds a `%` after decoding (a malformed
+ * escape, or more encoding layers than are decoded) cannot be judged: it
+ * counts as secret (fail closed).
+ */
+function secretAssignmentCut(text: string): number {
 	// One linear pass over `name=value` and `name:value` assignments; a name
 	// may be separated from its `=`/`:` by whitespace.
 	const word = /[^&;#?/@,=:\s]+/g;
@@ -364,11 +411,14 @@ function maskSecretAssignments(text: string): string {
 			bare.replace(/[^A-Za-z0-9_.%~+-]/g, ""),
 			...name.split(/[^A-Za-z0-9_.%~+-]+/),
 		];
-		if (candidates.some((c) => c !== "" && isSecretParamName(c))) {
-			return `${text.slice(0, next + 1)}***`;
+		if (
+			name.includes("%") ||
+			candidates.some((c) => c !== "" && isSecretParamName(c))
+		) {
+			return next + 1;
 		}
 	}
-	return text;
+	return -1;
 }
 
 /** A parsed URL with userinfo, query values and fragment redacted. */
