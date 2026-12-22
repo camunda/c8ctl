@@ -287,6 +287,17 @@ export function pluginLoadWarnings(): number {
 }
 
 /**
+ * How many plugin loads or scans failed in this run. A failure is only
+ * debug-logged, so it is not a warning, but the command list it leaves is
+ * incomplete and must not be recorded in the plugin manifest (#1660).
+ */
+let loadFailures = 0;
+
+export function pluginLoadFailures(): number {
+	return loadFailures;
+}
+
+/**
  * Plugin commands described by the plugin manifest (#1660), used in place of
  * the loaded plugins when a run answers help or completion without
  * evaluating any plugin.
@@ -792,10 +803,12 @@ async function loadDefaultPlugins(): Promise<void> {
 					);
 				}
 			} catch (error) {
+				loadFailures++;
 				logger.debug(`Failed to load default plugin ${pluginDir}:`, error);
 			}
 		}
 	} catch (error) {
+		loadFailures++;
 		logger.debug("Error loading default plugins:", error);
 	}
 }
@@ -860,6 +873,7 @@ export async function loadInstalledPlugins({
 						}
 					}
 				} catch (error) {
+					loadFailures++;
 					logger.debug(
 						`Failed to scan scoped package directory ${entry}:`,
 						error,
@@ -966,11 +980,13 @@ export async function loadInstalledPlugins({
 					);
 				}
 			} catch (error) {
+				loadFailures++;
 				logger.debug(`Failed to load plugin ${packageName}:`, error);
 			}
 		}
 		logger.debug(`Total plugins loaded: ${loadedPlugins.size}`);
 	} catch (error) {
+		loadFailures++;
 		logger.debug("Error scanning for plugins:", error);
 	}
 }

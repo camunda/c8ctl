@@ -5,7 +5,14 @@
  */
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -180,5 +187,41 @@ describe("help and completion fast paths (#1660)", () => {
 	test("help for a topic still loads the plugins", () => {
 		const { loaded } = traceCli(["help", "fakealpha"], dataDir);
 		assert.ok(evaluatedPlugins(loaded).length > 0, loaded.join(", "));
+	});
+
+	test("a plugin that fails to load keeps the manifest from being written", () => {
+		const manifest = join(dataDir, "plugin-manifest.json");
+		rmSync(manifest, { force: true });
+		const dir = join(dataDir, "plugins", "node_modules", "fake-fakebroken");
+		installFakePlugin(dataDir, "fakebroken");
+		writeFileSync(
+			join(dir, "c8ctl-plugin.js"),
+			'throw new Error("no profile");\n',
+		);
+		const first = traceCli(["help", "--json"], dataDir);
+		assert.ok(evaluatedPlugins(first.loaded).length > 0);
+		assert.ok(!existsSync(manifest), "manifest written after a failed load");
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("a linked plugin is never served from the manifest", () => {
+		const source = mkdtempSync(join(tmpdir(), "c8ctl-linked-plugin-"));
+		try {
+			installFakePlugin(source, "fakelinked");
+			symlinkSync(
+				join(source, "plugins", "node_modules", "fake-fakelinked"),
+				join(dataDir, "plugins", "node_modules", "fake-fakelinked"),
+				"dir",
+			);
+			traceCli(["help", "--json"], dataDir);
+			const again = traceCli(["help", "--json"], dataDir);
+			assert.match(again.stdout, /fakelinked/);
+			assert.ok(evaluatedPlugins(again.loaded).length > 0);
+		} finally {
+			rmSync(join(dataDir, "plugins", "node_modules", "fake-fakelinked"), {
+				force: true,
+			});
+			rmSync(source, { recursive: true, force: true });
+		}
 	});
 });

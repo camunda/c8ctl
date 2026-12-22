@@ -13,12 +13,13 @@
  * plugin package, its path and the size and modification time of its
  * `package.json` and plugin module. Installing, upgrading or removing a plugin
  * changes it, and so does upgrading c8ctl. A manifest is only written when
- * loading the plugins printed no warning, so a run whose help would carry
+ * loading the plugins printed no warning and no plugin failed to load, so a run whose help would carry
  * plugin load diagnostics keeps loading the plugins and shows them.
  */
 
 import {
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
@@ -32,6 +33,7 @@ import {
 	findDefaultPluginsDir,
 	getPluginCommandsInfo,
 	type PluginCommandInfo,
+	pluginLoadFailures,
 	pluginLoadWarnings,
 } from "./plugin-loader.ts";
 
@@ -60,6 +62,19 @@ function fileStamp(path: string): string {
 	}
 }
 
+/**
+ * Whether a plugin package is a symlink (a locally linked plugin). Its
+ * module may re-export files the fingerprint cannot see, so its commands
+ * are never served from the manifest.
+ */
+function isLinked(dir: string): boolean {
+	try {
+		return lstatSync(dir).isSymbolicLink();
+	} catch {
+		return false;
+	}
+}
+
 /** The stamps of one plugin package directory. */
 function packageStamp(dir: string): string {
 	return [
@@ -83,9 +98,11 @@ function sortedEntries(dir: string): string[] {
 /**
  * The fingerprint of the plugins a run would load: c8ctl's version and a
  * stamp of every default and installed plugin package. Reads directories
- * and file stats only; evaluates nothing.
+ * and file stats only; evaluates nothing. `undefined` when an installed
+ * plugin is linked (a symlink), whose dependencies the stamps cannot track:
+ * such a run never reuses or writes a manifest.
  */
-export function pluginFingerprint(): string {
+export function pluginFingerprint(): string | undefined {
 	const parts = [`c8ctl@${c8ctl.version}`];
 	const defaults = findDefaultPluginsDir();
 	if (defaults) {
@@ -97,9 +114,11 @@ export function pluginFingerprint(): string {
 	for (const entry of sortedEntries(nodeModules)) {
 		if (entry.startsWith("@")) {
 			for (const scoped of sortedEntries(join(nodeModules, entry))) {
+				if (isLinked(join(nodeModules, entry, scoped))) return undefined;
 				parts.push(packageStamp(join(nodeModules, entry, scoped)));
 			}
 		} else {
+			if (isLinked(join(nodeModules, entry))) return undefined;
 			parts.push(packageStamp(join(nodeModules, entry)));
 		}
 	}
@@ -131,8 +150,10 @@ function readManifest(): PluginManifest | undefined {
  * plugins; `undefined` when there is none or it is stale.
  */
 export function readFreshPluginManifest(): PluginCommandInfo[] | undefined {
+	const fingerprint = pluginFingerprint();
+	if (fingerprint === undefined) return undefined;
 	const manifest = readManifest();
-	if (!manifest || manifest.fingerprint !== pluginFingerprint()) {
+	if (!manifest || manifest.fingerprint !== fingerprint) {
 		return undefined;
 	}
 	return manifest.commands;
@@ -145,11 +166,13 @@ export function readFreshPluginManifest(): PluginCommandInfo[] | undefined {
  * effort: a data directory that cannot be written only loses the fast path.
  */
 export function savePluginManifest(): void {
-	if (pluginLoadWarnings() > 0) return;
+	if (pluginLoadWarnings() > 0 || pluginLoadFailures() > 0) return;
+	const fingerprint = pluginFingerprint();
+	if (fingerprint === undefined) return;
 	try {
 		const manifest: PluginManifest = {
 			manifestVersion: MANIFEST_VERSION,
-			fingerprint: pluginFingerprint(),
+			fingerprint,
 			commands: getPluginCommandsInfo(),
 		};
 		const content = `${JSON.stringify(manifest, null, 2)}\n`;
