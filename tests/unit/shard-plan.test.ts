@@ -18,9 +18,11 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
 	durationsFromJunit,
+	effectiveConcurrency,
 	parseShard,
 	planShards,
 	shardFiles,
+	slowRunWarning,
 	splitRunnerArgs,
 	testConcurrencyArgs,
 } from "../utils/shard-plan.ts";
@@ -414,5 +416,55 @@ describe("runner test concurrency", () => {
 			testConcurrencyArgs(["--test-concurrency", "3"], 8),
 			[],
 		);
+	});
+});
+
+describe("slowRunWarning", () => {
+	const durations = { "a.test.ts": 600, "b.test.ts": 1200 };
+	const files = ["tests/unit/a.test.ts", "tests/unit/b.test.ts"];
+	const base = {
+		namedFiles: 0,
+		ci: false,
+		sharded: false,
+		durations,
+		files,
+	};
+
+	test("warns with the estimated wall time at low concurrency", () => {
+		const one = slowRunWarning({ ...base, concurrency: 1 });
+		assert.ok(one?.includes("about 30 min"), one);
+		assert.ok(one?.includes("scripts/run-unit-tests.ts tests/unit/"), one);
+		const two = slowRunWarning({ ...base, concurrency: 2 });
+		assert.ok(two?.includes("about 15 min"), two);
+	});
+
+	test("does not warn at high concurrency", () => {
+		assert.strictEqual(slowRunWarning({ ...base, concurrency: 3 }), undefined);
+		assert.strictEqual(slowRunWarning({ ...base, concurrency: 16 }), undefined);
+	});
+
+	test("does not warn for named files", () => {
+		assert.strictEqual(
+			slowRunWarning({ ...base, concurrency: 1, namedFiles: 1 }),
+			undefined,
+		);
+	});
+
+	test("does not warn in CI or on a shard", () => {
+		assert.strictEqual(
+			slowRunWarning({ ...base, concurrency: 1, ci: true }),
+			undefined,
+		);
+		assert.strictEqual(
+			slowRunWarning({ ...base, concurrency: 1, sharded: true }),
+			undefined,
+		);
+	});
+
+	test("effectiveConcurrency reads the flag or the CPUs", () => {
+		assert.strictEqual(effectiveConcurrency([], 1), 1);
+		assert.strictEqual(effectiveConcurrency([], 8), 8);
+		assert.strictEqual(effectiveConcurrency(["--test-concurrency=2"], 8), 2);
+		assert.strictEqual(effectiveConcurrency(["--test-concurrency", "1"], 8), 1);
 	});
 });

@@ -39,8 +39,10 @@ import { dirname, join, relative, resolve } from "node:path";
 import {
 	type Durations,
 	durationsFromJunit,
+	effectiveConcurrency,
 	parseShard,
 	shardFiles,
+	slowRunWarning,
 	splitRunnerArgs,
 	testConcurrencyArgs,
 } from "../tests/utils/shard-plan.ts";
@@ -115,17 +117,19 @@ if (unknown.length > 0) {
 
 const shardSpec = process.env.C8CTL_TEST_SHARD;
 let files = namedFiles.length > 0 ? namedFiles : allFiles;
+function readDurations(): Durations {
+	const parsed: unknown = JSON.parse(readFileSync(DURATIONS_FILE, "utf8"));
+	return typeof parsed === "object" && parsed !== null
+		? Object.fromEntries(
+				Object.entries(parsed).filter(
+					(entry): entry is [string, number] => typeof entry[1] === "number",
+				),
+			)
+		: {};
+}
 if (shardSpec && namedFiles.length === 0) {
 	const { index, total } = parseShard(shardSpec);
-	const parsed: unknown = JSON.parse(readFileSync(DURATIONS_FILE, "utf8"));
-	const durations: Durations =
-		typeof parsed === "object" && parsed !== null
-			? Object.fromEntries(
-					Object.entries(parsed).filter(
-						(entry): entry is [string, number] => typeof entry[1] === "number",
-					),
-				)
-			: {};
+	const durations = readDurations();
 	files = shardFiles(allFiles, durations, index, total);
 	console.log(
 		`Unit test shard ${index}/${total}: ${files.length} of ${allFiles.length} files`,
@@ -143,6 +147,16 @@ if (files.length === 0) {
 // which is one file at a time on a 2-core host; the files mostly wait on CLI
 // subprocesses, so use every available CPU unless the caller chose.
 const concurrencyFlags = testConcurrencyArgs(flags, availableParallelism());
+// A whole-suite run one or two files at a time takes hours; say so.
+const warning = slowRunWarning({
+	concurrency: effectiveConcurrency(flags, availableParallelism()),
+	namedFiles: namedFiles.length,
+	ci: Boolean(process.env.CI),
+	sharded: Boolean(shardSpec),
+	durations: namedFiles.length === 0 && !shardSpec ? readDurations() : {},
+	files,
+});
+if (warning) console.warn(warning);
 // In CI, a TAP copy of the results feeds the job summary's skip totals.
 const summaryFile = process.env.GITHUB_STEP_SUMMARY;
 const ownReporter = flags.some((flag) => flag.startsWith("--test-reporter"));

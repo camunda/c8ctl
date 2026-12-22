@@ -285,33 +285,32 @@ refactor(auth): simplify token refresh jitter logic
 
 #### Always-green policy
 
-Before every AI-assisted session, verify CI is green:
-
-```bash
-npm test
-```
+Before every AI-assisted session, verify the baseline is green: CI on the base branch, plus the fast local checks below.
 
 Warnings are fatal. Do not suppress a warning to make a build pass.
 Do not treat any failure as pre-existing or unrelated without explicit confirmation from the engineer.
 
+The local gate before a commit or push is the fast set; CI's parallel shards are the full-suite gate:
+
 ```bash
-# Verify baseline -> always green (always run before an AI-assisted session)
-npm test
-
-# Fast inner loop (unit tests only) to iterate quickly
-npm run test:unit
-
-# Full pipeline before committing the change
-npm run build && npm test
+# Local gate before a commit or push
+npm run build
+npm run typecheck
+npx biome check
+npm run check:architecture
+# unit test files for the changed code and its direct callers
+node --experimental-strip-types scripts/run-unit-tests.ts tests/unit/<file>.test.ts [...]
 ```
+
+The full local unit suite (`npm test`, i.e. `npm run test:unit`) is optional: run it only on a host with many free cores (see [Running tests while iterating](#running-tests-while-iterating--targeted-files-first-the-full-suite-in-ci)). It is hours of file time, and one or two files at a time hold a host for hours.
 
 Never skip the lint and type-check steps before pushing.
 
 - develop on Node.js 26 LTS and respect [.nvmrc](.nvmrc): the release tooling (`semantic-release` 26 and its plugins) needs Node 26.13 or later, and CI's lint, typecheck, architecture and release jobs run on 26. c8ctl itself still supports Node 22.20+ and 24.5+ (`engines`; 22.20 is the first with OpenSSL 3.5 post-quantum TLS), and the unit and integration matrix keeps testing 22, 24 and 26, so don't use an API newer than Node 22 in `src/` (`@types/node` stays on 22 to catch that). On Node 22 or 24, `npm ci` warns `EBADENGINE` for the release tools; that is expected
 - this is a native Node.js project running TS files
 - there is no build step for development. Only compile for test purposes or release.
-- run `npm run build` before `npm test` — this enables the full test suite and prevents build-dependent tests from being skipped. It also catches compilation and type errors early.
-- on changes, make sure all tests pass and a build via `npm run build` works without errors
+- run `npm run build` before running unit tests — this prevents build-dependent tests from being skipped. It also catches compilation and type errors early.
+- on changes, make sure `npm run build` works without errors and the targeted unit tests pass; CI runs the full suite
 
 #### Integration tests are opt-in — never against whatever answers on localhost:8080
 
@@ -348,7 +347,7 @@ Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's sec
 - `npm run typecheck` — runs `tsc --noEmit -p tsconfig.check.json` over `src/` and `tests/`
 - `npx biome check --fix` — lints and formats `src/` and `tests/` per `biome.json` (includes the `no-unsafe-type-assertion` plugin)
 - `npm run check:layering` — runs the architectural layering guard (`tests/unit/layering-import-boundary.test.ts`) in isolation: layer-direction rules plus the per-layer barrel rules (#414/#424). Fast (~1s); use it to check import boundaries without running the whole unit suite.
-- `npm run test:unit` — fast unit tests (no live Camunda required)
+- `npm run test:unit` — the full unit suite (no live Camunda required, but hours of file time; optional locally, see below). Pass file names to run only those
 - `npm run check:architecture` — runs all architecture guards in seconds: the layering guard, the SDK boundary (`tests/unit/sdk-boundary.test.ts`), the services boundary (`tests/unit/services-boundary.test.ts`) and no runtime-global reads in handlers (`tests/unit/no-runtime-global-reads-in-handlers.test.ts`). CI runs it in its own fast `Architecture` job, alongside lint and typecheck and required through the `Tests passed` gate.
 - `.githooks/pre-commit` — on commit, runs biome on staged files and typechecks a temporary tsconfig scoped to the staged set (transitive imports are still resolved). When any `src/` or `default-plugins/` file is staged it also runs the architecture guards (`check:architecture`) against the working tree, so boundary regressions are caught at commit time instead of in CI. Skips biome, tsc, or the guard individually if the toolchain is not installed locally.
 
@@ -356,12 +355,13 @@ Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's sec
 
 Both `test:unit` and `test:integration` preload `tests/utils/isolate-user-data-dir.ts` via `--import`, which points `C8CTL_DATA_DIR` at a throwaway temp directory (per test subprocess). Several tests create, overwrite and delete `profiles.json`, `session.json` and `plugins.json`; without this preload they would wipe the developer's saved profiles and active-profile selection. Any test code that deletes or overwrites files in `getUserDataDir()` must call `assertIsolatedUserDataDir()` from that module first. `tests/unit/user-data-dir-isolation.test.ts` fails if the preload is dropped. When running a test file directly, pass `--import ./tests/utils/isolate-user-data-dir.ts`.
 
-#### Running tests while iterating — targeted files first, the full suite once
+#### Running tests while iterating — targeted files first, the full suite in CI
 
 The full unit suite is large: the per-file seconds in `tests/unit/test-durations.json` add up to about 9,300 s (~2.6 h) of file time, mostly CLI subprocesses (`c8()`). The runner runs `os.availableParallelism()` files at once, so the wall time is roughly that total divided by the cores: about 15 min on 10 free cores, over an hour on 2. On a busy host it is longer still, because the subprocesses wait on disk and CPU (a `c8 help` that takes 2 s of CPU can take 10–15 s of wall time on a loaded host). The slowest files (`element-template-update-*`, `element-template`, `extensions`, `dry-run-matches-request`, `hub`, `mcp-install`) take 4–9 min each on CI.
 
 - **While iterating, run only the test files for the code you changed:** `node --experimental-strip-types scripts/run-unit-tests.ts tests/unit/<file>.test.ts [...]` (it adds the isolation preload; run `npm run build:dist` first if the test uses `dist/`). `npm run check:architecture` covers the boundary guards in seconds.
-- **Run the full `npm test` once at the end**, before opening the PR.
+- **Before a push, run the local gate** (build, typecheck, Biome, `npm run check:architecture`, and the unit test files for the changed code and its direct callers). CI's shards run the full suite; a full local `npm test` is optional and only worth it on a host with many free cores.
+- When the runner is asked for the whole suite outside CI with a concurrency of 1 or 2, it prints the estimated wall time from `test-durations.json` and the command for running named files. It only warns.
 - `--test-concurrency=<n>` overrides the number of files run at once; on a small or shared host, fewer can be faster than more.
 - Each file is stopped and reported by name once it runs longer than `C8CTL_TEST_FILE_TIMEOUT_MS` (default 20 min, `0` = off; `tests/utils/file-timeout.ts`), so a stuck file fails instead of holding the run. `--test-timeout` bounds single tests, not files.
 
@@ -507,7 +507,7 @@ function createUser({ name, email, age }: { name: string; email: string; age: nu
 
 - **red/green refactor for new behaviour and bug fixes** — write the failing test first, then the minimal production change that makes it pass. The test serves two roles simultaneously: it encodes the acceptance criteria for the change, and it becomes a permanent regression guard. Writing the test first proves it can actually detect the defect or the missing behaviour; if a test passes before the production change lands, it isn't guarding anything. For bug fixes, scope the test to the defect *class*, not just the instance, so the same category of bug can't recur in a sibling code path
 - behaviour tests are the regression guard — during behaviour-preserving refactors, do not modify behaviour tests. If a test fails, the production code is usually wrong, not the test. If a change intentionally modifies observable behaviour (for example CLI output, help text, or exit codes), update the affected behaviour tests and explicitly document and justify the intended behaviour change in the PR
-- between refactors, always run `npm run typecheck` (`tsc --noEmit -p tsconfig.check.json`, covering `src/` and `tests/`), `npx biome check`, and `npm run test:unit` to verify correctness
+- between refactors, always run `npm run typecheck` (`tsc --noEmit -p tsconfig.check.json`, covering `src/` and `tests/`), `npx biome check`, `npm run check:architecture` and the unit test files for the changed code and its direct callers to verify correctness (the full suite runs in CI)
 
 #### There are no flaky tests
 
