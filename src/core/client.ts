@@ -3,10 +3,10 @@
  */
 
 import { format } from "node:util";
-import {
-	type CamundaClient,
-	type CamundaOptions,
-	createCamundaClient,
+import type {
+	CamundaClient,
+	CamundaOptions,
+	createCamundaClient as CreateCamundaClient,
 } from "@camunda8/orchestration-cluster-api";
 import { C8ctlError } from "./c8ctl-error.ts";
 import {
@@ -25,6 +25,37 @@ import {
 	sanitizeTerminalText,
 } from "./redact.ts";
 import { c8ctl } from "./runtime.ts";
+
+/**
+ * The SDK's client factory. The SDK's main entry is the largest module c8ctl
+ * evaluates, so core does not import it as a value: a run that never
+ * creates a client (`--version`, `help`, …) never evaluates it. The services
+ * layer registers the factory when it loads (`services/client.ts`), and the
+ * CLI loads it with `loadClusterSdk()` before it dispatches a command, so
+ * `createClient` stays synchronous for plugins.
+ */
+let clusterClientFactory: typeof CreateCamundaClient | undefined;
+
+/** Register the SDK's `createCamundaClient` (done by the services layer). */
+export function registerClusterSdk(factory: typeof CreateCamundaClient): void {
+	clusterClientFactory = factory;
+}
+
+/** Load the SDK's client factory, once, so `createClient` can run. */
+export async function loadClusterSdk(): Promise<void> {
+	if (clusterClientFactory) return;
+	const sdk = await import("@camunda8/orchestration-cluster-api");
+	clusterClientFactory ??= sdk.createCamundaClient;
+}
+
+function clusterSdk(): typeof CreateCamundaClient {
+	if (!clusterClientFactory) {
+		throw new Error(
+			"The Camunda SDK is not loaded: await loadClusterSdk() before createClient()",
+		);
+	}
+	return clusterClientFactory;
+}
 
 type SdkLogTransport = NonNullable<
 	NonNullable<CamundaOptions["log"]>["transport"]
@@ -708,7 +739,7 @@ export function createClientFromConfig(
 		});
 	}
 
-	const client = createCamundaClient(options);
+	const client = clusterSdk()(options);
 	if (hasHeaders && config.headers) {
 		forwardCustomHeadersToAuth(client, config.headers);
 	}

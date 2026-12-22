@@ -2008,6 +2008,10 @@ export function pluginSourceUrlSpellings(source: string): string[] {
 	// URL (even its scheme) must not hide it from detection: spell both the
 	// raw source (diagnostics) and its sanitized form (rendered output).
 	const clean = sanitizeTerminalText(source);
+	// A `file:` URL with no userinfo, query or fragment carries nothing to
+	// redact; its path (which may legitimately contain `#` or `%`, encoded
+	// in the URL) must stay visible in npm's diagnostics.
+	if (isPlainFileUrl(clean)) return [];
 	const raw = urlSpellings(source);
 	if (clean === source) return raw;
 	const sanitized = urlSpellings(clean);
@@ -2017,9 +2021,62 @@ export function pluginSourceUrlSpellings(source: string): string[] {
 	return [...new Set([...raw, ...rawFallback, ...sanitized])];
 }
 
+/**
+ * The known URL spellings for an npm run against the shared plugin store:
+ * the given install sources plus every registered plugin's source, since
+ * npm reconciles the whole store and may report any of them.
+ */
+export function storeSourceUrlSpellings(...sources: string[]): string[] {
+	const all = [
+		...sources,
+		...getRegisteredPlugins().map((p) => p.source),
+	].filter((s): s is string => typeof s === "string" && s.length > 0);
+	return [...new Set(all.flatMap((s) => pluginSourceUrlSpellings(s)))];
+}
+
+function isPlainFileUrl(source: string): boolean {
+	if (source !== source.trim() || !/^file:/i.test(source)) return false;
+	try {
+		const url = new URL(source);
+		return (
+			url.protocol === "file:" &&
+			!url.username &&
+			!url.password &&
+			!url.search &&
+			!url.hash &&
+			!/[?#@]/.test(source)
+		);
+	} catch {
+		return false;
+	}
+}
+
+function stripGitPrefix(spec: string): string {
+	return spec.replace(/^((?:(?:@[^/@\s]+\/)?[^/@\s:]+@)?\s*)git\+/i, "$1");
+}
+
 function spell(bases: string[]): string[] {
+	// npm's Git diagnostics drop the `git+` transport prefix
+	// (`git+https://…` is reported as `https://…`), so spell the stripped
+	// form too, or a credential in it survives redaction.
 	const known = [
-		...new Set(bases.flatMap((b) => [b, toNpmInstallSpec(b)])),
+		...new Set(
+			bases
+				.flatMap((b) => [b, toNpmInstallSpec(b)])
+				.flatMap((b) => [b, stripGitPrefix(b)])
+				// npm's `git ls-remote` diagnostic also drops a `#<committish>`
+				// fragment (pinned sources, versioned upgrades), so spell the
+				// fragment-free remote too. Strip from the first `#`: a committish
+				// may itself contain `#`, and npm drops the whole fragment.
+				.flatMap((b) => [b, b.replace(/#.*$/s, "")])
+				// npm masks a userinfo password as `***` in its diagnostics
+				// (`https://alice:***@host/…`), so spell the masked form too, or
+				// a query credential after it survives redaction.
+				.flatMap((b) => [
+					b,
+					b.replace(/^([^/?#]*\/\/[^/?#@:]*):[^/?#@]*@/s, "$1:***@"),
+				]),
+		),
 	].filter((u) => u.length > 0);
 	return [...known, ...known.map((u) => JSON.stringify(u).slice(1, -1))];
 }

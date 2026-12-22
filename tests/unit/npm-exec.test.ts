@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 /**
  * Unit tests for the cross-platform npm invocation helper (#484).
  *
@@ -15,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import {
 	buildNpmInvocation,
 	hardenInstallArgs,
+	npm,
 } from "../../src/utils/shared/npm-exec.ts";
 
 const SRC_DIR = fileURLToPath(new URL("../../src", import.meta.url));
@@ -436,4 +438,214 @@ describe("hardenInstallArgs (#551 — audit hang on file: deps)", () => {
 		assert.ok(!out.includes("--no-audit"), "must not override --audit=true");
 		assert.ok(!out.includes("--no-fund"), "must not override --fund");
 	});
+});
+
+describe("npm filterOutput output", () => {
+	const moduleUrl = new URL(
+		"../../src/utils/shared/npm-exec.ts",
+		import.meta.url,
+	).href;
+	const runChild = (body: string) =>
+		spawnSync(
+			process.execPath,
+			[
+				"--experimental-strip-types",
+				"--input-type=module",
+				"-e",
+				`const { npm } = await import(${JSON.stringify(moduleUrl)});\n${body}`,
+			],
+			{ encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 },
+		);
+
+	test("masks npm's output and the error when npm fails", () => {
+		const r = runChild(
+			`try { npm({ args: ["no-such-command-SECRET"], filterOutput: (s) => s.replaceAll("SECRET", "***") }); } catch (e) { process.stdout.write("\\nMSG:" + JSON.stringify(e.message)); }`,
+		);
+		assert.equal(r.status, 0, r.stderr);
+		const all = r.stdout + r.stderr;
+		assert.ok(!all.includes("SECRET"), all);
+		assert.ok(all.includes("no-such-command-***"), all);
+		const msg = JSON.parse(r.stdout.split("MSG:")[1] ?? '""');
+		assert.ok(!msg.includes("\n"), msg);
+	});
+
+	test("a spawn error carries no unfiltered metadata", () => {
+		const r = runChild(
+			`process.env.PATH = ""; process.env.npm_execpath = ""; try { npm({ args: ["install", "SECRET"], filterOutput: (s) => s.replaceAll("SECRET", "***") }); } catch (e) { const { inspect } = await import("node:util"); process.stdout.write("ERR:" + inspect(e, { showHidden: true, depth: 5 })); }`,
+		);
+		assert.ok(!r.stdout.includes("SECRET"), r.stdout);
+	});
+
+	test("forwards npm's stderr through the filter when npm exits 0", () => {
+		const r = runChild(
+			`npm({ args: ["--version", "--loglevel=info"], filterOutput: (s) => s.replaceAll("npm info", "FILTERED") });`,
+		);
+		assert.equal(r.status, 0, r.stderr);
+		assert.match(r.stderr, /FILTERED/, r.stderr);
+		assert.ok(!r.stderr.includes("npm info"), r.stderr);
+		assert.match(r.stdout, /\d+\.\d+\.\d+/);
+	});
+
+	test("flushes all filtered output to a pipe before process.exit after a failure", () => {
+		const r = runChild(
+			`try { npm({ args: ["--loglevel=silly", "install", "--no-save", "--offline", "c8ctl-no-such-package-xyz"], filterOutput: (s) => s.replaceAll("silly", "SILLY") }); } catch { process.stderr.write("\\nEND-MARKER"); process.exit(1); }`,
+		);
+		assert.equal(r.status, 1, r.stderr);
+		assert.ok(r.stderr.includes("SILLY"), r.stderr.slice(0, 500));
+		assert.ok(!/\bsilly\b/.test(r.stderr), r.stderr.slice(0, 500));
+		assert.ok(r.stderr.endsWith("END-MARKER"), r.stderr.slice(-500));
+	});
+});
+
+/**
+ * npm masks `user:password@` itself, so these cases feed it URLs it echoes
+ * verbatim — token-only userinfo and query-string tokens — and check that
+ * the core `redactText` filter (as the plugin commands use it) removes them
+ * from everything npm and the thrown error expose.
+ */
+describe("npm filterOutput with core redactText: leaks npm does not mask", () => {
+	const npmUrl = new URL("../../src/utils/shared/npm-exec.ts", import.meta.url)
+		.href;
+	const redactUrl = new URL("../../src/core/redact.ts", import.meta.url).href;
+	const cases = [
+		[
+			"token-only userinfo",
+			"https://TOKSECRET1@127.0.0.1:1/p.tgz",
+			"TOKSECRET1",
+		],
+		["?token= query", "https://127.0.0.1:1/p.tgz?token=QSECRET2", "QSECRET2"],
+		[
+			"?access_token= query",
+			"https://127.0.0.1:1/p.tgz?access_token=QSECRET3",
+			"QSECRET3",
+		],
+	] as const;
+	const install = (url: string, filter: string) => {
+		const prefix = mkdtempSync(join(tmpdir(), "c8ctl-npm-redact-"));
+		try {
+			return spawnSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					"--input-type=module",
+					"-e",
+					[
+						`const { npm } = await import(${JSON.stringify(npmUrl)});`,
+						`const { redactText } = await import(${JSON.stringify(redactUrl)});`,
+						`const url = ${JSON.stringify(url)};`,
+						`try { npm({ args: ["install", url, "--prefix", ${JSON.stringify(prefix)}, "--fetch-retries=0", "--no-save"], filterOutput: ${filter} }); }`,
+						`catch (e) { const { inspect } = await import("node:util"); process.stdout.write("ERR:" + inspect(e, { showHidden: true, depth: 5 })); }`,
+					].join("\n"),
+				],
+				{ encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 },
+			);
+		} finally {
+			rmSync(prefix, { recursive: true, force: true });
+		}
+	};
+
+	for (const [name, url, secret] of cases) {
+		test(`npm itself echoes the ${name} secret (control)`, () => {
+			const r = install(url, "(s) => s");
+			assert.ok((r.stdout + r.stderr).includes(secret), r.stdout + r.stderr);
+		});
+
+		test(`redacts the ${name} secret from npm output and the error`, () => {
+			const r = install(url, "(s) => redactText(s, { knownUrls: [url] })");
+			const all = r.stdout + r.stderr;
+			assert.ok(all.includes("ERR:"), all);
+			assert.ok(!all.includes(secret), all);
+		});
+	}
+});
+
+/**
+ * The same filterOutput paths, run in-process so the coverage ratchet sees
+ * them (subprocess runs are not instrumented).
+ */
+describe("npm filterOutput in-process", () => {
+	test("returns after a successful run", () => {
+		assert.equal(
+			npm({ args: ["--version"], filterOutput: (s) => s.replace(/\S/g, "") }),
+			undefined,
+		);
+	});
+
+	test("throws a filtered single-line error with the exit status on failure", () => {
+		assert.throws(
+			() =>
+				npm({
+					args: ["no-such-command-SECRET", "--loglevel=silent"],
+					filterOutput: (s) => s.replaceAll("SECRET", "***"),
+				}),
+			(e: Error) =>
+				!e.message.includes("SECRET") &&
+				e.message.includes("no-such-command-***") &&
+				!e.message.includes("\n") &&
+				typeof Reflect.get(e, "status") === "number",
+		);
+	});
+
+	test("throws a fresh error carrying only the code on a spawn failure", () => {
+		// On Windows npm runs through cmd.exe (`shell: true`), found via
+		// ComSpec rather than PATH, so point both at nothing.
+		const path = process.env.PATH;
+		const comSpec = process.env.ComSpec;
+		process.env.PATH = "";
+		process.env.ComSpec = join(tmpdir(), "c8ctl-no-such-shell.exe");
+		try {
+			assert.throws(
+				() =>
+					npm({
+						args: ["install", "SECRET"],
+						filterOutput: (s) => s.replaceAll("SECRET", "***"),
+					}),
+				(e: Error) =>
+					Reflect.get(e, "code") === "ENOENT" &&
+					Reflect.get(e, "spawnargs") === undefined &&
+					!e.message.includes("SECRET"),
+			);
+		} finally {
+			process.env.PATH = path;
+			if (comSpec === undefined) delete process.env.ComSpec;
+			else process.env.ComSpec = comSpec;
+		}
+	});
+
+	for (const [name, expected, fake] of [
+		[
+			"killed by a signal",
+			"ERR:Command failed",
+			'{ pid: 1, output: [], stdout: "x?auth=Bearer CANARY", stderr: "e CANARY", status: null, signal: "SIGTERM" }',
+		],
+		[
+			"a capture error",
+			"ERR:spawnSync",
+			'{ pid: 1, output: [], stdout: "x?auth=Bearer CANARY", stderr: "e CANARY", status: null, signal: null, error: Object.assign(new Error("spawnSync npm ENOBUFS"), { code: "ENOBUFS" }) }',
+		],
+	] as const) {
+		test(`withholds possibly truncated output from a child ${name}`, () => {
+			const npmUrl = new URL(
+				"../../src/utils/shared/npm-exec.ts",
+				import.meta.url,
+			).href;
+			const r = spawnSync(
+				process.execPath,
+				[
+					"--experimental-strip-types",
+					"--input-type=module",
+					"-e",
+					[
+						`const { runFiltered } = await import(${JSON.stringify(npmUrl)});`,
+						`try { runFiltered("npm install", () => (${fake}), (s) => s.replace("Bearer CANARY&ref=main", "***")); }`,
+						`catch (e) { process.stdout.write("ERR:" + e.message); }`,
+					].join("\n"),
+				],
+				{ encoding: "utf-8" },
+			);
+			const all = r.stdout + r.stderr;
+			assert.ok(all.includes(expected), all);
+			assert.ok(!all.includes("CANARY"), all);
+		});
+	}
 });

@@ -34,7 +34,9 @@ import {
 } from "../../default-plugins/modeler/helpers.ts";
 import { parseSetupProgressLine } from "../../default-plugins/shared/setup-progress.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
+import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
 import { pollUntilValue } from "../utils/polling.ts";
+import type { SpawnResult } from "../utils/spawn.ts";
 
 const MODELER_BUNDLE = "Camunda Modeler.app";
 const MODELER_EXECUTABLE = "Camunda Modeler.exe";
@@ -43,30 +45,6 @@ const PROGRESS_COLUMNS = 60;
 const isMac = process.platform === "darwin";
 const isWindows = process.platform === "win32";
 const isLinux = process.platform === "linux";
-
-/**
- * Whether this process may set a setuid bit. The Linux install runs
- * `chmod 4755` on chrome-sandbox; a macOS sandbox profile (`sandbox-exec`,
- * as agent and CI sandboxes use) denies that with EPERM even on files the
- * user owns, so those installs cannot succeed there.
- */
-function setuidDenied(): string | false {
-	if (isWindows) return false;
-	const dir = mkdtempSync(join(tmpdir(), "c8ctl-setuid-probe-"));
-	try {
-		const file = join(dir, "probe");
-		writeFileSync(file, "");
-		chmodSync(file, 0o4755);
-		// The sandbox may drop the bit silently instead of failing.
-		if ((statSync(file).mode & 0o4000) !== 0) return false;
-		return "this sandbox denies setting a setuid bit (chmod 4755)";
-	} catch {
-		return "this sandbox denies setting a setuid bit (chmod 4755)";
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-}
-const setuidSkip = setuidDenied();
 
 function setupProgressEvents(stderr: string) {
 	return stderr
@@ -489,7 +467,14 @@ childProcess.spawnSync = (command, args, options) => {
 	if (process.env.TOOL_CHATTER === "1" && !desktopRegistration && options.stdio[1] !== "pipe") {
 		process.stderr.write("root tool chatter\\n");
 	}
-	return real === process.env.FAIL_AT ? { status: 1 } : spawnSync(real, rest, options);
+	if (real === process.env.FAIL_AT) return { status: 1 };
+	// A sandboxed host (e.g. macOS sandbox-exec) may refuse to set a setuid
+	// bit, so the stub never asks for one: TOOL_LOG keeps the requested
+	// \`chmod -- 4755 …/chrome-sandbox\` for the tests to assert, and the file
+	// gets the same mode without the setuid bit.
+	const stubbed =
+		real === "chmod" ? rest.map((arg) => (arg === "4755" ? "0755" : arg)) : rest;
+	return spawnSync(real, stubbed, options);
 };
 syncBuiltinESMExports();
 
@@ -831,6 +816,41 @@ function addLinuxInstall(
 	}
 	symlinkSync(join(releaseName, "camunda-modeler"), launcher);
 	return { installDir, launcher };
+}
+
+/**
+ * Wait for a running CLI to reach a handshake point (a file it writes). How
+ * long the CLI takes to get there is not bounded: under full-suite load a cold
+ * start with type stripping can take tens of seconds, so a short fixed
+ * deadline fails a healthy run.
+ * The deadline is the CLI's own safety-net timeout, and the wait ends early,
+ * with the CLI's output, when the CLI exits without reaching the handshake.
+ */
+async function waitForCliHandshake<T>(
+	run: Promise<SpawnResult>,
+	fetchValue: () => T | undefined,
+	label: string,
+): Promise<T> {
+	let exited: SpawnResult | undefined;
+	void run.then((result) => {
+		exited = result;
+	});
+	const outcome = await pollUntilValue<{ found: T } | { exited: SpawnResult }>(
+		async () => {
+			const found = fetchValue();
+			if (found !== undefined) return { found };
+			if (exited !== undefined) return { exited };
+			return undefined;
+		},
+		DEFAULT_CLI_TIMEOUT,
+		25,
+		label,
+	);
+	if ("found" in outcome) return outcome.found;
+	const result = outcome.exited;
+	throw new Error(
+		`the CLI exited (status ${result.status}, signal ${result.signal}) before ${label}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+	);
 }
 
 describe("Modeler installer path validation", () => {
@@ -2088,7 +2108,7 @@ describe("CLI behavioural: modeler install", () => {
 	});
 
 	test("emits speed and ETA for a quiet Linux Modeler download", {
-		skip: isWindows || setuidSkip,
+		skip: isWindows,
 	}, async () => {
 		const sandbox = createLinuxSandbox();
 		try {
@@ -2256,7 +2276,7 @@ describe("CLI behavioural: modeler install", () => {
 	});
 
 	test("installs on Linux with a relative C8CTL_DATA_DIR", {
-		skip: isWindows || setuidSkip,
+		skip: isWindows,
 	}, async () => {
 		const sandbox = createLinuxSandbox();
 		try {
@@ -2873,7 +2893,7 @@ describe("CLI behavioural: modeler install", () => {
 	});
 
 	test("finds xdg-utils in a sandboxed /bin PATH entry on Linux", {
-		skip: isWindows || setuidSkip,
+		skip: isWindows,
 	}, async () => {
 		const sandbox = createLinuxSandbox();
 		const pathSuffix = basename(sandbox.home);
@@ -2940,8 +2960,10 @@ describe("CLI behavioural: modeler install", () => {
 			]);
 			const installed = join(sandbox.usrBin, basename(releaseDir));
 			assert.strictEqual(
+				// The stubbed chmod drops the setuid bit (see LINUX_PRELOAD); the
+				// requested 4755 is asserted in the tool calls above.
 				statSync(join(installed, "chrome-sandbox")).mode & 0o7777,
-				0o4755,
+				0o755,
 			);
 			assert.strictEqual(
 				readlinkSync(join(sandbox.usrBin, "camunda-modeler")),
@@ -3243,10 +3265,9 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			try {
 				try {
 					// The deadline is only a deadlock safety net; the release handshake controls signal timing.
-					await pollUntilValue(
-						async () => (existsSync(pidFile) ? pidFile : undefined),
-						15_000,
-						25,
+					await waitForCliHandshake(
+						resultPromise,
+						() => (existsSync(pidFile) ? pidFile : undefined),
 						"the synchronous Linux unregistration step",
 					);
 					const pid = Number(readFileSync(pidFile, "utf8"));
@@ -3498,10 +3519,9 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 		});
 
 		try {
-			await pollUntilValue(
-				async () => (existsSync(pidFile) ? pidFile : undefined),
-				15_000,
-				25,
+			await waitForCliHandshake(
+				stalled,
+				() => (existsSync(pidFile) ? pidFile : undefined),
 				"a stalled Modeler release-index request",
 			);
 			// The stalled run holds the reclaimed lock, so a concurrent update
@@ -3514,11 +3534,9 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			);
 
 			process.kill(Number(readFileSync(pidFile, "utf8")), "SIGTERM");
-			await pollUntilValue(
-				async () =>
-					existsSync(signalPauseReady) ? signalPauseReady : undefined,
-				15_000,
-				25,
+			await waitForCliHandshake(
+				stalled,
+				() => (existsSync(signalPauseReady) ? signalPauseReady : undefined),
 				"the interrupted Modeler run's cleanup pause",
 			);
 			const concurrentDuringCleanup = await sandbox.update({
@@ -3577,10 +3595,9 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 			// The paused run has staged its owner record but not published it,
 			// so the lock path is absent — never an empty file a concurrent
 			// run could misread as stale.
-			await pollUntilValue(
-				async () => (existsSync(join(pauseDir, "ready")) ? true : undefined),
-				15_000,
-				25,
+			await waitForCliHandshake(
+				paused,
+				() => (existsSync(join(pauseDir, "ready")) ? true : undefined),
 				"the paused lock acquisition",
 			);
 			const concurrent = await sandbox.update({ FAKE_UID: "0" });
@@ -3652,10 +3669,9 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 					INDEX_ABORT_FILE: abortFile,
 				});
 				try {
-					await pollUntilValue(
-						async () => (existsSync(pidFile) ? pidFile : undefined),
-						15_000,
-						25,
+					await waitForCliHandshake(
+						resultPromise,
+						() => (existsSync(pidFile) ? pidFile : undefined),
 						"a stalled Modeler release-index request",
 					);
 					const pid = Number(readFileSync(pidFile, "utf8"));
@@ -3698,13 +3714,12 @@ while [ ! -e "$UNREGISTER_RELEASE_FILE" ]; do sleep 0.01; done
 				DOWNLOAD_PID_FILE: pidFile,
 			});
 			try {
-				await pollUntilValue(
-					async () =>
+				await waitForCliHandshake(
+					resultPromise,
+					() =>
 						existsSync(archivePath) && statSync(archivePath).size > 0
 							? archivePath
 							: undefined,
-					15_000,
-					25,
 					"a partially written Modeler archive",
 				);
 				const pid = Number(readFileSync(pidFile, "utf8"));

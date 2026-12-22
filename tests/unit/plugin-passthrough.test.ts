@@ -20,12 +20,13 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { asyncSpawn } from "../utils/spawn.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -350,9 +351,10 @@ describe("Passthrough plugin contract (#366)", () => {
 		test("diagnostics render in JSON when --json follows the verb, same as when it precedes it", async () => {
 			// The data dir persists text mode; --json is per-invocation. The
 			// plugin validation warning is emitted while plugins load, so the
-			// post-verb --json must already be in effect by then.
-			const before = await c8("--json", "--dry-run", "list", "pi");
-			const after = await c8("list", "pi", "--json", "--dry-run");
+			// post-verb --json must already be in effect by then. `help` loads
+			// plugins; a plugin-free built-in such as `list pi` skips them (#1627).
+			const before = await c8("--json", "help", "list");
+			const after = await c8("help", "list", "--json");
 			for (const r of [before, after]) {
 				assert.strictEqual(r.status, 0, r.stderr);
 				assert.ok(
@@ -361,6 +363,98 @@ describe("Passthrough plugin contract (#366)", () => {
 				);
 			}
 			assert.strictEqual(after.stderr, before.stderr);
+		});
+
+		test("a plugin-free built-in command does not load plugins (#1627)", async () => {
+			// Loading plugins is a large share of start-up; `list pi` never
+			// consults them, so their load-time diagnostics do not appear.
+			const result = await c8("list", "pi", "--json", "--dry-run");
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.ok(
+				!result.stderr.includes('"status":"warning"'),
+				`expected no plugin load diagnostics. stderr: ${result.stderr}`,
+			);
+			// Asking for the command's help still loads them.
+			const help = await c8("list", "pi", "--help", "--json");
+			assert.ok(
+				help.stderr.includes('"status":"warning"'),
+				`expected plugin load diagnostics with --help. stderr: ${help.stderr}`,
+			);
+		});
+
+		for (const args of [
+			["-h", "deploy"],
+			["--help", "list"],
+			["list", "pi", "-qh"],
+			["list", "pi", "-hv"],
+			["list", "pi", "-h2"],
+			["list", "pi", "-n5h"],
+		]) {
+			test(`help as ${args.join(" ")} loads plugins and reports validation diagnostics (#1627)`, async () => {
+				const result = await c8("--json", ...args);
+				assert.ok(
+					result.stderr.includes('"status":"warning"'),
+					`expected plugin load diagnostics for ${args.join(" ")}. stderr: ${result.stderr}`,
+				);
+			});
+		}
+
+		test("a stale installed completion script loads plugins on a plugin-free verb and lists plugin commands", async () => {
+			// Regenerating an installed completion script must include plugin
+			// commands, so a stale script makes even `output text` load plugins.
+			const dataDir = makePluginDataDir();
+			const completionsDir = join(dataDir, "completions");
+			mkdirSync(completionsDir, { recursive: true });
+			const scriptPath = join(completionsDir, "c8ctl.bash");
+			writeFileSync(scriptPath, "# stale completion script\n");
+			const { metadata } = await import(
+				pathToFileURL(join(FIXTURE_DIR, "c8ctl-plugin.js")).href
+			);
+			const pluginCommands = Object.keys(metadata.commands);
+			const result = await asyncSpawn(
+				"node",
+				["--experimental-strip-types", CLI, "--json", "output", "text"],
+				{
+					env: {
+						...process.env,
+						CAMUNDA_BASE_URL: "http://test-cluster/v2",
+						HOME: "/tmp/c8ctl-passthrough-test-nonexistent-home",
+						C8CTL_DATA_DIR: dataDir,
+					},
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.ok(
+				result.stderr.includes('"status":"warning"'),
+				`expected plugin load diagnostics with a stale completion script. stderr: ${result.stderr}`,
+			);
+			const script = readFileSync(scriptPath, "utf-8");
+			assert.ok(
+				!script.startsWith("# stale"),
+				"expected the stale completion script to be regenerated",
+			);
+			assert.ok(
+				script.includes(pluginCommands[0]),
+				"expected the regenerated completion script to list plugin commands",
+			);
+		});
+
+		test("a plugin resource after the option terminator loads plugins (#1627)", async () => {
+			const result = await c8("--json", "list", "--", "plugin");
+			assert.ok(
+				result.stderr.includes('"status":"warning"'),
+				`expected plugin load diagnostics for list -- plugin. stderr: ${result.stderr}`,
+			);
+		});
+
+		test("cluster-api refresh loads plugins, as it regenerates completions (#1627)", async () => {
+			// `--reset` drops the fetched catalog without fetching a spec; plugins
+			// still load before it runs.
+			const result = await c8("--json", "cluster-api", "refresh", "--reset");
+			assert.ok(
+				result.stderr.includes('"status":"warning"'),
+				`expected plugin load diagnostics for cluster-api refresh. stderr: ${result.stderr}`,
+			);
 		});
 
 		test("a command declaring both passthrough:true AND flags is rejected and unreachable", async () => {
@@ -506,6 +600,22 @@ describe("Passthrough plugin contract (#366)", () => {
 				`expected a load-time warning naming the losing plugin and the conflicting command. stderr: ${result.stderr}`,
 			);
 		});
+
+		for (const args of [
+			["-h", "deploy"],
+			["--help", "list"],
+			["list", "pi", "-qh"],
+			["list", "pi", "-hv"],
+		]) {
+			test(`help as ${args.join(" ")} reports the duplicate at load time (#1627)`, async () => {
+				const result = await c8WithConflict(...args);
+				assert.ok(
+					/zzz-plugin-conflicting/.test(result.stderr) &&
+						/duplicate|already/i.test(result.stderr),
+					`expected the collision warning for ${args.join(" ")}. stderr: ${result.stderr}`,
+				);
+			});
+		}
 
 		// Class-scoped guard for the side-effect-free duplicate-name
 		// rejection. The loader must check `loadedPlugins.has(name)`

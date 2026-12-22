@@ -22,7 +22,7 @@ import {
 	TenantId,
 	Username,
 	WaitStateTypeEnum,
-} from "@camunda8/orchestration-cluster-api";
+} from "./brands.ts";
 import type { FlagDef, PositionalDef } from "./common.ts";
 
 // ─── Reusable flag sets ──────────────────────────────────────────────────────

@@ -61,6 +61,10 @@ describe("VERB_REQUIRES_RESOURCE structural invariants", () => {
 		"w",
 		"feedback",
 		"mcp-proxy",
+		// Generated API namespaces: `cluster-api` / `hub` alone list their
+		// operations, and cli.ts names them only to decide plugin loading.
+		"cluster-api",
+		"hub",
 	]);
 
 	test("every dispatched verb is either exempt or in VERB_REQUIRES_RESOURCE", () => {

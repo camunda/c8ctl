@@ -3,6 +3,9 @@
  * the module of its group; `command-registry.ts` assembles the modules.
  */
 
+import { C8ctlError } from "../../core/index.ts";
+import type { ClusterOperation } from "../../services/index.ts";
+import { parseVariablesFlag } from "../../utils/index.ts";
 import {
 	BusinessId,
 	ElementInstanceKey,
@@ -10,10 +13,7 @@ import {
 	ProcessDefinitionId,
 	ProcessDefinitionKey,
 	UserTaskKey,
-} from "@camunda8/orchestration-cluster-api";
-import { C8ctlError } from "../../core/index.ts";
-import type { ClusterOperation } from "../../services/index.ts";
-import { parseVariablesFlag } from "../../utils/index.ts";
+} from "./brands.ts";
 import type {
 	CommandDef,
 	OperationCommandDef,

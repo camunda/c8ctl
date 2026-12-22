@@ -15,6 +15,7 @@ import {
 	getLogger,
 	getModelerDataDir,
 	getUserDataDir,
+	loadClusterSdk,
 	loadSessionState,
 	printSessionNotice,
 	printUpdateNotification,
@@ -60,6 +61,7 @@ import {
 	showVerbResources,
 	showVersion,
 	splitGlobals,
+	staleCompletionShells,
 	stripBlockedFlagTokens,
 	stripGlobalFlags,
 	swallowedOptionLikeValues,
@@ -336,6 +338,101 @@ function earlyProfileFlag(
 }
 
 /**
+ * Built-in verbs whose commands never consult plugins: a plugin cannot
+ * claim a built-in verb, and these commands neither list nor manage
+ * plugins. `list` is here for its cluster resources; `list plugin` is
+ * caught by the resource check in `needsPlugins`. Everything else (help,
+ * completion, the plugin and extension verbs, `catalog`, `which`, …) loads
+ * plugins as before.
+ */
+const PLUGIN_FREE_VERBS = new Set([
+	"list",
+	"search",
+	"get",
+	"create",
+	"delete",
+	"cancel",
+	"suspend",
+	"resume",
+	"migrate",
+	"modify",
+	"await",
+	"fail",
+	"update",
+	"activate",
+	"resolve",
+	"publish",
+	"correlate",
+	"set",
+	"deploy",
+	"run",
+	"assign",
+	"unassign",
+	"watch",
+	"w",
+	"open",
+	"use",
+	"output",
+	"cluster-api",
+	"hub",
+]);
+
+/**
+ * Whether a token asks for help: `--help`, `--help=…`, or a single-dash
+ * short flag (alone or bundled, e.g. `-h`, `-vh`, `-hv`, or with a numeric
+ * value such as `-h2` or `-n5h`) containing `h`. Over-matching only loads
+ * plugins needlessly, which is merely slower.
+ */
+function isHelpShaped(token: string): boolean {
+	if (token === "--help" || token.startsWith("--help=")) return true;
+	return /^-[A-Za-z0-9]*h[A-Za-z0-9]*$/.test(token);
+}
+
+/**
+ * Whether any token before the option terminator asks for help, wherever it
+ * sits: before the verb (`c8ctl -h deploy`), after it, or bundled (`-vh`).
+ * Help output carries plugin load diagnostics, so help always loads plugins.
+ */
+function asksForHelp(argv: string[]): boolean {
+	for (const token of argv) {
+		if (token === "--") return false;
+		if (isHelpShaped(token)) return true;
+	}
+	return false;
+}
+
+/**
+ * Whether this invocation needs the installed plugins loaded (#1627).
+ * Plugins are skipped only for a plugin-free built-in verb that is not asked
+ * for help, does not name the plugin resource, and when no installed
+ * completion script is about to be regenerated (it lists plugin commands).
+ */
+function needsPlugins(
+	verb: string | undefined,
+	rest: string[],
+	isDryRun: boolean,
+): boolean {
+	if (verb === undefined || !PLUGIN_FREE_VERBS.has(verb)) return true;
+	let afterTerminator = false;
+	for (const token of rest) {
+		if (token === "--") {
+			afterTerminator = true;
+			continue;
+		}
+		if (!afterTerminator && isHelpShaped(token)) return true;
+		// The resource may follow the option terminator
+		// (`list -- plugin`); loading plugins needlessly is only slower.
+		if (token === "plugin" || token === "plugins") return true;
+	}
+	if (isDryRun) return false;
+	// `cluster-api refresh` / `hub refresh` regenerate installed completion
+	// scripts after changing the catalog, so the scripts must list plugins.
+	if ((verb === "cluster-api" || verb === "hub") && rest.includes("refresh"))
+		return true;
+	return staleCompletionShells().length > 0;
+}
+
+/**
  * Main CLI handler
  */
 async function main() {
@@ -420,15 +517,29 @@ async function main() {
 		return;
 	}
 
+	// Every path below may create a client (plugins at import time too):
+	// load the SDK's client factory now so `createClient` stays synchronous.
+	await loadClusterSdk();
+
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
-	await loadInstalledPlugins();
+	// Plugins are loaded on demand: a built-in command that never consults
+	// them skips loading them, a large share of start-up (#1627).
+	// Extensions load first: the completion stamp the staleness check in
+	// `needsPlugins` compares includes the installed extensions, and loading
+	// them only reads their cache (name collisions are checked lazily).
 	loadInstalledExtensions({
 		onProgress: (event) => {
 			if (event.type === "warning")
 				getLogger(c8ctl.outputMode).warn(event.message);
 		},
 	});
+	if (
+		asksForHelp(argv) ||
+		needsPlugins(stage1.verb, stage1.rest, c8ctl.dryRun ?? false)
+	) {
+		await loadInstalledPlugins();
+	}
 
 	// Only global flags may precede the command. A command-specific flag
 	// there would also make stage 1 mistake the flag's value for the verb

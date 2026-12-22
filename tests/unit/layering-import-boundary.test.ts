@@ -89,6 +89,7 @@ const ROOT_FILES: ReadonlySet<string> = new Set([
 	"index.ts",
 	"cli.ts",
 	"command-dispatch.ts",
+	"version-cli.ts",
 ]);
 
 type Layer =

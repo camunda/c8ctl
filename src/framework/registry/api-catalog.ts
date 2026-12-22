@@ -3,18 +3,18 @@
  */
 
 import {
-	ProcessDefinitionId,
-	ProcessDefinitionKey,
-	ProcessInstanceKey,
-	TenantId,
-	Username,
-} from "@camunda8/orchestration-cluster-api";
-import {
 	type ApiCatalog,
 	clusterApiCatalog,
 	clusterApiQueryFlags,
 	hubApiCatalog,
 } from "../../utils/index.ts";
+import {
+	ProcessDefinitionId,
+	ProcessDefinitionKey,
+	ProcessInstanceKey,
+	TenantId,
+	Username,
+} from "./brands.ts";
 import type { FlagDef } from "./common.ts";
 
 /** Flags of `c8ctl cluster-api refresh` and `c8ctl hub refresh`. */

@@ -22,6 +22,7 @@ import {
 	pluginSourceUrlSpellings,
 	STORE_NPM_FLAGS,
 	scanInstalledPlugins,
+	storeSourceUrlSpellings,
 	stripVersionSuffix,
 	toNpmInstallSpec,
 } from "../helpers/plugin-helpers.ts";
@@ -132,7 +133,10 @@ export const syncPluginsCommand = defineCommand(
 							pluginsDir,
 							...STORE_NPM_FLAGS,
 						],
-						stdio: "inherit",
+						filterOutput: (text) =>
+							redactText(text, {
+								knownUrls: storeSourceUrlSpellings(plugin.source),
+							}),
 					});
 					if (!isC8ctlPluginPackage(packageDir)) {
 						throw new NotAPluginError(plugin.name);

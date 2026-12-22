@@ -322,6 +322,25 @@ that moved.
   physical disk exhaustion or interruption of a blocked kernel syscall. The unit
   suite runs on Windows; POSIX signal, permission and EPIPE cases skip it. Confirm no writer is active before
   manually inspecting/removing leftovers.
+- **Unavailable `--to` pins (evaluated, not optimized).** A pin to a
+  version that exists neither locally nor in the cache still loads the vendor
+  bundle, builds the headless modeler and imports the diagram before
+  `resolveTarget` reports `has no version <n>`. Measured on the compiled CLI
+  (`simple.bpmn` with one applied element, Node 26, arm64 laptop, 5 runs each,
+  `--dry-run`): missing and valid pins both take 0.34–0.39 s wall time and
+  170–186 MB peak RSS, local or cached; `c8ctl --version` takes 0.23 s and
+  151 MB. The vendor share is about 26 ms to `require` the 2.9 MB bundle plus
+  12 ms for modeler and import, and about 27 MB RSS: roughly 10% of a run that
+  fails anyway. Skipping it would require resolving the target before element
+  selection, which changes error precedence (unknown element, no element using
+  the template and an unusable `--recipe` are reported before a missing pin
+  today), and redaction of the diagnostic relies on the selected elements'
+  values. Keeping that order without the modeler means a second XML parse or
+  parallel selection logic, both ruled out. The existing diagnostic names the
+  template ID, the requested version and the available versions; it carries no
+  element values. CLI coverage:
+  `tests/unit/element-template-update-pinned-versions.test.ts` (missing, valid,
+  shadowed and cold-cache pins). Revisit if the bundle grows substantially.
 - **Extraction.** `migration/` has no c8ctl dependencies, so it can be moved
   into a library once the recipe format is settled.
 
