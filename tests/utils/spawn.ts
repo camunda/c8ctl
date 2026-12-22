@@ -172,7 +172,52 @@ function timeoutNote(
 /** Grace between each step of the post-deadline kill escalation. */
 const SETTLE_GRACE_MS = 5_000;
 
+/**
+ * Windows NTSTATUS `STATUS_PRIVILEGED_INSTRUCTION` (0xC0000096) as an exit
+ * code: the Node process itself crashed natively. On the Windows CI runners
+ * a child occasionally dies this way at start-up, ~250 ms in and before it
+ * writes anything (#1648). No JavaScript bug produces this code, so it is a
+ * host fault, not behaviour of the command under test.
+ */
+export const WINDOWS_NATIVE_START_CRASH = 0xc0000096;
+
+/** Attempts for a child that never started (see {@link neverStarted}). */
+const START_ATTEMPTS = 3;
+
+/**
+ * Whether the child crashed natively before producing anything: the
+ * {@link WINDOWS_NATIVE_START_CRASH} exit with no output and no timeout.
+ * A CLI failure always exits 1 with a message, so retrying this case
+ * cannot hide a bug in the command under test.
+ */
+export function neverStarted(
+	result: Pick<SpawnResult, "status" | "stdout" | "stderr" | "timedOut">,
+): boolean {
+	return (
+		result.status === WINDOWS_NATIVE_START_CRASH &&
+		!result.timedOut &&
+		result.stdout === "" &&
+		result.stderr === ""
+	);
+}
+
 export async function asyncSpawn(
+	command: string,
+	args: string[],
+	options?: SpawnOptions,
+): Promise<SpawnResult> {
+	let result = await asyncSpawnOnce(command, args, options);
+	for (
+		let attempt = 1;
+		attempt < START_ATTEMPTS && neverStarted(result);
+		attempt++
+	) {
+		result = await asyncSpawnOnce(command, args, options);
+	}
+	return result;
+}
+
+async function asyncSpawnOnce(
 	command: string,
 	args: string[],
 	options?: SpawnOptions,
