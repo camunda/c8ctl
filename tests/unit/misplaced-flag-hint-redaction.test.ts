@@ -493,3 +493,29 @@ for (const json of [false, true]) {
 		});
 	}
 }
+
+test("address aliases in clusters and after a masked credential keep their key", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const opts = { shortNames: new Map([["b", "baseUrl"]]), sensitiveShorts: [] };
+	const value = `user_name:CANARY ${PW}@127.0.0.1:9`;
+	for (const args of [
+		["-qb", value],
+		[`-qb${value}`],
+		["--password", "-b", value],
+		["--password", "x", "-b", value],
+	]) {
+		const red = redactArgv(args, opts).join(" ");
+		assert.ok(!red.includes(PW) && !red.includes("CANARY"), red);
+	}
+});
+
+test("an attached URL with '=' in its query is redacted as one value", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	for (const token of [
+		"-uhttps://alice:CANARYPW@example.com/?a=b&token=CANARYTOK",
+		"-u=https://alice:CANARYPW@example.com/?a=b",
+	]) {
+		const red = redactArgv([token]).join(" ");
+		assert.ok(!red.includes("CANARY") && !red.includes("alice"), red);
+	}
+});

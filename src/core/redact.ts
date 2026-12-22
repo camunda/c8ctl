@@ -1589,6 +1589,11 @@ export function redactArgv(
 			// names the next token's key: keep its address context.
 			const masked = /^--([^=]+)$/.exec(token);
 			if (!secretNext && masked !== null) pendingKey = masked[1];
+			// So does a masked valueless short alias (`--password -b x`).
+			const maskedShort = /^-([^-=])$/.exec(token);
+			if (!secretNext && maskedShort !== null) {
+				pendingKey = shortNames.get(maskedShort[1]);
+			}
 			continue;
 		}
 		// A short-option cluster (`-s`, `-sVALUE`, `-qs`, `-bVALUE`): option
@@ -1625,10 +1630,28 @@ export function redactArgv(
 			// as part of the "flag name".
 			if (token.length > 2) {
 				const sep = token[2] === "=" ? 3 : 2;
+				// Option types are unknown here, so an address alias anywhere in
+				// the cluster's leading option letters (`-qb`, `-qbVALUE`) may
+				// take the rest as its value: fail closed and redact the whole
+				// value under that address key.
+				const letters = /^[A-Za-z0-9]+/.exec(token.slice(1))?.[0] ?? "";
+				let clusterKey: string | undefined;
+				for (const letter of letters) {
+					const name = shortNames.get(letter);
+					if (name !== undefined && isAddressKey(name)) {
+						clusterKey = name;
+						break;
+					}
+				}
 				// A value of the preceding flag (`--baseUrl -user:…`) keeps that
 				// flag's key; else the alias's long name (`-bVALUE`).
-				const key = prevKey ?? shortNames.get(token[1]);
+				const key = prevKey ?? clusterKey ?? shortNames.get(token[1]);
 				out.push(token.slice(0, sep) + redactField(token.slice(sep), key));
+				// A cluster of option letters only (`-qb`): its last alias's
+				// value may be the next token.
+				if (prevKey === undefined && letters.length === token.length - 1) {
+					pendingKey = shortNames.get(token[token.length - 1]);
+				}
 				continue;
 			}
 		}
