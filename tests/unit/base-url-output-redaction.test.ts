@@ -53,6 +53,8 @@ describe("displayRequestUrl", () => {
 		["/v2/widgets/5?reset=true", "/v2/widgets/5"],
 		["http://HOST.example/v2/", "http://host.example/v2/"],
 		["http://[::1]:9/v2", "http://[::1]:9/v2"],
+		// An id the client encoded (`alice@example.com`) is part of the path.
+		["http://host/v2/users/a%40b.c", "http://host/v2/users/a%40b.c"],
 	];
 	for (const [input, expected] of shown) {
 		test(`shows ${expected}`, () => {
@@ -66,7 +68,6 @@ describe("displayRequestUrl", () => {
 		"//u:pw@host/v2",
 		"https://u:pw/x@host/v2",
 		"http://u:123/pw@host/v2",
-		"http://host/v2/%40x",
 		"mailto:a@b",
 		"file:///etc/passwd",
 		"javascript:alert(1)",
