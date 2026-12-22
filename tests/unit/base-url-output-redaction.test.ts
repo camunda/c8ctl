@@ -68,6 +68,10 @@ describe("displayRequestUrl", () => {
 		"//u:pw@host/v2",
 		"https://u:pw/x@host/v2",
 		"http://u:123/pw@host/v2",
+		// A `?` or `#` before the `@` moves the password into the port.
+		"http://user:12345?x@host.example/v2",
+		"http://user:12345#@host.example/v2",
+		"http://user:12345?@host.example/v2",
 		"mailto:a@b",
 		"file:///etc/passwd",
 		"javascript:alert(1)",

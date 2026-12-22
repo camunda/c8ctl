@@ -15,9 +15,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import {
+	cannotDeriveAppUrlMessage,
 	deriveAppUrl,
 	getBrowserCommand,
 	OPEN_APPS,
+	openingAppMessage,
 	validateOpenAppOptions,
 } from "../../src/utils/command-local/open-helpers.ts";
 import { DEFAULT_CLI_TIMEOUT } from "../utils/deadline.ts";
@@ -400,5 +402,23 @@ describe("feedback command", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("open messages show only scheme, host and path", () => {
+	test("openingAppMessage leaves out user info, query and fragment", () => {
+		assert.strictEqual(
+			openingAppMessage("operate", "http://u:pw@host:8080/operate?t=1#f"),
+			"Opening operate at: http://host:8080/operate",
+		);
+	});
+
+	test("cannotDeriveAppUrlMessage hides an unparseable base URL", () => {
+		const msg = cannotDeriveAppUrlMessage(
+			"operate",
+			"http://u:12345?x@host/v2",
+		);
+		assert.ok(msg.includes("<URL not shown>"), msg);
+		assert.ok(!msg.includes("12345"), msg);
 	});
 });

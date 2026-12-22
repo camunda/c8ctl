@@ -7,7 +7,7 @@
 
 import { spawn } from "node:child_process";
 import { platform } from "node:os";
-import { getLogger } from "../../core/index.ts";
+import { displayRequestUrl, getLogger } from "../../core/index.ts";
 import { requireOneOf, requirePositional } from "../shared/validation.ts";
 
 export const OPEN_APPS = [
@@ -48,6 +48,29 @@ export function deriveAppUrl(baseUrl: string, app: AppName): string | null {
  *
  * Accepts optional overrides for testing.
  */
+/**
+ * The error message for a base URL `open` cannot derive an app URL from.
+ * Shows the base URL through `displayRequestUrl` (scheme, host and path only).
+ */
+export function cannotDeriveAppUrlMessage(
+	app: AppName,
+	baseUrl: string,
+): string {
+	return (
+		`Cannot derive ${app} URL from base URL: ${displayRequestUrl(baseUrl)}. ` +
+		"The open command is only supported for self-managed clusters " +
+		"whose base URL ends with /v<n> (e.g. http://localhost:8080/v2)."
+	);
+}
+
+/**
+ * The line `open` prints before opening `url`: only its scheme, host and
+ * path are shown. The browser still gets the full URL.
+ */
+export function openingAppMessage(app: AppName, url: string): string {
+	return `Opening ${app} at: ${displayRequestUrl(url)}`;
+}
+
 export function getBrowserCommand(
 	url: string,
 	plat: NodeJS.Platform = platform(),
