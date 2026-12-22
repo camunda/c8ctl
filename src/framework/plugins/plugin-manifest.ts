@@ -1,0 +1,165 @@
+/**
+ * The plugin command manifest (#1660).
+ *
+ * Help and shell completion list the commands every plugin contributes. To
+ * list them, a run used to evaluate every plugin, and plugins may create a
+ * client when they load, so it loaded the SDK too. The manifest records what
+ * the plugins contributed the last time a run loaded them, keyed by a
+ * fingerprint of the installed plugins, so `c8ctl help` and
+ * `c8ctl completion <shell>` can answer from it without evaluating any plugin
+ * or the SDK.
+ *
+ * The fingerprint is the c8ctl version and, for each default and installed
+ * plugin package, its path and the size and modification time of its
+ * `package.json` and plugin module. Installing, upgrading or removing a plugin
+ * changes it, and so does upgrading c8ctl. A manifest is only written when
+ * loading the plugins printed no warning, so a run whose help would carry
+ * plugin load diagnostics keeps loading the plugins and shows them.
+ */
+
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { c8ctl, getPluginsDir, getUserDataDir } from "../../core/index.ts";
+import {
+	findDefaultPluginsDir,
+	getPluginCommandsInfo,
+	type PluginCommandInfo,
+	pluginLoadWarnings,
+} from "./plugin-loader.ts";
+
+/** The manifest's file name, in the user data directory. */
+export const PLUGIN_MANIFEST_FILE = "plugin-manifest.json";
+
+const MANIFEST_VERSION = 1;
+
+interface PluginManifest {
+	manifestVersion: number;
+	fingerprint: string;
+	commands: PluginCommandInfo[];
+}
+
+function manifestPath(): string {
+	return join(getUserDataDir(), PLUGIN_MANIFEST_FILE);
+}
+
+/** `size:mtime` of a file, or `-` when it does not exist. */
+function fileStamp(path: string): string {
+	try {
+		const stat = statSync(path);
+		return `${stat.size}:${stat.mtimeMs}`;
+	} catch {
+		return "-";
+	}
+}
+
+/** The stamps of one plugin package directory. */
+function packageStamp(dir: string): string {
+	return [
+		dir,
+		fileStamp(join(dir, "package.json")),
+		fileStamp(join(dir, "c8ctl-plugin.js")),
+		fileStamp(join(dir, "c8ctl-plugin.ts")),
+	].join("|");
+}
+
+function sortedEntries(dir: string): string[] {
+	try {
+		return readdirSync(dir)
+			.filter((entry) => !entry.startsWith("."))
+			.sort();
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * The fingerprint of the plugins a run would load: c8ctl's version and a
+ * stamp of every default and installed plugin package. Reads directories
+ * and file stats only; evaluates nothing.
+ */
+export function pluginFingerprint(): string {
+	const parts = [`c8ctl@${c8ctl.version}`];
+	const defaults = findDefaultPluginsDir();
+	if (defaults) {
+		for (const entry of sortedEntries(defaults)) {
+			parts.push(packageStamp(join(defaults, entry)));
+		}
+	}
+	const nodeModules = join(getPluginsDir(), "node_modules");
+	for (const entry of sortedEntries(nodeModules)) {
+		if (entry.startsWith("@")) {
+			for (const scoped of sortedEntries(join(nodeModules, entry))) {
+				parts.push(packageStamp(join(nodeModules, entry, scoped)));
+			}
+		} else {
+			parts.push(packageStamp(join(nodeModules, entry)));
+		}
+	}
+	return parts.join("\n");
+}
+
+function isPluginManifest(value: unknown): value is PluginManifest {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		Reflect.get(value, "manifestVersion") === MANIFEST_VERSION &&
+		typeof Reflect.get(value, "fingerprint") === "string" &&
+		Array.isArray(Reflect.get(value, "commands"))
+	);
+}
+
+function readManifest(): PluginManifest | undefined {
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(manifestPath(), "utf-8"));
+		if (isPluginManifest(parsed)) return parsed;
+	} catch {
+		/* no manifest, or an unreadable one: load the plugins */
+	}
+	return undefined;
+}
+
+/**
+ * The plugin commands from the manifest, when it matches the installed
+ * plugins; `undefined` when there is none or it is stale.
+ */
+export function readFreshPluginManifest(): PluginCommandInfo[] | undefined {
+	const manifest = readManifest();
+	if (!manifest || manifest.fingerprint !== pluginFingerprint()) {
+		return undefined;
+	}
+	return manifest.commands;
+}
+
+/**
+ * Record the loaded plugins' commands in the manifest, after
+ * `loadInstalledPlugins()`. Skipped when loading printed a warning (help
+ * must keep showing it) and when the manifest is already up to date. Best
+ * effort: a data directory that cannot be written only loses the fast path.
+ */
+export function savePluginManifest(): void {
+	if (pluginLoadWarnings() > 0) return;
+	try {
+		const manifest: PluginManifest = {
+			manifestVersion: MANIFEST_VERSION,
+			fingerprint: pluginFingerprint(),
+			commands: getPluginCommandsInfo(),
+		};
+		const content = `${JSON.stringify(manifest, null, 2)}\n`;
+		const path = manifestPath();
+		if (existsSync(path) && readFileSync(path, "utf-8") === content) return;
+		mkdirSync(getUserDataDir(), { recursive: true });
+		const temp = `${path}.${process.pid}.partial`;
+		writeFileSync(temp, content, { mode: 0o600 });
+		renameSync(temp, path);
+	} catch {
+		/* best effort */
+	}
+}

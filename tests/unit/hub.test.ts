@@ -28,6 +28,7 @@ import {
 	hubClientFetchOf,
 	hubCredentialSetName,
 	hubTokenProvider,
+	loadHubSdk,
 	toHubAuthError,
 } from "../../src/core/hub-client.ts";
 import { C8ctlError } from "../../src/core/index.ts";
@@ -257,6 +258,9 @@ for (const name of Object.values(uploads).flat()) {
 	writeFileSync(join(uploadDir, name), `content of ${name}`);
 }
 after(() => rmSync(uploadDir, { recursive: true, force: true }));
+
+// The Hub client tests below create clients directly.
+before(() => loadHubSdk());
 
 before(async () => {
 	server = createServer((req, res) => {
@@ -1144,17 +1148,18 @@ describe("hub help and completion", () => {
 });
 
 describe("embedded Hub client log level", () => {
-	const level = (client: HubClient) => client.getConfig().logLevel;
-	test("is silent without ctx.env (services never print)", () => {
-		assert.strictEqual(level(createHubServiceClient({}, {})), "silent");
+	const level = async (client: Promise<HubClient>) =>
+		(await client).getConfig().logLevel;
+	test("is silent without ctx.env (services never print)", async () => {
+		assert.strictEqual(await level(createHubServiceClient({}, {})), "silent");
 	});
-	test("an explicit ctx.sdkLogLevel wins, with or without env", () => {
+	test("an explicit ctx.sdkLogLevel wins, with or without env", async () => {
 		assert.strictEqual(
-			level(createHubServiceClient({}, { sdkLogLevel: "warn" })),
+			await level(createHubServiceClient({}, { sdkLogLevel: "warn" })),
 			"warn",
 		);
 		assert.strictEqual(
-			level(
+			await level(
 				createHubServiceClient(
 					{},
 					{ env: { CAMUNDA_SDK_LOG_LEVEL: "debug" }, sdkLogLevel: "error" },
@@ -1163,9 +1168,9 @@ describe("embedded Hub client log level", () => {
 			"error",
 		);
 	});
-	test("with ctx.env and no level, the env's level applies", () => {
+	test("with ctx.env and no level, the env's level applies", async () => {
 		assert.strictEqual(
-			level(
+			await level(
 				createHubServiceClient({}, { env: { CAMUNDA_SDK_LOG_LEVEL: "debug" } }),
 			),
 			"debug",

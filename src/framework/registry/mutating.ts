@@ -3,17 +3,17 @@
  * the module of its group; `command-registry.ts` assembles the modules.
  */
 
-import { C8ctlError } from "../../core/index.ts";
-import type { ClusterOperation } from "../../services/index.ts";
-import { parseVariablesFlag } from "../../utils/index.ts";
 import {
 	BusinessId,
+	C8ctlError,
 	ElementInstanceKey,
 	JobKey,
 	ProcessDefinitionId,
 	ProcessDefinitionKey,
 	UserTaskKey,
-} from "./brands.ts";
+} from "../../core/index.ts";
+import type { ClusterOperation } from "../../services/index.ts";
+import { parseVariablesFlag } from "../../utils/index.ts";
 import type {
 	CommandDef,
 	OperationCommandDef,

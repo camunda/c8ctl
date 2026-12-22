@@ -3,11 +3,7 @@
  * definition.
  */
 
-import {
-	type FormResult,
-	ProcessDefinitionKey,
-	UserTaskKey,
-} from "@camunda8/orchestration-cluster-api";
+import type { FormResult } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -16,6 +12,8 @@ import {
 	connect,
 	invokeClientCall,
 	isRecord,
+	ProcessDefinitionKey,
+	UserTaskKey,
 	withAbort,
 } from "../core/index.ts";
 
@@ -71,7 +69,7 @@ export async function getUserTaskForm(
 	input: UserTaskFormInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<FormResult | null> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const request = getUserTaskFormRequest(input);
 	return callCluster(
 		(signal) =>
@@ -107,7 +105,7 @@ export async function getProcessDefinitionForm(
 	input: ProcessDefinitionFormInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<FormResult | null> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const request = getProcessDefinitionFormRequest(input);
 	return callCluster(
 		(signal) =>

@@ -8,17 +8,16 @@
  * fetch larger pages and filter the results here.
  */
 
-import {
-	type ElementInstanceResult,
-	type ElementInstanceWaitStateResult,
-	type IncidentResult,
-	type JobSearchResult,
-	type MessageSubscriptionResult,
-	type ProcessDefinitionResult,
-	ProcessInstanceKey,
-	type ProcessInstanceResult,
-	type UserTaskResult,
-	type VariableSearchResult,
+import type {
+	ElementInstanceResult,
+	ElementInstanceWaitStateResult,
+	IncidentResult,
+	JobSearchResult,
+	MessageSubscriptionResult,
+	ProcessDefinitionResult,
+	ProcessInstanceResult,
+	UserTaskResult,
+	VariableSearchResult,
 } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
@@ -28,6 +27,7 @@ import {
 	connect,
 	DEFAULT_PAGE_SIZE,
 	fetchAllPages,
+	ProcessInstanceKey,
 } from "../core/index.ts";
 import {
 	betweenFilterEntry,
@@ -106,7 +106,7 @@ export async function searchProcessDefinitions(
 	input: SearchProcessDefinitionsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ProcessDefinitionResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchProcessDefinitionsRequest(
 		input,
 		input.tenantId ?? defaultTenantId,
@@ -207,7 +207,7 @@ export async function searchProcessInstances(
 	input: SearchProcessInstancesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ProcessInstanceResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchProcessInstancesRequest(
 		input,
 		input.tenantId ?? defaultTenantId,
@@ -280,7 +280,7 @@ export async function searchUserTasks(
 	input: SearchUserTasksInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: UserTaskResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchUserTasksRequest(
 		input,
 		input.tenantId ?? defaultTenantId,
@@ -398,7 +398,7 @@ export async function searchIncidents(
 	input: SearchIncidentsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: IncidentResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchIncidentsRequest(
 		input,
 		input.tenantId ?? defaultTenantId,
@@ -498,7 +498,7 @@ export async function searchJobs(
 	input: SearchJobsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: JobSearchResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchJobsRequest(input, input.tenantId ?? defaultTenantId);
 	const caseInsensitive = !!input.itype;
 	// If c8ctl filters the items itself, fetch all and limit the matches.
@@ -581,7 +581,7 @@ export async function searchVariables(
 	input: SearchVariablesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: VariableSearchResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const {
 		query: { truncateValues },
 		body: { filter },
@@ -666,7 +666,7 @@ export async function searchWaitStates(
 	input: SearchWaitStatesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ElementInstanceWaitStateResult[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchWaitStatesRequest(input);
 	const items = await callCluster(
 		(signal) =>
@@ -717,7 +717,7 @@ export async function searchElementInstances(
 	input: SearchElementInstancesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ElementInstanceResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchElementInstancesRequest(
 		input,
 		input.tenantId ?? defaultTenantId,
@@ -778,7 +778,7 @@ export async function searchMessageSubscriptions(
 	input: SearchMessageSubscriptionsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: MessageSubscriptionResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchMessageSubscriptionsRequest(
 		input,
 		input.tenantId ?? defaultTenantId,

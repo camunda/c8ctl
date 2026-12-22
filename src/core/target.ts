@@ -8,6 +8,7 @@ import { C8ctlError } from "./c8ctl-error.ts";
 import {
 	createClientFromConfig,
 	invalidConnection,
+	loadClusterSdk,
 	profileSdkEnv,
 } from "./client.ts";
 import {
@@ -77,13 +78,22 @@ export interface ConnectedTarget {
 	defaultTenantId?: string;
 }
 
-/** Connect to a target: resolve it and build a client for the context. */
-export function connect(target: Target, ctx: C8ctlContext): ConnectedTarget {
+/**
+ * Connect to a target: resolve it and build a client for the context.
+ * Loads the SDK's client factory on first use, so a run (or a host) that
+ * never connects never evaluates the SDK.
+ */
+export async function connect(
+	target: Target,
+	ctx: C8ctlContext,
+): Promise<ConnectedTarget> {
 	throwIfCancelled(ctx);
 	if ("client" in target) {
 		return { client: target.client };
 	}
 	const { config, defaultTenantId } = resolveTarget(target, ctx);
+	await loadClusterSdk();
+	throwIfCancelled(ctx);
 	return {
 		// A profile is self-contained: the host's CAMUNDA_* env must not mix
 		// into it.

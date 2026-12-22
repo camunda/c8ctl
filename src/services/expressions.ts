@@ -5,10 +5,7 @@
  * its local engine (feelin) stays in the plugin.
  */
 
-import {
-	type ExpressionEvaluationResult,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
+import type { ExpressionEvaluationResult } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -17,6 +14,7 @@ import {
 	connect,
 	isC8ctlError,
 	sendClientCall,
+	TenantId,
 } from "../core/index.ts";
 
 export interface EvaluateExpressionInput {
@@ -62,7 +60,7 @@ export async function evaluateExpression(
 	input: EvaluateExpressionInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<EvaluationResult> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const request = evaluateExpressionRequest(
 		input,
 		input.tenantId ?? defaultTenantId,

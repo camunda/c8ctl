@@ -29,12 +29,17 @@ import { runCatalogRefresh } from "./helpers/catalog-refresh.ts";
 let client: HubClient | undefined;
 
 /** The Hub client of this invocation, created on first use. */
-function hubClient(ctx: Pick<CommandContext, "verbose" | "logger">): HubClient {
+async function hubClient(
+	ctx: Pick<CommandContext, "verbose" | "logger">,
+): Promise<HubClient> {
 	if (client) return client;
 	const tokenProvider = hubTokenProvider();
-	client = createHubServiceClient(tokenProvider ? { tokenProvider } : {}, {
-		env: process.env,
-	});
+	client = await createHubServiceClient(
+		tokenProvider ? { tokenProvider } : {},
+		{
+			env: process.env,
+		},
+	);
 	if (!process.env.CAMUNDA_HUB_ADDRESS?.trim()) {
 		ctx.logger.info(
 			`CAMUNDA_HUB_ADDRESS is not set; using ${displayUrl(client.getConfig().restAddress)}. Export it (export CAMUNDA_HUB_ADDRESS=...) for c8ctl to see it.`,
@@ -53,21 +58,21 @@ export const hubCommand = defineApiCommand("hub", {
 	catalog: hubApiCatalog,
 	showHelp: showHubHelp,
 	refresh: (ctx, flags) => runCatalogRefresh("hub", ctx, flags),
-	preview: (ctx, command, input) =>
+	preview: async (ctx, command, input) =>
 		callHubOperationRequest(
 			{
 				operation: command.clientMethod,
 				input,
 				spec: hubApiCatalog.operation(command.operationId),
 			},
-			hubClient(ctx).getConfig().restAddress,
+			(await hubClient(ctx)).getConfig().restAddress,
 		),
-	send: (ctx, command, input) =>
+	send: async (ctx, command, input) =>
 		callHubOperationByName(
 			{
 				operation: command.clientMethod,
 				input,
-				client: hubClient(ctx),
+				client: await hubClient(ctx),
 				spec: hubApiCatalog.operation(command.operationId),
 			},
 			{},

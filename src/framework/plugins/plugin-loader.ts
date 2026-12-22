@@ -3,7 +3,8 @@
  */
 
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
 	c8ctl,
@@ -270,6 +271,43 @@ interface LoadedPlugin {
 
 const loadedPlugins = new Map<string, LoadedPlugin>();
 
+/** How many warnings loading the plugins printed (diagnostics help shows). */
+let loadWarnings = 0;
+
+function warnPluginLoad(
+	...args: Parameters<ReturnType<typeof getLogger>["warn"]>
+): void {
+	loadWarnings++;
+	getLogger().warn(...args);
+}
+
+/** How many warnings loading the plugins has printed in this run. */
+export function pluginLoadWarnings(): number {
+	return loadWarnings;
+}
+
+/**
+ * Plugin commands described by the plugin manifest (#1660), used in place of
+ * the loaded plugins when a run answers help or completion without
+ * evaluating any plugin.
+ */
+let manifestCommands: readonly PluginCommandInfo[] | undefined;
+
+/**
+ * Describe the plugin commands from a manifest instead of loading the
+ * plugins: help and completion list them, nothing can run them.
+ */
+export function usePluginManifest(
+	commands: readonly PluginCommandInfo[] | undefined,
+): void {
+	manifestCommands = commands;
+}
+
+/** The manifest's commands, when the plugins are described, not loaded. */
+function manifestOnly(): readonly PluginCommandInfo[] | undefined {
+	return loadedPlugins.size === 0 ? manifestCommands : undefined;
+}
+
 /**
  * Structured record of a load-time collision between two plugins,
  * surfaced by `c8ctl doctor plugin` (#363). Two flavours:
@@ -342,7 +380,6 @@ const pluginIncompatibilities: PluginIncompatibility[] = [];
  * loaded.
  */
 function validatePassthroughCommands(plugin: LoadedPlugin): void {
-	const logger = getLogger();
 	const meta = plugin.metadata?.commands ?? {};
 	for (const commandName of Object.keys(plugin.commands)) {
 		const commandMeta = meta[commandName];
@@ -355,7 +392,7 @@ function validatePassthroughCommands(plugin: LoadedPlugin): void {
 		// with them. Reject loudly at load time.
 		if (commandMeta.passthrough === false) continue;
 		if (commandMeta.passthrough !== true) {
-			logger.warn(
+			warnPluginLoad(
 				`Plugin '${plugin.name}' command '${commandName}' has metadata.passthrough set to ` +
 					`${JSON.stringify(commandMeta.passthrough)} but the contract requires the boolean ` +
 					"literal `true` (or `false` / omitted to opt out). Dropping this command (#366).",
@@ -367,7 +404,7 @@ function validatePassthroughCommands(plugin: LoadedPlugin): void {
 		const cmd = plugin.commands[commandName];
 		const hasFlagsForm = typeof cmd !== "function";
 		if (hasFlagsForm) {
-			logger.warn(
+			warnPluginLoad(
 				`Plugin '${plugin.name}' command '${commandName}' declares both passthrough:true AND flags. ` +
 					"Pick one \u2014 a passthrough command must use the bare-function handler form. " +
 					"Dropping this command (#366).",
@@ -379,7 +416,7 @@ function validatePassthroughCommands(plugin: LoadedPlugin): void {
 			typeof commandMeta.passthroughHint !== "string" ||
 			commandMeta.passthroughHint.trim() === ""
 		) {
-			logger.warn(
+			warnPluginLoad(
 				`Plugin '${plugin.name}' command '${commandName}' declares passthrough:true ` +
 					"but is missing a non-empty passthroughHint. The hint is required so help and " +
 					"agents can advertise the boundary. Dropping this command (#366).",
@@ -399,7 +436,7 @@ function validatePassthroughCommands(plugin: LoadedPlugin): void {
 				Array.isArray(flagsHint) &&
 				flagsHint.every((entry) => typeof entry === "string");
 			if (!valid) {
-				logger.warn(
+				warnPluginLoad(
 					`Plugin '${plugin.name}' command '${commandName}' declares metadata.flagsHint ` +
 						"but it is not a string[]. Ignoring flagsHint (#366).",
 				);
@@ -434,7 +471,7 @@ function rejectBuiltinShadowing(plugin: LoadedPlugin): void {
 	const builtins = builtinCommandNames();
 	for (const commandName of Object.keys(plugin.commands)) {
 		if (!builtins.has(commandName)) continue;
-		getLogger().warn(
+		warnPluginLoad(
 			`Plugin '${plugin.name}' command '${commandName}' collides with the built-in ` +
 				`'${commandName}' command or help topic. Built-ins take precedence; ` +
 				"the plugin command is not registered.",
@@ -517,7 +554,7 @@ function rejectDuplicateCommandNames(plugin: LoadedPlugin): void {
 				continue;
 			}
 
-			logger.warn(
+			warnPluginLoad(
 				`Plugin '${plugin.name}' tried to register command '${commandName}' but it is ` +
 					`already provided by plugin '${existing.name}'. The first registration wins; ` +
 					`dropping the duplicate from '${plugin.name}'.`,
@@ -549,9 +586,8 @@ function rejectDuplicateCommandNames(plugin: LoadedPlugin): void {
  * the name is free.
  */
 function isDuplicatePluginName(pluginName: string): boolean {
-	const logger = getLogger();
 	if (loadedPlugins.has(pluginName)) {
-		logger.warn(
+		warnPluginLoad(
 			`Plugin name '${pluginName}' is already loaded; refusing to load a second plugin ` +
 				`with the same name. The first registration wins.`,
 		);
@@ -598,7 +634,7 @@ function enforceHostRequirement(
 		// string this check cannot parse — and would name a blameless plugin on
 		// every single invocation.
 		const message = verdict.message ?? "";
-		if (verdict.reason === "unreadable-range") logger.warn(message);
+		if (verdict.reason === "unreadable-range") warnPluginLoad(message);
 		else logger.debug(message);
 		return;
 	}
@@ -662,28 +698,23 @@ export function defaultPluginsCandidateDirs(loaderDir: string): string[] {
 	];
 }
 
+/** The `default-plugins` directory c8ctl loads its built-in plugins from. */
+export function findDefaultPluginsDir(): string | null {
+	const loaderDir = dirname(fileURLToPath(import.meta.url));
+	for (const path of defaultPluginsCandidateDirs(loaderDir)) {
+		if (existsSync(path)) return path;
+	}
+	return null;
+}
+
 /**
  * Load default plugins bundled with c8ctl
  */
 async function loadDefaultPlugins(): Promise<void> {
 	const logger = getLogger();
-	const { fileURLToPath } = await import("node:url");
-	const { dirname } = await import("node:path");
 
 	try {
-		// Get the directory where this file is located
-		const __filename = fileURLToPath(import.meta.url);
-		const __dirname = dirname(__filename);
-
-		const possiblePaths = defaultPluginsCandidateDirs(__dirname);
-
-		let defaultPluginsDir: string | null = null;
-		for (const path of possiblePaths) {
-			if (existsSync(path)) {
-				defaultPluginsDir = path;
-				break;
-			}
-		}
+		const defaultPluginsDir = findDefaultPluginsDir();
 
 		if (!defaultPluginsDir) {
 			logger.debug("No default-plugins directory found");
@@ -1015,6 +1046,8 @@ export function getPluginVersionForCommand(
  * Check if a command is provided by a plugin
  */
 export function isPluginCommand(commandName: string): boolean {
+	const described = manifestOnly();
+	if (described) return described.some((c) => c.commandName === commandName);
 	const commands = getPluginCommands();
 	return Object.hasOwn(commands, commandName);
 }
@@ -1023,6 +1056,8 @@ export function isPluginCommand(commandName: string): boolean {
  * Get list of all plugin command names
  */
 export function getPluginCommandNames(): string[] {
+	const described = manifestOnly();
+	if (described) return described.map((c) => c.commandName);
 	return Object.keys(getPluginCommands());
 }
 
@@ -1092,6 +1127,8 @@ export function getPluginFlagCollisions(): PluginFlagCollision[] {
 }
 
 export function getPluginCommandsInfo(): PluginCommandInfo[] {
+	const described = manifestOnly();
+	if (described) return described.map((c) => ({ ...c }));
 	const infos: PluginCommandInfo[] = [];
 
 	for (const plugin of loadedPlugins.values()) {

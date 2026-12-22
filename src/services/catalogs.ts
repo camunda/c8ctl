@@ -549,7 +549,7 @@ async function fetchInto(
 		return { specDir, source: { kind: "spec", location: input.spec } };
 	}
 	if (input.fromCluster) {
-		const { client } = connect(input.fromCluster.target, ctx);
+		const { client } = await connect(input.fromCluster.target, ctx);
 		const restAddress = client.getConfig().restAddress;
 		let bases: string[];
 		try {

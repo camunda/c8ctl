@@ -2,10 +2,7 @@
  * Job services: list, activate, complete, fail, update.
  */
 
-import {
-	type CamundaClient,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -13,6 +10,7 @@ import {
 	clientCall,
 	connect,
 	sendClientCall,
+	TenantId,
 } from "../core/index.ts";
 import { callOperation } from "./operations.ts";
 import {
@@ -111,7 +109,7 @@ export async function activateJobs(
 	input: ActivateJobsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const tenantId = input.tenantId ?? defaultTenantId;
 	return sendClientCall(client, activateJobsRequest(input, tenantId), ctx);
 }
@@ -229,7 +227,7 @@ export async function updateJob(
 	input: UpdateJobInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ jobKey: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, updateJobRequest(input), ctx);
 	return { jobKey: input.jobKey };
 }

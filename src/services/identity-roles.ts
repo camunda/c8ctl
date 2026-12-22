@@ -2,10 +2,7 @@
  * Identity role services: list, search, get, create, delete.
  */
 
-import {
-	type CamundaClient,
-	RoleId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -13,6 +10,7 @@ import {
 	clientCall,
 	connect,
 	fetchAllPages,
+	RoleId,
 	sendClientCall,
 } from "../core/index.ts";
 import { requireInput, searchBodyOf } from "./identity-common.ts";
@@ -33,7 +31,7 @@ export async function listRoles(
 	input: ListRolesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Role[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -69,7 +67,7 @@ export async function searchRoles(
 	input: SearchRolesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Role[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchRolesRequest(input);
 	const items = await callCluster(
 		(signal) =>
@@ -124,7 +122,7 @@ export async function createRole(
 	input: CreateRoleInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ roleId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, createRoleRequest(input), ctx);
 	return { roleId: input.roleId };
 }

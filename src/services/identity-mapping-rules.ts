@@ -2,10 +2,7 @@
  * Identity mapping rule services: list, search, get, create, delete.
  */
 
-import {
-	type CamundaClient,
-	MappingRuleId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -13,6 +10,7 @@ import {
 	clientCall,
 	connect,
 	fetchAllPages,
+	MappingRuleId,
 	sendClientCall,
 } from "../core/index.ts";
 import { requireInput, searchBodyOf } from "./identity-common.ts";
@@ -35,7 +33,7 @@ export async function listMappingRules(
 	input: ListMappingRulesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: MappingRule[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -75,7 +73,7 @@ export async function searchMappingRules(
 	input: SearchMappingRulesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: MappingRule[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchMappingRulesRequest(input);
 	const items = await callCluster(
 		(signal) =>
@@ -144,7 +142,7 @@ export async function createMappingRule(
 	input: CreateMappingRuleInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ mappingRuleId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, createMappingRuleRequest(input), ctx);
 	return { mappingRuleId: input.mappingRuleId };
 }

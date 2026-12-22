@@ -2,10 +2,7 @@
  * Identity user services: list, search, get, create, delete.
  */
 
-import {
-	type CamundaClient,
-	Username,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -14,6 +11,7 @@ import {
 	connect,
 	fetchAllPages,
 	sendClientCall,
+	Username,
 } from "../core/index.ts";
 import { toStringFilter } from "../utils/index.ts";
 import { requireInput, searchBodyOf } from "./identity-common.ts";
@@ -34,7 +32,7 @@ export async function listUsers(
 	input: ListUsersInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: User[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -75,7 +73,7 @@ export async function searchUsers(
 	input: SearchUsersInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: User[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchUsersRequest(input);
 	const items = await callCluster(
 		(signal) =>
@@ -134,7 +132,7 @@ export async function createUser(
 	input: CreateUserInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ username: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, createUserRequest(input), ctx);
 	return { username: input.username };
 }

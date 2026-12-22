@@ -22,7 +22,7 @@ import {
 	TenantId,
 	Username,
 	WaitStateTypeEnum,
-} from "./brands.ts";
+} from "../../core/index.ts";
 import type { FlagDef, PositionalDef } from "./common.ts";
 
 // ─── Reusable flag sets ──────────────────────────────────────────────────────

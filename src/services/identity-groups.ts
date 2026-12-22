@@ -2,10 +2,7 @@
  * Identity group services: list, search, get, create, delete.
  */
 
-import {
-	type CamundaClient,
-	GroupId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -13,6 +10,7 @@ import {
 	clientCall,
 	connect,
 	fetchAllPages,
+	GroupId,
 	sendClientCall,
 } from "../core/index.ts";
 import { toStringFilter } from "../utils/index.ts";
@@ -36,7 +34,7 @@ export async function listGroups(
 	input: ListGroupsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Group[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -73,7 +71,7 @@ export async function searchGroups(
 	input: SearchGroupsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Group[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchGroupsRequest(input);
 	const items = await callCluster(
 		(signal) =>
@@ -128,7 +126,7 @@ export async function createGroup(
 	input: CreateGroupInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ groupId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, createGroupRequest(input), ctx);
 	return { groupId: input.groupId };
 }

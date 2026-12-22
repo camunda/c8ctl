@@ -16,14 +16,21 @@ import type createHubClientFn from "@camunda8/hub-api";
 import type { HubClient } from "@camunda8/hub-api";
 
 /**
- * The Hub SDK's client factory, registered by the services layer
- * (`services/hub-operations.ts`) so core never evaluates the Hub SDK.
+ * The Hub SDK's client factory. Loaded on first use (`loadHubSdk()`), so a
+ * run that never talks to Hub never evaluates the Hub SDK.
  */
 let hubClientFactory: typeof createHubClientFn | undefined;
 
-/** Register the Hub SDK's client factory (done by the services layer). */
+/** Register the Hub SDK's client factory (tests may register a fake). */
 export function registerHubSdk(factory: typeof createHubClientFn): void {
 	hubClientFactory = factory;
+}
+
+/** Load the Hub SDK's client factory, once, so `createHubApiClient` can run. */
+export async function loadHubSdk(): Promise<void> {
+	if (hubClientFactory) return;
+	const sdk = await import("@camunda8/hub-api");
+	hubClientFactory ??= sdk.default;
 }
 
 import { C8ctlError, isC8ctlError } from "./c8ctl-error.ts";
@@ -94,9 +101,7 @@ export function createHubApiClient({
 		? withBearerToken(tokenProvider, fetchImpl)
 		: baseFetch;
 	if (!hubClientFactory) {
-		throw new Error(
-			"The Hub SDK is not loaded: import the services layer first",
-		);
+		throw new Error("The Hub SDK is not loaded: await loadHubSdk() first");
 	}
 	const client = hubClientFactory({
 		env: logLevel ? { ...env, CAMUNDA_SDK_LOG_LEVEL: logLevel } : { ...env },

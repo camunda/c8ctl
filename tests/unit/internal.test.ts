@@ -2123,6 +2123,8 @@ describe("@camunda8/cli/internal", () => {
 			{ target, userTaskKey: "2251799813685251" },
 			{ signal: controller.signal },
 		);
+		// Abort once the request is out (connecting yields first).
+		await new Promise((resolve) => setImmediate(resolve));
 		controller.abort();
 
 		// then
@@ -2154,6 +2156,8 @@ describe("@camunda8/cli/internal", () => {
 			{ target, own: true },
 			{ signal: controller.signal },
 		);
+		// Abort once the request is out (connecting yields first).
+		await new Promise((resolve) => setImmediate(resolve));
 		controller.abort();
 
 		// then

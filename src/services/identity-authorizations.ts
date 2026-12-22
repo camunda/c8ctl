@@ -2,15 +2,15 @@
  * Identity authorization services: list, search, get, create, delete.
  */
 
-import {
-	AuthorizationKey,
-	type CamundaClient,
-	type OwnerTypeEnum,
-	type PermissionTypeEnum,
-	type ResourceTypeEnum,
+import type {
+	CamundaClient,
+	OwnerTypeEnum,
+	PermissionTypeEnum,
+	ResourceTypeEnum,
 } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
+	AuthorizationKey,
 	brandInput,
 	callCluster,
 	clientCall,
@@ -38,7 +38,7 @@ export async function listAuthorizations(
 	input: ListAuthorizationsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Authorization[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -88,7 +88,7 @@ export async function searchAuthorizations(
 	input: SearchAuthorizationsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Authorization[]; authorizationsEnabled?: boolean }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchAuthorizationsRequest(input);
 	let authorizationsEnabled: boolean | undefined;
 	const items = await callCluster(
@@ -165,7 +165,7 @@ export async function createAuthorization(
 	input: CreateAuthorizationInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	return sendClientCall(client, createAuthorizationRequest(input), ctx);
 }
 

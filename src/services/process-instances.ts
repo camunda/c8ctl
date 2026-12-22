@@ -3,29 +3,29 @@
  * resume, migrate, modify.
  */
 
-import {
-	BusinessId,
-	type CamundaClient,
-	ElementId,
-	type MigrateProcessInstanceMappingInstruction,
-	ProcessDefinitionId,
-	ProcessDefinitionKey,
-	ProcessInstanceKey,
-	type ProcessInstanceModificationActivateInstruction,
-	type ProcessInstanceModificationMoveBatchOperationInstruction,
-	type ProcessInstanceModificationMoveInstruction,
-	type ProcessInstanceModificationTerminateInstruction,
-	TenantId,
+import type {
+	CamundaClient,
+	MigrateProcessInstanceMappingInstruction,
+	ProcessInstanceModificationActivateInstruction,
+	ProcessInstanceModificationMoveBatchOperationInstruction,
+	ProcessInstanceModificationMoveInstruction,
+	ProcessInstanceModificationTerminateInstruction,
 } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
+	BusinessId,
 	brandInput,
 	C8ctlError,
 	callCluster,
 	clientCall,
 	connect,
+	ElementId,
 	fetchAllPages,
+	ProcessDefinitionId,
+	ProcessDefinitionKey,
+	ProcessInstanceKey,
 	sendClientCall,
+	TenantId,
 } from "../core/index.ts";
 import { betweenFilterEntry, matchesCaseInsensitive } from "../utils/index.ts";
 import { callOperation } from "./operations.ts";
@@ -109,7 +109,7 @@ export async function listProcessInstances(
 	input: ListProcessInstancesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ProcessInstance[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = listProcessInstancesRequest(
 		input,
 		input.tenantId ?? defaultTenantId,
@@ -158,7 +158,7 @@ export async function getProcessInstance(
 	input: GetProcessInstanceInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<ProcessInstance & { variables?: Variable[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const processInstanceKey = input.processInstanceKey;
 	const result = await sendClientCall(
 		client,
@@ -290,7 +290,7 @@ export async function createProcessInstance(
 	input: CreateProcessInstanceInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<CreatedProcessInstance> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const tenantId = input.tenantId ?? defaultTenantId;
 	return sendClientCall(
 		client,
@@ -412,7 +412,7 @@ export async function migrateProcessInstance(
 	input: MigrateProcessInstanceInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ processInstanceKey: string; targetProcessDefinitionKey: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, migrateProcessInstanceRequest(input), ctx);
 	return {
 		processInstanceKey: input.processInstanceKey,
@@ -434,7 +434,7 @@ export async function migrateProcessInstances(
 	input: MigrateProcessInstancesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ batchOperationKey: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const result = await sendClientCall(
 		client,
 		migrateProcessInstancesRequest(input),
@@ -482,7 +482,7 @@ export async function modifyProcessInstance(
 	input: ModifyProcessInstanceInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ processInstanceKey: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, modifyProcessInstanceRequest(input), ctx);
 	return { processInstanceKey: input.processInstanceKey };
 }
@@ -504,7 +504,7 @@ export async function modifyProcessInstances(
 	input: ModifyProcessInstancesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ batchOperationKey: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const result = await sendClientCall(
 		client,
 		modifyProcessInstancesRequest(input),

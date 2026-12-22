@@ -54,8 +54,10 @@ import {
 	isInteractive as promptIsInteractive,
 	multiSelect as promptMultiSelect,
 	select as promptSelect,
+	readFreshPluginManifest,
 	refreshCompletionsIfStale,
 	rejectUnsupportedDateFilter,
+	savePluginManifest,
 	showCommandHelp,
 	showHelp,
 	showVerbResources,
@@ -67,6 +69,7 @@ import {
 	swallowedOptionLikeValues,
 	typedReservedFlags,
 	undeclaredFlags,
+	usePluginManifest,
 	validateFlags,
 } from "./framework/index.ts";
 import { npm } from "./utils/index.ts";
@@ -432,6 +435,46 @@ function needsPlugins(
 	return staleCompletionShells().length > 0;
 }
 
+/** The options `c8ctl help` parses: the globals and `--output`. */
+function rootHelpOptions() {
+	return {
+		...globalOptions(),
+		output: {
+			type: COMMAND_REGISTRY.help.flags.output.type,
+			multiple: true,
+		},
+	};
+}
+
+const HELP_VERBS: ReadonlySet<string> = new Set([
+	"help",
+	"menu",
+	"--help",
+	"-h",
+]);
+const COMPLETION_SHELLS: ReadonlySet<string> = new Set(["bash", "zsh", "fish"]);
+
+/**
+ * Whether the invocation only lists commands: the root help (`c8ctl`,
+ * `c8ctl help`, with its output flags but no topic) or a shell's completion
+ * script (`c8ctl completion bash|zsh|fish`). These read the plugins'
+ * commands but run none, so the plugin manifest can stand in for loading
+ * the plugins (#1660).
+ */
+function listsCommandsOnly(stage1: ReturnType<typeof splitGlobals>): boolean {
+	const { verb, rest } = stage1;
+	if (verb === undefined) return true;
+	if (HELP_VERBS.has(verb)) {
+		if (rest.includes("--")) return false;
+		const parsed = parseFlags({ args: rest, options: rootHelpOptions() });
+		return parsed.positionals.length === 0;
+	}
+	if (verb === "completion") {
+		return rest.length === 1 && COMPLETION_SHELLS.has(rest[0].toLowerCase());
+	}
+	return false;
+}
+
 /**
  * Main CLI handler
  */
@@ -517,9 +560,17 @@ async function main() {
 		return;
 	}
 
+	// `c8ctl help` and `c8ctl completion <shell>` only list the plugin
+	// commands: answer them from the plugin manifest when it matches the
+	// installed plugins, without evaluating any plugin or the SDK (#1660).
+	const describedPlugins =
+		stage1.misplaced.length === 0 && listsCommandsOnly(stage1)
+			? readFreshPluginManifest()
+			: undefined;
+
 	// Every path below may create a client (plugins at import time too):
 	// load the SDK's client factory now so `createClient` stays synchronous.
-	await loadClusterSdk();
+	if (!describedPlugins) await loadClusterSdk();
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
@@ -534,11 +585,14 @@ async function main() {
 				getLogger(c8ctl.outputMode).warn(event.message);
 		},
 	});
-	if (
+	if (describedPlugins) {
+		usePluginManifest(describedPlugins);
+	} else if (
 		asksForHelp(argv) ||
 		needsPlugins(stage1.verb, stage1.rest, c8ctl.dryRun ?? false)
 	) {
 		await loadInstalledPlugins();
+		savePluginManifest();
 	}
 
 	// Only global flags may precede the command. A command-specific flag
@@ -670,13 +724,7 @@ async function main() {
 		// of treating its value as the command to describe. Reparse with the
 		// global options so values of global string flags (`--profile demo`)
 		// stay attached to their flag and never become the help topic.
-		const helpOptions = {
-			...globalOptions(),
-			output: {
-				type: COMMAND_REGISTRY.help.flags.output.type,
-				multiple: true,
-			},
-		};
+		const helpOptions = rootHelpOptions();
 		let helpParsed = parseFlags({ args: stage1.rest, options: helpOptions });
 		// `c8ctl help <extension> …` parses like `c8ctl <extension> … --help`:
 		// with the extension's own options, so `--operator` (and its value
