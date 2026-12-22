@@ -2917,6 +2917,10 @@ function recordedPidStatus(pid, signature) {
   }
   const current = processStartSignature(pid);
   if (current === null) {
+    // The query finds no process when the PID exited after the liveness
+    // check above (on Windows a freed PID is quickly reused by a short-lived
+    // process). A PID that is gone now is stale, not of unknown identity.
+    if (!isPidAlive(pid)) return 'stale';
     // Unknown identity stays visible to status/stop, but is never signalable.
     return 'unknown';
   }
