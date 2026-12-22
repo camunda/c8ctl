@@ -16,6 +16,7 @@ import {
 } from "feelin";
 import { isC8ctlError } from "../../src/core/c8ctl-error.ts";
 import type { Logger } from "../../src/core/logger.ts";
+import { displayRequestUrl } from "../../src/core/redact.ts";
 import type {} from "../../src/core/runtime.ts";
 import { previewRequest } from "../../src/framework/command-framework.ts";
 import type {
@@ -614,7 +615,8 @@ async function evaluateSubcommand(
 			// resolved with the profile's base URL rules (the `/v2` suffix and
 			// `exactBaseUrl`), like every core command's preview.
 			const { method, url } = previewRequest(request, profile);
-			const endpoint = `${method} ${url}`;
+			// Display only: scheme, host and path (no user info or query).
+			const endpoint = `${method} ${displayRequestUrl(url)}`;
 			if (c8ctl.outputMode === "json") {
 				logger.json({
 					dryRun: true,

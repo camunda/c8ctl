@@ -32,7 +32,7 @@ c8ctl hub         <resource> <verb> [positionals] [flags]
 - Query parameters are flags with the parameter's name, for example `--truncateValues`. A query parameter whose name collides with a c8ctl flag gets a `query-` prefix: `history-backups list --query-verbose true` sets the `verbose` query parameter, while `--verbose` turns on c8ctl's diagnostics.
 - `--body` takes the request body as a JSON object, or `@<file>` to read it from a file.
 - Multipart operations take files from flags: `--file` for `cluster-api` (repeatable for `deployment create` and `documents create`; `document create` takes exactly one `--file`), and repeatable `--readme` and `--template` for `hub catalog-assets ingest`.
-- `--dry-run` prints the request instead of sending it.
+- `--dry-run` prints the request instead of sending it. Its `url` shows only the scheme, host and path: the user info, the query, path parameters (`;name=value`) and the fragment are left out, names and values alike, so the preview cannot print a credential. A URL that cannot be split into those parts is shown as `<URL not shown>`. The request sent keeps the full URL.
 
 ## Discover operations
 
@@ -116,7 +116,7 @@ c8ctl cluster-api process-instances search --body '{"filter":{"state":"ACTIVE"},
 c8ctl cluster-api process-instances search --body @query.json
 ```
 
-Pass query parameters as flags:
+Pass query parameters as flags (the preview leaves the query out; the request sent carries `truncateValues=true`):
 
 ```bash
 c8ctl cluster-api variables search --body '{}' --truncateValues true --dry-run
@@ -127,7 +127,7 @@ c8ctl cluster-api variables search --body '{}' --truncateValues true --dry-run
   "dryRun": true,
   "command": "cluster-api variables search",
   "method": "POST",
-  "url": "http://localhost:8080/v2/variables/search?truncateValues=true",
+  "url": "http://localhost:8080/v2/variables/search",
   "body": {}
 }
 ```

@@ -767,23 +767,12 @@ describe("API catalog refresh", () => {
 
 	test("a refreshed query parameter named like a refresh flag gets a query- flag", async () => {
 		await okHub("hub", "refresh", "--spec", HUB_FIXTURE);
-		const preview = parseJson(
-			await okHub(
-				"hub",
-				"widget",
-				"get",
-				"5",
-				"--query-reset",
-				"true",
-				"--dry-run",
-			),
-		);
+		requests.length = 0;
+		await okHub("hub", "widget", "get", "5", "--query-reset", "true");
+		// The request sent carries the parameter; a preview shows no query.
 		assert.ok(
-			preview && typeof preview === "object" && !Array.isArray(preview),
-		);
-		assert.strictEqual(
-			preview.url,
-			`http://127.0.0.1:${port}/api/v2/widgets/5?reset=true`,
+			requests.some((r) => r.url === "/api/v2/widgets/5?reset=true"),
+			JSON.stringify(requests),
 		);
 	});
 

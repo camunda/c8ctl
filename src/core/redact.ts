@@ -260,6 +260,48 @@ export function redactRequestUrl(url: string): string {
 		: `${masked.slice(0, start)}***${masked.slice(at)}`;
 }
 
+/** What `displayRequestUrl` prints for a value it cannot show safely. */
+export const HIDDEN_URL = "<URL not shown>";
+
+/**
+ * A URL for display (the profile picker, `open`, `cluster-api refresh` and
+ * every `--dry-run` request preview): only its scheme, host (with port) and
+ * path, built from the parsed URL. User info, the query, path (matrix)
+ * parameters and the fragment are left out, names and values alike: each
+ * path segment is cut at its first `;`, raw or percent-encoded. A
+ * root-relative path (`/v2/x`) keeps only its path. A value the WHATWG
+ * parser rejects, with a scheme other than http(s) or ws(s), or whose path,
+ * query or fragment holds an `@` (user info the parser may have read as
+ * a path, or behind a `?` or `#` that moved a password into the port; in
+ * the query and fragment an encoded `%40` counts too, since a preview may
+ * re-serialize them; a path's `%40`, as in an id the client encoded, is
+ * shown) becomes
+ * `HIDDEN_URL`, with none of the input. Display only: the request sent keeps
+ * the full URL.
+ */
+export function displayRequestUrl(value: string): string {
+	const relative = /^\/(?![/\\])/.test(value);
+	let url: URL;
+	try {
+		url = relative ? new URL(value, "http://relative.invalid") : new URL(value);
+	} catch {
+		return HIDDEN_URL;
+	}
+	if (!/^(?:https?|wss?):$/.test(url.protocol)) return HIDDEN_URL;
+	// An `@` behind the host, raw or percent-encoded (a preview may have
+	// re-serialized the query, turning `@` into `%40`), means user info the
+	// parser may have split wrongly: show nothing. A path keeps an encoded
+	// `%40`, as in an id the client encoded.
+	if (url.pathname.includes("@") || /@|%40/i.test(`${url.search}${url.hash}`)) {
+		return HIDDEN_URL;
+	}
+	const path = url.pathname
+		.split("/")
+		.map((segment) => segment.replace(/(?:;|%(?:25)*3b).*$/i, ""))
+		.join("/");
+	return relative ? path : `${url.protocol}//${url.host}${path}`;
+}
+
 /**
  * Redacts a single address-like value that has no scheme (`host/x?tok=…`,
  * `[::1]:80/x#tok=…`, `//u:pw@host/x`), which the WHATWG parser rejects.
@@ -1680,4 +1722,28 @@ export function redactError(
 		return out;
 	};
 	return copy(error, 0);
+}
+
+/**
+ * A request preview (`--dry-run`) for display: its `url`, and the `url` of
+ * each entry in `requests`, go through `displayRequestUrl`.
+ */
+export function displayRequestPreview(
+	info: Record<string, unknown>,
+): Record<string, unknown> {
+	const withUrl = (entry: Record<string, unknown>): Record<string, unknown> =>
+		typeof entry.url === "string"
+			? { ...entry, url: displayRequestUrl(entry.url) }
+			: entry;
+	const out = withUrl(info);
+	return Array.isArray(out.requests)
+		? {
+				...out,
+				requests: out.requests.map((r: unknown) =>
+					typeof r === "object" && r !== null && !Array.isArray(r)
+						? withUrl({ ...r })
+						: r,
+				),
+			}
+		: out;
 }

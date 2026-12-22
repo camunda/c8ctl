@@ -34,6 +34,7 @@ import {
 	C8ctlError,
 	callCluster,
 	connect,
+	displayRequestUrl,
 	emit,
 	getUserDataDir,
 	isRecord,
@@ -556,7 +557,7 @@ async function fetchInto(
 			bases = clusterSpecBases(restAddress);
 		} catch {
 			throw invalid(
-				`The cluster has no valid REST address (${restAddress}).`,
+				`The cluster has no valid REST address (${displayRequestUrl(String(restAddress))}).`,
 				"target",
 			);
 		}

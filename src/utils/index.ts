@@ -16,6 +16,7 @@ export * from "./command-local/open-helpers.ts";
 export * from "./command-local/plugin-scaffold.ts";
 export * from "./command-local/plugin-source-spec.ts";
 export * from "./command-local/process-instance-helpers.ts";
+export * from "./command-local/profile-picker.ts";
 export * from "./command-local/search-helpers.ts";
 export * from "./command-local/skills-install-helpers.ts";
 export * from "./command-local/spec-metadata-docs.ts";
