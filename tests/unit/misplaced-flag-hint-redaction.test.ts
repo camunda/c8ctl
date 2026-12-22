@@ -184,3 +184,9 @@ test("only the first misplaced flag is named", async () => {
 	assert.ok(text.startsWith("Flag --all must come after"), text);
 	assertNoLeak(text);
 });
+
+test("a short-option cluster names the misplaced option, not the global one", async () => {
+	const text = await describeHint(["-qz", "list", "pi"]);
+	assert.ok(!text.includes("Flag -q"), text);
+	assert.ok(text.startsWith("Flag must come after the command"), text);
+});

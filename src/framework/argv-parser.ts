@@ -704,7 +704,10 @@ export function describeMisplacedFlags({
 	const flag =
 		first === undefined
 			? undefined
-			: declaredFlagName(argv[first.index] ?? "", pluginFlags);
+			: declaredFlagName(
+					`${(argv[first.index] ?? "").startsWith("--") ? "--" : "-"}${first.name}`,
+					pluginFlags,
+				);
 	const usage = flag
 		? `${flag.label}${flag.takesValue ? " <value>" : ""}`
 		: "<flag>";
