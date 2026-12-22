@@ -2,10 +2,7 @@
  * Identity tenant services: list, search, get, create, delete.
  */
 
-import {
-	type CamundaClient,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -14,6 +11,7 @@ import {
 	connect,
 	fetchAllPages,
 	sendClientCall,
+	TenantId,
 } from "../core/index.ts";
 import { requireInput, searchBodyOf } from "./identity-common.ts";
 import { callOperation } from "./operations.ts";
@@ -35,7 +33,7 @@ export async function listTenants(
 	input: ListTenantsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Tenant[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -75,7 +73,7 @@ export async function searchTenants(
 	input: SearchTenantsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Tenant[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchTenantsRequest(input);
 	const items = await callCluster(
 		(signal) =>
@@ -132,7 +130,7 @@ export async function createTenant(
 	input: CreateTenantInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ tenantId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, createTenantRequest(input), ctx);
 	return { tenantId: input.tenant };
 }

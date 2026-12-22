@@ -327,7 +327,14 @@ export class Logger {
 		}
 	}
 
+	/**
+	 * How many warnings and errors this logger has printed. The plugin loader
+	 * reads it to notice diagnostics a plugin prints while it loads (#1660).
+	 */
+	diagnostics = 0;
+
 	warn(message: string): void {
+		this.diagnostics++;
 		if (this.mode === "text") {
 			this._writeError(`⚠ ${message}`);
 		} else {
@@ -381,6 +388,7 @@ export class Logger {
 	}
 
 	error(message: string, error?: Error, options: { code?: string } = {}): void {
+		this.diagnostics++;
 		if (this.mode === "text") {
 			// Error text can carry server or spec text: never print control
 			// sequences to the terminal.

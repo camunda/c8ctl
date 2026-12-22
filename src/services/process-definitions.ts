@@ -55,7 +55,7 @@ export async function listProcessDefinitions(
 	input: ListProcessDefinitionsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ProcessDefinition[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = listProcessDefinitionsRequest(
 		input,
 		input.tenantId ?? defaultTenantId,

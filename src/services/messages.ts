@@ -2,10 +2,7 @@
  * Message services: publish, correlate.
  */
 
-import {
-	type CamundaClient,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -13,6 +10,7 @@ import {
 	clientCall,
 	connect,
 	sendClientCall,
+	TenantId,
 } from "../core/index.ts";
 
 type PublishedMessage = Awaited<ReturnType<CamundaClient["publishMessage"]>>;
@@ -57,7 +55,7 @@ export async function publishMessage(
 	input: PublishMessageInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<PublishedMessage> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const tenantId = input.tenantId ?? defaultTenantId;
 	return sendClientCall(client, publishMessageRequest(input, tenantId), ctx);
 }
@@ -95,7 +93,7 @@ export async function correlateMessage(
 	input: CorrelateMessageInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<CorrelatedMessage> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const tenantId = input.tenantId ?? defaultTenantId;
 	return sendClientCall(client, correlateMessageRequest(input, tenantId), ctx);
 }

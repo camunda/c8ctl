@@ -4,7 +4,7 @@
  */
 
 import assert from "node:assert";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, before, beforeEach, describe, test } from "node:test";
 import {
 	cliSdkEnv,
 	createClient,
@@ -12,6 +12,7 @@ import {
 	restAddressExactForProfile,
 } from "../../src/core/client.ts";
 import { addProfile, resolveTenantId } from "../../src/core/config.ts";
+import { loadClusterSdk } from "../../src/core/index.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
 import { createClusterClient } from "../../src/services/index.ts";
 import { assertIsolatedUserDataDir } from "../utils/isolate-user-data-dir.ts";
@@ -28,6 +29,9 @@ const LEAKING_ENV: Record<string, string> = {
 	CAMUNDA_REST_ADDRESS_EXACT: "true",
 	CAMUNDA_OAUTH_TIMEOUT_MS: "1234",
 };
+
+// The tests call createClient directly, which needs the loaded SDK.
+before(() => loadClusterSdk());
 
 describe("selected profile ignores CAMUNDA_* env vars", () => {
 	let saved: Record<string, string | undefined>;

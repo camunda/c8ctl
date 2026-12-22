@@ -1,7 +1,7 @@
 /**
  * Drift guard for the registry's local brand validators and enums (#1627).
  *
- * `src/framework/registry/brands.ts` copies the SDK's validators so the
+ * `src/core/brands.ts` copies the SDK's validators so the
  * registry does not load the SDK on every run. Each copy must accept and
  * reject exactly what the SDK does, with the same message, and each enum
  * must equal the SDK's.
@@ -15,6 +15,7 @@ import {
 	ClusterVariableKindEnum,
 	ClusterVariableName,
 	ClusterVariableScopeEnum,
+	ElementId,
 	ElementInstanceKey,
 	ElementInstanceStateEnum,
 	GroupId,
@@ -22,9 +23,12 @@ import {
 	JobKey,
 	MappingRuleId,
 	MessageSubscriptionStateEnum,
+	OwnerTypeEnum,
+	PermissionTypeEnum,
 	ProcessDefinitionId,
 	ProcessDefinitionKey,
 	ProcessInstanceKey,
+	ResourceTypeEnum,
 	RoleId,
 	TenantId,
 	Username,
@@ -37,6 +41,7 @@ import {
 	ClusterVariableKindEnum as localClusterVariableKindEnum,
 	ClusterVariableName as localClusterVariableName,
 	ClusterVariableScopeEnum as localClusterVariableScopeEnum,
+	ElementId as localElementId,
 	ElementInstanceKey as localElementInstanceKey,
 	ElementInstanceStateEnum as localElementInstanceStateEnum,
 	GroupId as localGroupId,
@@ -44,17 +49,20 @@ import {
 	JobKey as localJobKey,
 	MappingRuleId as localMappingRuleId,
 	MessageSubscriptionStateEnum as localMessageSubscriptionStateEnum,
+	OwnerTypeEnum as localOwnerTypeEnum,
+	PermissionTypeEnum as localPermissionTypeEnum,
 	ProcessDefinitionId as localProcessDefinitionId,
 	ProcessDefinitionKey as localProcessDefinitionKey,
 	ProcessInstanceKey as localProcessInstanceKey,
+	ResourceTypeEnum as localResourceTypeEnum,
 	RoleId as localRoleId,
 	TenantId as localTenantId,
 	Username as localUsername,
 	UserTaskKey as localUserTaskKey,
 	WaitStateTypeEnum as localWaitStateTypeEnum,
-} from "../../src/framework/registry/brands.ts";
+} from "../../src/core/brands.ts";
 
-// from "../../src/framework/registry/brands.ts";
+// from "../../src/core/brands.ts";
 
 const SAMPLES = [
 	"",
@@ -96,6 +104,7 @@ const BRANDS = [
 	["AuthorizationKey", localAuthorizationKey, AuthorizationKey],
 	["BusinessId", localBusinessId, BusinessId],
 	["ClusterVariableName", localClusterVariableName, ClusterVariableName],
+	["ElementId", localElementId, ElementId],
 	["ElementInstanceKey", localElementInstanceKey, ElementInstanceKey],
 	["GroupId", localGroupId, GroupId],
 	["IncidentKey", localIncidentKey, IncidentKey],
@@ -131,6 +140,9 @@ const ENUMS = [
 		localMessageSubscriptionStateEnum,
 		MessageSubscriptionStateEnum,
 	],
+	["OwnerTypeEnum", localOwnerTypeEnum, OwnerTypeEnum],
+	["PermissionTypeEnum", localPermissionTypeEnum, PermissionTypeEnum],
+	["ResourceTypeEnum", localResourceTypeEnum, ResourceTypeEnum],
 	["WaitStateTypeEnum", localWaitStateTypeEnum, WaitStateTypeEnum],
 ] as const;
 

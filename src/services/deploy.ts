@@ -8,10 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { extname } from "node:path";
-import {
-	type CamundaClient,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
 	type C8ctlContext,
 	C8ctlError,
@@ -27,6 +24,7 @@ import {
 	redactProblem,
 	redactText,
 	type Target,
+	TenantId,
 	throwIfCancelled,
 	tokenFetchFailureOf,
 	withAbort,
@@ -227,7 +225,7 @@ export async function serverSupportsExtensions(
 	input: { target: Target },
 	ctx: C8ctlContext = {},
 ): Promise<boolean> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	return checkServerSupportsExtensions(
 		client,
 		(message) => emit(ctx, { type: "warning", message }),
@@ -255,7 +253,7 @@ export async function deploy(
 	const notify = notifier(ctx);
 	const warn = (message: string) => emit(ctx, { type: "warning", message });
 
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const tenantId = input.tenantId ?? defaultTenantId ?? "<default>";
 
 	let plan = hostOptions.plan;

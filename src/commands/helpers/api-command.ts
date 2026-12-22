@@ -57,7 +57,7 @@ export interface ApiCommandDescriptor {
 		command: ApiCommand,
 		input: Record<string, unknown>,
 		parts: ApiInputParts,
-	): ApiRequestPreview;
+	): ApiRequestPreview | Promise<ApiRequestPreview>;
 	/**
 	 * `c8ctl <namespace> refresh`: rebuild the catalogue from a newer spec
 	 * (or `--reset` it to the SDK's).
@@ -540,7 +540,7 @@ export async function runApiCommand(
 	const input = descriptor.prepare?.(ctx, command, raw) ?? raw;
 	if (ctx.isDryRun) {
 		// The preview splits the same input the client is sent.
-		const { method, url, body } = descriptor.preview(
+		const { method, url, body } = await descriptor.preview(
 			ctx,
 			command,
 			input,
