@@ -1574,6 +1574,27 @@ export function redactArgv(
 		}
 		return !token.startsWith("--") && shorts.has(token[token.length - 1]);
 	};
+	// Address context wins over any other key: a value that may belong to an
+	// address flag is redacted as an address (its whitespace-containing
+	// userinfo is still credentials), whichever other flag it might belong to.
+	const preferAddress = (...keys: (string | undefined)[]): string | undefined =>
+		keys.find((k) => k !== undefined && isAddressKey(k)) ??
+		keys.find((k) => k !== undefined);
+	// The address alias among a short cluster's option letters (`-qb`,
+	// `-q=b`, `-qbVALUE`), `=` included: lenient parsing reads letters after
+	// it too.
+	const clusterAddressKey = (token: string): string | undefined => {
+		const letters = /^[A-Za-z0-9=]+/.exec(token.slice(1))?.[0] ?? "";
+		for (const letter of letters) {
+			const name = shortNames.get(letter);
+			if (name !== undefined && isAddressKey(name)) return name;
+		}
+		return undefined;
+	};
+	// Whether a short cluster is option letters only (`-qb`, `-q=b`): its
+	// last alias's value may be the next token.
+	const isLetterCluster = (token: string): boolean =>
+		/^-[A-Za-z0-9][A-Za-z0-9=]*$/.test(token) && !token.endsWith("=");
 	for (const raw of tokens) {
 		const token = sanitizeTerminalText(raw);
 		const prevKey = pendingKey;
@@ -1589,10 +1610,13 @@ export function redactArgv(
 			// names the next token's key: keep its address context.
 			const masked = /^--([^=]+)$/.exec(token);
 			if (!secretNext && masked !== null) pendingKey = masked[1];
-			// So does a masked valueless short alias (`--password -b x`).
-			const maskedShort = /^-([^-=])$/.exec(token);
-			if (!secretNext && maskedShort !== null) {
-				pendingKey = shortNames.get(maskedShort[1]);
+			// So does a masked short alias or cluster (`--password -b x`,
+			// `--password -qb x`): an address alias anywhere in it wins.
+			if (!secretNext && isLetterCluster(token)) {
+				pendingKey = preferAddress(
+					clusterAddressKey(token),
+					shortNames.get(token[token.length - 1]),
+				);
 			}
 			continue;
 		}
@@ -1634,23 +1658,27 @@ export function redactArgv(
 				// the cluster's leading option letters (`-qb`, `-qbVALUE`) may
 				// take the rest as its value: fail closed and redact the whole
 				// value under that address key.
-				const letters = /^[A-Za-z0-9]+/.exec(token.slice(1))?.[0] ?? "";
-				let clusterKey: string | undefined;
-				for (const letter of letters) {
-					const name = shortNames.get(letter);
-					if (name !== undefined && isAddressKey(name)) {
-						clusterKey = name;
-						break;
-					}
-				}
+				const clusterKey = clusterAddressKey(token);
 				// A value of the preceding flag (`--baseUrl -user:…`) keeps that
-				// flag's key; else the alias's long name (`-bVALUE`).
-				const key = prevKey ?? clusterKey ?? shortNames.get(token[1]);
+				// flag's key; else the alias's long name (`-bVALUE`). Address
+				// context wins either way (`--json -buser:…`).
+				const key = preferAddress(
+					prevKey,
+					clusterKey,
+					shortNames.get(token[1]),
+				);
 				out.push(token.slice(0, sep) + redactField(token.slice(sep), key));
-				// A cluster of option letters only (`-qb`): its last alias's
-				// value may be the next token.
-				if (prevKey === undefined && letters.length === token.length - 1) {
-					pendingKey = shortNames.get(token[token.length - 1]);
+				// A cluster of option letters only (`-qb`, `-q=b`): its last
+				// alias's value may be the next token. An address alias in it
+				// keeps that context even after another flag (`--json -qb x`).
+				if (isLetterCluster(token)) {
+					pendingKey =
+						prevKey === undefined
+							? preferAddress(
+									clusterKey,
+									shortNames.get(token[token.length - 1]),
+								)
+							: clusterKey;
 				}
 				continue;
 			}
@@ -1683,7 +1711,15 @@ export function redactArgv(
 		}
 		if (flag?.[2]) {
 			const head = token.slice(0, flag[0].length);
-			out.push(head + redactField(token.slice(head.length), flag[1]));
+			// It may be the preceding flag's value (`--baseUrl '--x=u:p@h'`):
+			// address context wins.
+			out.push(
+				head +
+					redactField(
+						token.slice(head.length),
+						preferAddress(prevKey, flag[1]),
+					),
+			);
 			continue;
 		}
 		if (flag !== null && token.startsWith("--")) {

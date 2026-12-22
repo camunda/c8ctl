@@ -519,3 +519,24 @@ test("an attached URL with '=' in its query is redacted as one value", async () 
 		assert.ok(!red.includes("CANARY") && !red.includes("alice"), red);
 	}
 });
+
+test("redactArgv keeps address context for masked, `=`-joined and keyed short clusters", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const shortNames = new Map([
+		["b", "baseUrl"],
+		["q", "quiet"],
+	]);
+	const value = "user_name:CANARY pass@127.0.0.1:9";
+	const forms: string[][] = [
+		["--password", "-qb", value],
+		["-q=b", value],
+		["--json", "-buser_name:CANARY pass@127.0.0.1:9"],
+		["--json", "-qb", value],
+		["--baseUrl", `--x=${value}`],
+		["-uhttps://user:CANARY@example.com/?a=b&token=c"],
+	];
+	for (const form of forms) {
+		const out = redactArgv(form, { shortNames }).join(" ");
+		assert.ok(!out.includes("CANARY"), `${form.join(" ")} -> ${out}`);
+	}
+});
