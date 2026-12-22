@@ -666,7 +666,7 @@ describe("two-stage parser: command-specific flags before the command are reject
 	test("flag with a value: names the flag and suggests the corrected order", async () => {
 		const out = await rejected("--limit", "5", "list", "pi");
 		assert.ok(out.includes("--limit"), out);
-		assert.ok(out.includes("Did you mean: c8ctl list pi --limit 5"), out);
+		assert.ok(out.includes("Did you mean: c8ctl list pi --limit ***"), out);
 	});
 
 	test("boolean flag", async () => {
@@ -676,20 +676,22 @@ describe("two-stage parser: command-specific flags before the command are reject
 
 	test("`--flag=value` form", async () => {
 		const out = await rejected("--limit=5", "list", "pi");
-		assert.ok(out.includes("Did you mean: c8ctl list pi --limit=5"), out);
+		assert.ok(out.includes("Did you mean: c8ctl list pi --limit=***"), out);
 	});
 
 	test("globals that were already in the right place are kept in the suggestion", async () => {
 		const out = await rejected("--json", "--limit", "5", "list", "pi");
 		assert.ok(
-			out.includes("Did you mean: c8ctl --json list pi --limit 5"),
+			out.includes("Did you mean: c8ctl --json list pi --limit ***"),
 			out,
 		);
 	});
 
 	test("a flag no command declares gets the general explanation, with the globals listed", async () => {
 		const out = await rejected("--foo", "2", "my-plugin", "local-command");
-		assert.ok(out.includes("--foo"), out);
+		// An undeclared name may be a mistyped value: shown as the placeholder.
+		assert.ok(out.includes("Flag *** is not"), out);
+		assert.ok(!out.includes("--foo"), out);
 		assert.ok(
 			out.includes("Only global flags may come before the command"),
 			out,
@@ -700,20 +702,20 @@ describe("two-stage parser: command-specific flags before the command are reject
 
 	test("an unknown short flag", async () => {
 		const out = await rejected("-z", "list", "pi");
-		assert.ok(out.includes("-z"), out);
+		assert.ok(out.includes("Flag *** is not"), out);
 	});
 
 	test("the suggested order keeps the moved flag before a `--` terminator", async () => {
 		const out = await rejected("--limit", "5", "list", "pi", "--", "lit");
 		assert.ok(
-			out.includes("Did you mean: c8ctl list pi --limit 5 -- lit"),
+			out.includes("Did you mean: c8ctl list pi --limit *** -- ***"),
 			out,
 		);
 	});
 
-	test("a one-letter long flag is shown as typed", async () => {
+	test("an undeclared one-letter long flag is not shown", async () => {
 		const out = await rejected("--z", "list", "pi");
-		assert.ok(out.includes("Flag --z is not"), out);
+		assert.ok(out.includes("Flag *** is not"), out);
 	});
 
 	test("several misplaced flags are all named", async () => {

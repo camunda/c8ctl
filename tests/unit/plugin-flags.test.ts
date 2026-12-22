@@ -562,7 +562,7 @@ describe("Plugin Flags CLI subprocess — plugin flags before the verb are rejec
 		assert.notStrictEqual(result.status, 0);
 		assert.ok(!out.includes("Unknown command"), out);
 		assert.ok(out.includes("Flag --source is not a global flag"), out);
-		assert.ok(out.includes("Did you mean: c8ctl test-flags --source x"), out);
+		assert.ok(out.includes("Did you mean: c8ctl test-flags --source ***"), out);
 	});
 
 	test("a boolean plugin flag before the verb", async () => {

@@ -20,6 +20,49 @@ writeFileSync(
 
 const PW = "dummyPw1440";
 
+/**
+ * `hintArgv` over a small vocabulary: the flags and words these cases use,
+ * plus the given short aliases (all value-taking except `q`, `_`, `r`).
+ */
+async function hintShim() {
+	const { hintArgv } = await import("../../src/framework/index.ts");
+	return (
+		argv: string[],
+		opts: {
+			sensitiveShorts?: string[];
+			shortNames?: ReadonlyMap<string, string>;
+		} = {},
+	): string[] => {
+		const longs = new Map<string, boolean>();
+		for (const n of [
+			"clientSecret",
+			"password",
+			"limit",
+			"region",
+			"baseUrl",
+			"url",
+			"from",
+			"header",
+		])
+			longs.set(n, true);
+		for (const n of ["json", "force"]) longs.set(n, false);
+		const shorts = new Map<string, boolean>();
+		for (const s of opts.sensitiveShorts ?? []) shorts.set(s, true);
+		for (const [s, name] of opts.shortNames ?? []) {
+			shorts.set(s, !["quiet", "toggle"].includes(name));
+		}
+		const words = new Set([
+			"add",
+			"profile",
+			"secure",
+			"list",
+			"load",
+			"plugin",
+		]);
+		return hintArgv(argv, { longs, shorts, words });
+	};
+}
+
 async function hint(...args: string[]): Promise<string> {
 	const r = await c8WithOptions(
 		{ env: { C8CTL_DATA_DIR: TEXT_DATA_DIR } },
@@ -36,10 +79,7 @@ test("--from URL userinfo is redacted in the hint", async () => {
 		"load",
 		"plugin",
 	);
-	assert.match(
-		out,
-		/Did you mean: c8ctl load plugin --from https:\/\/\*\*\*@127\.0\.0\.1:9\/p\.tgz/,
-	);
+	assert.match(out, /Did you mean: c8ctl load plugin --from \*\*\*/);
 	assert.ok(!out.includes(PW), out);
 });
 
@@ -63,7 +103,7 @@ test("--baseUrl userinfo is redacted in the hint", async () => {
 		"profile",
 		"x",
 	);
-	assert.match(out, /--baseUrl http:\/\/\*\*\*@127\.0\.0\.1:9/);
+	assert.match(out, /--baseUrl \*\*\*/);
 	assert.ok(!out.includes(PW), out);
 });
 
@@ -79,7 +119,7 @@ test("--clientSecret value is printed as ***", async () => {
 	);
 	assert.match(
 		out,
-		/Did you mean: c8ctl add profile x --baseUrl http:\/\/127\.0\.0\.1:9 --clientSecret \*\*\*/,
+		/Did you mean: c8ctl add profile \*\*\* --baseUrl \*\*\* --clientSecret \*\*\*/,
 	);
 	assert.ok(!out.includes(PW), out);
 });
@@ -122,7 +162,7 @@ test("control sequences are stripped before redacting", async () => {
 });
 
 test("redactArgv masks secret flag values and URL credentials", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	assert.deepStrictEqual(
 		redactArgv([
 			"add",
@@ -140,18 +180,18 @@ test("redactArgv masks secret flag values and URL credentials", async () => {
 			"--clientSecret",
 			"***",
 			"--password=***",
-			"--baseUrl=http://***@h.example/",
+			"--baseUrl=***",
 			"--limit",
-			"5",
+			"***",
 		],
 	);
 });
 
 test("a valueless credential flag keeps the next credential redacted", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	assert.deepStrictEqual(
 		redactArgv(["--clientSecret", "--password", PW, "--limit", "5"]),
-		["--clientSecret", "***", "***", "--limit", "5"],
+		["--clientSecret", "***", "***", "--limit", "***"],
 	);
 	assert.deepStrictEqual(redactArgv(["--clientSecret", `--password=${PW}`]), [
 		"--clientSecret",
@@ -160,7 +200,7 @@ test("a valueless credential flag keeps the next credential redacted", async () 
 });
 
 test("--header values are redacted", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const h = `Authorization: Bearer ${PW}`;
 	assert.deepStrictEqual(redactArgv(["--header", h, `--header=${h}`]), [
 		"--header",
@@ -187,7 +227,7 @@ test("--header value is redacted in the text and JSON hint", async () => {
 });
 
 test("a dash-prefixed credential value is masked, not taken for a flag", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	for (const value of [`-${PW}`, "-keep-this-secret"]) {
 		const out = redactArgv(["--password", value, "--limit", "5"]);
 		assert.deepStrictEqual(out.slice(0, 2), ["--password", "***"]);
@@ -209,50 +249,50 @@ test("a dash-prefixed password is redacted in the hint", async () => {
 });
 
 test("short aliases of credential flags are redacted", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const opts = { sensitiveShorts: ["s", "H"] };
 	assert.deepStrictEqual(
 		redactArgv(["--region", "eu", "secure", "-s", PW], opts),
-		["--region", "eu", "secure", "-s", "***"],
+		["--region", "***", "secure", "-s", "***"],
 	);
 	assert.deepStrictEqual(
 		redactArgv([`-s${PW}`, `-s=${PW}`, "-r", "eu"], opts),
-		["-s***", "-s=***", "-r", "eu"],
+		["***", "***", "***", "***"],
 	);
-	// Without the command's definitions a short alias is not a credential.
-	assert.deepStrictEqual(redactArgv(["-r", "eu"]), ["-r", "eu"]);
+	// An undeclared short alias is not shown, nor is the token after it.
+	assert.deepStrictEqual(redactArgv(["-r", "eu"]), ["***", "***"]);
 });
 
 test("credential short aliases inside option clusters are redacted", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const opts = { sensitiveShorts: ["s"] };
 	assert.deepStrictEqual(redactArgv(["secure", "-qs", PW], opts), [
 		"secure",
-		"-q***",
+		"***",
 		"***",
 	]);
 	assert.deepStrictEqual(redactArgv(["secure", `-qs${PW}`], opts), [
 		"secure",
-		"-q***",
+		"***",
 	]);
 });
 
 test("an alias letter inside another option's attached value fails closed", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const opts = { sensitiveShorts: ["s"] };
 	// `s` ends the attached `-b` URL value: the whole value is masked.
 	for (const host of ["hos", "dns"]) {
 		const out = redactArgv([`-bhttp://u:${PW}@${host}`], opts);
-		assert.deepStrictEqual(out, ["-b***"]);
+		assert.deepStrictEqual(out, ["***"]);
 	}
 });
 
 test("pending redaction survives a clustered credential alias", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const opts = { sensitiveShorts: ["s"] };
 	assert.deepStrictEqual(
 		redactArgv(["--force", "secure", "-rus", "-qs", PW], opts),
-		["--force", "secure", "-r***", "***", "***"],
+		["--force", "secure", "***", "***", "***"],
 	);
 	assert.deepStrictEqual(redactArgv(["-s", "--password", PW], opts), [
 		"-s",
@@ -286,7 +326,7 @@ test("an attached short credential value is not listed", async () => {
 	const { misplaced } = splitGlobals(argv);
 	const text = describeMisplacedFlags({ argv, misplaced, pluginFlags });
 	assert.ok(!text.includes(PW.slice(1)), text);
-	assert.ok(text.includes("-s***"), text);
+	assert.match(text, /^Flags? \*\*\* /);
 });
 
 test("an OSC 8 hyperlink flag does not leak its URL credentials", async () => {
@@ -307,7 +347,7 @@ test("an OSC 8 hyperlink flag does not leak its URL credentials", async () => {
 });
 
 test("redactArgv keeps URL credentials out when the query contains `=`", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const url = "https://alice:hunter2@example.com/x?token=s3cr3t&a=b";
 	const forms = [
 		[`-u${url}`],
@@ -324,15 +364,13 @@ test("redactArgv keeps URL credentials out when the query contains `=`", async (
 				`${argv.join(" ")} leaked ${leak}: ${out}`,
 			);
 		}
-		assert.match(out, /\/\/\*\*\*@example\.com\/x\?<redacted>/);
+		assert.ok(out.endsWith("***"), out);
 	}
-	assert.deepStrictEqual(redactArgv([`-u${url}`]), [
-		"-uhttps://***@example.com/x?<redacted>",
-	]);
+	assert.deepStrictEqual(redactArgv([`-u${url}`]), ["***"]);
 });
 
 test("redactArgv masks attached and clustered -H header values", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	for (const argv of [
 		["-HAuthorization: Bearer CANARY"],
 		["-H=Authorization: Bearer CANARY"],
@@ -344,12 +382,9 @@ test("redactArgv masks attached and clustered -H header values", async () => {
 });
 
 test("redactArgv scans a short cluster past `=` for sensitive aliases", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const opts = { sensitiveShorts: ["s"] };
-	assert.deepStrictEqual(redactArgv(["-q=s", "CANARY"], opts), [
-		"-q***",
-		"***",
-	]);
+	assert.deepStrictEqual(redactArgv(["-q=s", "CANARY"], opts), ["***", "***"]);
 	const out = redactArgv(["-q=sCANARY"], opts).join(" ");
 	assert.ok(!out.includes("CANARY"), out);
 	assert.deepStrictEqual(
@@ -359,7 +394,7 @@ test("redactArgv scans a short cluster past `=` for sensitive aliases", async ()
 });
 
 test("redactArgv redacts credentials in a malformed long-option token", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const token = "--https://alice:CANARY@example.com/x?token=QCANARY";
 	const out = redactArgv([token]).join(" ");
 	for (const leak of ["alice", "CANARY"]) {
@@ -371,24 +406,21 @@ test("a malformed long-option URL is redacted in the text and JSON hint", async 
 	const token = "--https://alice:CANARY@example.com/x?token=QCANARY";
 	for (const pre of [[], ["--json"]]) {
 		const out = await hint(...pre, "--from", token, "load", "plugin");
-		assert.match(out, /--https:\/\/\*\*\*@example\.com/);
+		assert.match(out, /Flags --from, \*\*\* /);
 		assert.ok(!out.includes("CANARY") && !out.includes("alice"), out);
 	}
 });
 
 test("redactArgv redacts values of credential flags with leading underscores, dots or dashes", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	for (const name of ["_password", "__client_secret", ".apiKey", "-password"]) {
-		assert.deepStrictEqual(redactArgv([`--${name}`, "CANARY"]), [
-			`--${name}`,
-			"***",
-		]);
-		assert.deepStrictEqual(redactArgv([`--${name}=CANARY`]), [`--${name}=***`]);
+		assert.deepStrictEqual(redactArgv([`--${name}`, "CANARY"]), ["***", "***"]);
+		assert.deepStrictEqual(redactArgv([`--${name}=CANARY`]), ["***"]);
 	}
 });
 
 test("a separate address-flag value keeps its address key", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const red = redactArgv([
 		"--baseUrl",
 		`user_name:CANARY ${PW}@127.0.0.1:9`,
@@ -416,7 +448,7 @@ for (const json of [false, true]) {
 }
 
 test("a value after a masked address flag keeps its address key", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const red = redactArgv([
 		"--password",
 		"--baseUrl",
@@ -457,7 +489,7 @@ for (const json of [false, true]) {
 }
 
 test("address aliases keep their long name's key (separate and attached)", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const shortNames = new Map([["b", "baseUrl"]]);
 	const value = `user_name:CANARY ${PW}@127.0.0.1:9`;
 	for (const args of [["-b", value], [`-b${value}`], [`-b=${value}`]]) {
@@ -467,7 +499,7 @@ test("address aliases keep their long name's key (separate and attached)", async
 });
 
 test("a dash-led value after an address flag keeps the flag's key", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	for (const value of [
 		`-user_name:CANARY ${PW}@127.0.0.1:9`,
 		`--user_name:CANARY ${PW}@127.0.0.1:9`,
@@ -495,7 +527,7 @@ for (const json of [false, true]) {
 }
 
 test("address aliases in clusters and after a masked credential keep their key", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const opts = { shortNames: new Map([["b", "baseUrl"]]), sensitiveShorts: [] };
 	const value = `user_name:CANARY ${PW}@127.0.0.1:9`;
 	for (const args of [
@@ -510,7 +542,7 @@ test("address aliases in clusters and after a masked credential keep their key",
 });
 
 test("an attached URL with '=' in its query is redacted as one value", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	for (const token of [
 		"-uhttps://alice:CANARYPW@example.com/?a=b&token=CANARYTOK",
 		"-u=https://alice:CANARYPW@example.com/?a=b",
@@ -521,7 +553,7 @@ test("an attached URL with '=' in its query is redacted as one value", async () 
 });
 
 test("redactArgv keeps address context for masked, `=`-joined and keyed short clusters", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const shortNames = new Map([
 		["b", "baseUrl"],
 		["q", "quiet"],
@@ -542,7 +574,7 @@ test("redactArgv keeps address context for masked, `=`-joined and keyed short cl
 });
 
 test("redactArgv keeps address context for clusters with a non-alphanumeric alias", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const shortNames = new Map([
 		["_", "toggle"],
 		["b", "baseUrl"],
@@ -559,25 +591,30 @@ test("redactArgv keeps address context for clusters with a non-alphanumeric alia
 	}
 });
 
-test("a short alias reused across commands keeps its address name", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
-	const { shortNamesOf } = await import("../../src/framework/index.ts");
-	for (const defSets of [
-		[{ baseUrl: { short: "b" }, region: {} }, { batch: { short: "b" } }],
-		[{ batch: { short: "b" } }, { baseUrl: { short: "b" }, region: {} }],
+test("a short alias reused as boolean and string flag masks the next token", async () => {
+	const { hintArgv, hintVocabulary } = await import(
+		"../../src/framework/index.ts"
+	);
+	for (const pluginFlags of [
+		{
+			a: { baseUrl: { type: "string", short: "b" } },
+			z: { batch: { type: "boolean", short: "b" } },
+		},
+		{
+			z: { batch: { type: "boolean", short: "b" } },
+			a: { baseUrl: { type: "string", short: "b" } },
+		},
 	]) {
-		const shortNames = shortNamesOf(defSets);
-		assert.strictEqual(shortNames.get("b"), "baseUrl");
-		const out = redactArgv(
-			["-buser_name:CANARY pass@127.0.0.1:9?token=other", "--region", "eu"],
-			{ shortNames },
+		const out = hintArgv(
+			["a", "-b", "user_name:CANARY pass@127.0.0.1:9", "--region", "eu"],
+			hintVocabulary(pluginFlags),
 		).join(" ");
 		assert.ok(!out.includes("CANARY"), out);
 	}
 });
 
 test("redactArgv keeps address context for an address alias after undeclared punctuation or a declared `=` alias", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const value = "user_name:CANARY pass@127.0.0.1:9";
 	const cases: [Map<string, string>, string[]][] = [
 		[new Map([["b", "baseUrl"]]), ["--force", "secure", "-q!b", value]],
@@ -592,9 +629,49 @@ test("redactArgv keeps address context for an address alias after undeclared pun
 });
 
 test("redactArgv redacts an attached short-option URL whose query contains `=`", async () => {
-	const { redactArgv } = await import("../../src/core/index.ts");
+	const redactArgv = await hintShim();
 	const out = redactArgv(["-uhttps://user:CANARY@example.com/?a=b&c=d"]).join(
 		" ",
 	);
 	assert.ok(!out.includes("CANARY"), out);
+});
+
+test("hint shows only declared names and command words: short clusters and attached values fail closed", async () => {
+	const redactArgv = await hintShim();
+	const shortNames = new Map([
+		["H", "toggle"],
+		["b", "baseUrl"],
+		["q", "quiet"],
+	]);
+	const value = "user_name:CANARY pass@127.0.0.1:9";
+	for (const form of [
+		["--force", "secure", "-Hb", value],
+		["--force", "secure", `-q!b${value}`],
+		["--force", "secure", `-q_b${value}`],
+		["--force", "secure", "-q!b", value],
+		["--force", "secure", `-b${value}`],
+		["--force", "secure", "-qbx", value],
+	]) {
+		const out = redactArgv(form, { shortNames });
+		assert.ok(!out.join(" ").includes("CANARY"), `${form.join(" ")} -> ${out}`);
+		for (const t of out) {
+			assert.ok(
+				["--force", "secure", "-H", "-b", "-q", "***"].includes(t),
+				`unexpected token ${t}`,
+			);
+		}
+	}
+});
+
+test("built-in vocabulary keeps command words and declared flags", async () => {
+	const { hintArgv, hintVocabulary } = await import(
+		"../../src/framework/index.ts"
+	);
+	assert.deepStrictEqual(
+		hintArgv(
+			["list", "process-instances", "--json", "CANARY", "--limit", "CANARY"],
+			hintVocabulary({}),
+		),
+		["list", "process-instances", "--json", "***", "--limit", "***"],
+	);
 });

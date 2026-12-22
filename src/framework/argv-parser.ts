@@ -28,18 +28,15 @@
  */
 
 import { parseArgs } from "node:util";
-import {
-	isAddressKey,
-	isSecretKeyName,
-	redactArgv,
-	sanitizeTerminalText,
-} from "../core/index.ts";
+import { sanitizeTerminalText } from "../core/index.ts";
 import {
 	COMMAND_REGISTRY_BY_VERB,
+	commandRegistryEntries,
 	type FlagDef,
 	GLOBAL_FLAGS,
 	getCommandDef,
 	lookupCommandDef,
+	RESOURCE_ALIASES,
 	resolveAlias,
 	resolveVerbAlias,
 	VERB_ALIASES,
@@ -651,11 +648,6 @@ function findFlagType({
 	return Object.values(defs).find((d) => d?.short === name)?.type;
 }
 
-/** Quote a token for display only when it needs it. */
-function display(token: string): string {
-	return /\s/.test(token) ? JSON.stringify(token) : token;
-}
-
 /** `--help/-h, --version/-v, --profile, ...` for one-line reference. */
 function globalFlagSummary(): string {
 	return Object.entries(GLOBAL_FLAGS)
@@ -705,42 +697,123 @@ function commandDefs({
 	return Object.hasOwn(pluginFlags, verb) ? pluginFlags[verb] : undefined;
 }
 
-/** Short aliases of flags whose value may be a credential. */
-function sensitiveShortsOf(
-	defSets: readonly Record<string, object | undefined>[],
-): Set<string> {
-	const shorts = new Set<string>();
-	for (const defs of defSets) {
+// ─── Fail-closed command-line hints ───────────────────────────────────────────
+
+/** What a hint may print: everything else becomes {@link HINT_PLACEHOLDER}. */
+export interface HintVocabulary {
+	/** Declared long flag names → whether the flag may take a value. */
+	longs: ReadonlyMap<string, boolean>;
+	/** Declared short aliases → whether the flag may take a value. */
+	shorts: ReadonlyMap<string, boolean>;
+	/** Command words (verbs, resources and their aliases, plugin verbs). */
+	words: ReadonlySet<string>;
+}
+
+/** The fixed text printed in place of any token not known to be safe. */
+export const HINT_PLACEHOLDER = "***";
+
+/**
+ * The vocabulary of every built-in command, the globals and the loaded
+ * plugins. A flag takes a value if any declaration gives it one, so a name
+ * reused as a string flag never lets the next token through.
+ */
+export function hintVocabulary(
+	pluginFlags: Record<string, TypedFlagDefs>,
+): HintVocabulary {
+	const longs = new Map<string, boolean>();
+	const shorts = new Map<string, boolean>();
+	const words = new Set<string>(["--"]);
+	const add = (defs: Record<string, object | undefined>) => {
 		for (const [name, def] of Object.entries(defs)) {
+			const type = def && "type" in def ? def.type : undefined;
+			const takesValue = type !== "boolean";
+			longs.set(name, (longs.get(name) ?? false) || takesValue);
 			const short =
 				def && "short" in def && typeof def.short === "string"
 					? def.short
 					: undefined;
-			if (short && (isSecretKeyName(name) || name === "header")) {
-				shorts.add(short);
+			if (short !== undefined) {
+				shorts.set(short, (shorts.get(short) ?? false) || takesValue);
 			}
 		}
+	};
+	add(GLOBAL_FLAGS);
+	for (const [verb, def] of commandRegistryEntries()) {
+		words.add(verb);
+		for (const alias of def.aliases ?? []) words.add(alias);
+		for (const resource of def.resources) words.add(resource);
+		add(def.flags);
+		for (const bucket of Object.values(def.resourceFlags ?? {})) add(bucket);
 	}
-	return shorts;
+	for (const alias of Object.keys(RESOURCE_ALIASES)) words.add(alias);
+	for (const [verb, defs] of Object.entries(pluginFlags)) {
+		words.add(verb);
+		add(defs);
+	}
+	return { longs, shorts, words };
 }
 
-/** Long names of declared short aliases (`b` → `baseUrl`). */
-export function shortNamesOf(
-	defSets: readonly Record<string, object | undefined>[],
-): Map<string, string> {
-	const names = new Map<string, string>();
-	for (const defs of defSets) {
-		for (const [name, def] of Object.entries(defs)) {
-			if (def && "short" in def && typeof def.short === "string") {
-				// Commands may reuse an alias: keep an address name once seen,
-				// so a colliding alias never loses address context.
-				const prev = names.get(def.short);
-				if (prev !== undefined && isAddressKey(prev)) continue;
-				names.set(def.short, name);
-			}
-		}
+/**
+ * The label of a flag token, if it names a declared flag exactly
+ * (`--name`, `--name=…`, `-x`); else `undefined`.
+ */
+function knownFlag(
+	token: string,
+	vocab: HintVocabulary,
+): { label: string; takesValue: boolean; inline: boolean } | undefined {
+	const long = /^--([^=]+)(=?)/.exec(token);
+	if (long !== null) {
+		const takesValue = vocab.longs.get(long[1]);
+		if (takesValue === undefined) return undefined;
+		return { label: `--${long[1]}`, takesValue, inline: long[2] === "=" };
 	}
-	return names;
+	if (token.length === 2 && token[0] === "-") {
+		const takesValue = vocab.shorts.get(token[1]);
+		if (takesValue === undefined) return undefined;
+		return { label: token, takesValue, inline: false };
+	}
+	return undefined;
+}
+
+/**
+ * Command-line tokens safe to print in a hint (#1440). Fail closed: a
+ * declared flag name (`--name`, `-x`) and a command word are printed; every
+ * other token, every flag value (`--name=…`, the token after a flag that may
+ * take one) and every token after an unknown option becomes
+ * {@link HINT_PLACEHOLDER}. No value is ever parsed or partly shown, so no
+ * spelling of a credential can leak through it.
+ */
+export function hintArgv(
+	tokens: readonly string[],
+	vocab: HintVocabulary,
+): string[] {
+	const out: string[] = [];
+	let valueNext = false;
+	for (const token of tokens) {
+		if (valueNext) {
+			out.push(HINT_PLACEHOLDER);
+			valueNext = false;
+			continue;
+		}
+		const flag = knownFlag(token, vocab);
+		if (flag !== undefined) {
+			out.push(
+				sanitizeTerminalText(
+					flag.inline ? `${flag.label}=${HINT_PLACEHOLDER}` : flag.label,
+				),
+			);
+			valueNext = !flag.inline && flag.takesValue;
+			continue;
+		}
+		if (vocab.words.has(token)) {
+			out.push(sanitizeTerminalText(token));
+			continue;
+		}
+		out.push(HINT_PLACEHOLDER);
+		// An unknown option may take the next token as its value.
+		valueNext = token.startsWith("-") && token.length > 1;
+	}
+	return out;
 }
 
 /**
@@ -791,15 +864,7 @@ function suggestOrder({
 				...moved,
 				...remaining.slice(cut),
 			];
-			const defSets = [
-				GLOBAL_FLAGS,
-				commandDefs({ argv: remaining, pluginFlags }) ?? {},
-			];
-			const sensitiveShorts = sensitiveShortsOf(defSets);
-			const shortNames = shortNamesOf(defSets);
-			return `c8ctl ${redactArgv(corrected, { sensitiveShorts, shortNames })
-				.map(display)
-				.join(" ")}`;
+			return `c8ctl ${hintArgv(corrected, hintVocabulary(pluginFlags)).join(" ")}`;
 		}
 	}
 	return undefined;
@@ -819,37 +884,17 @@ export function describeMisplacedFlags({
 	misplaced: readonly MisplacedFlag[];
 	pluginFlags: Record<string, TypedFlagDefs>;
 }): string {
-	// Credential values may themselves parse as flags (`--password --x`,
-	// `-sVALUE`): name each argv token by its redacted form when redaction
-	// changed it, once per token, so no value reaches the list.
-	const defSets = [
-		GLOBAL_FLAGS,
-		...Object.values(pluginFlags),
-		commandDefs({ argv, pluginFlags }) ?? {},
-	];
-	const redacted = redactArgv(argv, {
-		sensitiveShorts: sensitiveShortsOf(defSets),
-		shortNames: shortNamesOf(defSets),
-	});
+	// Name each misplaced flag only by a declared name spelled exactly in its
+	// argv token; any other token (a value parsed as a flag, a short cluster,
+	// an attached value) is shown as the placeholder, once per token.
+	const vocab = hintVocabulary(pluginFlags);
 	const seen = new Set<number>();
 	const names: string[] = [];
 	for (const m of misplaced) {
-		// Compare with the original token: sanitizing can itself hide a value
-		// (an OSC 8 hyperlink's URL), and then the sanitized, redacted token is
-		// the only safe label.
-		const original = argv[m.index] ?? "";
-		const shown = redacted[m.index];
-		if (shown !== undefined && shown !== original) {
-			if (seen.has(m.index)) continue;
-			seen.add(m.index);
-			names.push(shown);
-			continue;
-		}
-		names.push(
-			sanitizeTerminalText(
-				m.token.startsWith("--") ? `--${m.name}` : `-${m.name}`,
-			),
-		);
+		if (seen.has(m.index)) continue;
+		seen.add(m.index);
+		const known = knownFlag(argv[m.index] ?? "", vocab);
+		names.push(known ? sanitizeTerminalText(known.label) : HINT_PLACEHOLDER);
 	}
 	const list = names.join(", ");
 	const head =
