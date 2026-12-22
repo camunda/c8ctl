@@ -3243,21 +3243,40 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		);
 	});
 
+	// The current signature comes from an injected source, not from a live
+	// `ps`/PowerShell query. Depending on that query was a timeout-dependent test
+	// defect: on a loaded Windows runner it can time out, which yields "unknown"
+	// (kept visible, never signalled), so the assertion depended on host load.
+	// The live-query path is covered by the signature-probe tests.
 	test("liveRecordedPids drops a recorded PID whose start signature no longer matches", () => {
-		const sig = plugin.processStartSignature(process.pid);
-		if (!sig) {
-			// Signature-based discrimination is not available on this platform;
-			// the guard degrades to liveness-only, which other tests already cover.
-			return;
-		}
+		const signatureOf = () => "test:current-signature";
 		plugin.writeRunningClusterRecord(tempDir, {
 			version: "8.9",
 			pids: [process.pid],
-			signatures: { [process.pid]: `${sig}-reused-pid` },
+			signatures: { [process.pid]: "test:recorded-signature" },
 		});
 		// The PID is alive but its signature mismatches → it is NOT ours.
-		assert.deepStrictEqual(plugin.liveRecordedPids(tempDir), []);
-		assert.strictEqual(plugin.isVersionInstanceRunning(tempDir, "8.9"), false);
+		assert.deepStrictEqual(
+			plugin.liveRecordedPids(tempDir, { signatureOf }),
+			[],
+		);
+		assert.strictEqual(
+			plugin.isVersionInstanceRunning(tempDir, "8.9", { signatureOf }),
+			false,
+		);
+	});
+
+	test("liveRecordedPids keeps a recorded PID whose signature cannot be read as unknown", () => {
+		const signatureOf = () => null;
+		plugin.writeRunningClusterRecord(tempDir, {
+			version: "8.9",
+			pids: [process.pid],
+			signatures: { [process.pid]: "test:recorded-signature" },
+		});
+		// Unreadable identity is unknown, not a match: visible, but never signalable.
+		assert.deepStrictEqual(plugin.liveRecordedPids(tempDir, { signatureOf }), [
+			process.pid,
+		]);
 	});
 
 	test("stopC8Run does not terminate a live PID whose recorded signature no longer matches", async () => {

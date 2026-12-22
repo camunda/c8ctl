@@ -2892,7 +2892,7 @@ export function processStartSignature(pid) {
   return null;
 }
 
-function recordedPidStatus(pid, signature) {
+function recordedPidStatus(pid, signature, signatureOf = processStartSignature) {
   if (!isPidAlive(pid)) {
     return 'stale';
   }
@@ -2915,7 +2915,7 @@ function recordedPidStatus(pid, signature) {
     // visible (the cluster is not stranded) but is never signalled.
     return 'unknown';
   }
-  const current = processStartSignature(pid);
+  const current = signatureOf(pid);
   if (current === null) {
     // Unknown identity stays visible to status/stop, but is never signalable.
     return 'unknown';
@@ -3703,15 +3703,20 @@ function retireRecordedProcesses(cacheDir, { keepActive = false } = {}) {
   }
 }
 
-/** The still-live PIDs from the durable running-cluster record. */
-export function liveRecordedPids(cacheDir) {
+/**
+ * The still-live PIDs from the durable running-cluster record. A PID whose
+ * current signature cannot be read (e.g. a PowerShell/CIM query timing out on
+ * a loaded Windows host) is kept as unknown: still visible, never signalled.
+ * `signatureOf` is injectable so tests need not depend on that query.
+ */
+export function liveRecordedPids(cacheDir, { signatureOf = processStartSignature } = {}) {
   const record = readRunningClusterRecord(cacheDir);
   if (!record) {
     return [];
   }
   const livePids = new Set();
   for (const { pid, signature } of recordedClusterPidSignatures(record).values()) {
-    if (recordedPidStatus(pid, signature) !== 'stale') {
+    if (recordedPidStatus(pid, signature, signatureOf) !== 'stale') {
       livePids.add(pid);
     }
   }
@@ -3840,7 +3845,7 @@ export function recordRunningClusterPids(
  * either via a live `.process` pidfile in its install dir or via the durable
  * PID record attributing a live process to that version.
  */
-export function isVersionInstanceRunning(cacheDir, version) {
+export function isVersionInstanceRunning(cacheDir, version, { signatureOf = processStartSignature } = {}) {
   const record = readRunningClusterRecord(cacheDir);
   const knownSignatures = record ? pidfileValidationSignatures(record) : new Map();
   if (livePidfileEntries(cacheDir, { version, knownSignatures }).length > 0) {
@@ -3849,7 +3854,7 @@ export function isVersionInstanceRunning(cacheDir, version) {
   return Boolean(
     record &&
       ((record.version === version &&
-        record.pids.some((pid) => recordedPidStatus(pid, record.signatures?.[pid]) !== 'stale')) ||
+        record.pids.some((pid) => recordedPidStatus(pid, record.signatures?.[pid], signatureOf) !== 'stale')) ||
         livePidfileSurvivors(record).some((survivor) => survivor.version === version)),
   );
 }
