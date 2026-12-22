@@ -3243,10 +3243,11 @@ describe("Cluster Plugin – running-cluster PID record (#560)", () => {
 		);
 	});
 
-	// #1669 — the current signature comes from an injected source, not from a
-	// live `ps`/PowerShell query: on a loaded Windows runner that query can time
-	// out, which yields "unknown" (kept visible, never signalled) and made this
-	// test flaky. The live-query path is covered by the signature-probe tests.
+	// The current signature comes from an injected source, not from a live
+	// `ps`/PowerShell query. Depending on that query was a timeout-dependent test
+	// defect: on a loaded Windows runner it can time out, which yields "unknown"
+	// (kept visible, never signalled), so the assertion depended on host load.
+	// The live-query path is covered by the signature-probe tests.
 	test("liveRecordedPids drops a recorded PID whose start signature no longer matches", () => {
 		const signatureOf = () => "test:current-signature";
 		plugin.writeRunningClusterRecord(tempDir, {

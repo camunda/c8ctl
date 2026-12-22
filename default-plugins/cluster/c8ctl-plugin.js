@@ -3707,7 +3707,7 @@ function retireRecordedProcesses(cacheDir, { keepActive = false } = {}) {
  * The still-live PIDs from the durable running-cluster record. A PID whose
  * current signature cannot be read (e.g. a PowerShell/CIM query timing out on
  * a loaded Windows host) is kept as unknown: still visible, never signalled.
- * `signatureOf` is injectable so tests need not depend on that query (#1669).
+ * `signatureOf` is injectable so tests need not depend on that query.
  */
 export function liveRecordedPids(cacheDir, { signatureOf = processStartSignature } = {}) {
   const record = readRunningClusterRecord(cacheDir);
