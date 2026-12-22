@@ -378,12 +378,13 @@ const PLUGIN_FREE_VERBS = new Set([
 
 /**
  * Whether a token asks for help: `--help`, `--help=…`, or a single-dash
- * short flag (alone or bundled, e.g. `-h`, `-vh`, `-hv`) containing `h`.
- * Over-matching only loads plugins needlessly, which is merely slower.
+ * short flag (alone or bundled, e.g. `-h`, `-vh`, `-hv`, or with a numeric
+ * value such as `-h2` or `-n5h`) containing `h`. Over-matching only loads
+ * plugins needlessly, which is merely slower.
  */
 function isHelpShaped(token: string): boolean {
 	if (token === "--help" || token.startsWith("--help=")) return true;
-	return /^-[A-Za-z]*h[A-Za-z]*$/.test(token);
+	return /^-[A-Za-z0-9]*h[A-Za-z0-9]*$/.test(token);
 }
 
 /**
