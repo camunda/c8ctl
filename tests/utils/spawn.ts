@@ -176,13 +176,21 @@ const SETTLE_GRACE_MS = 5_000;
  * Windows NTSTATUS `STATUS_PRIVILEGED_INSTRUCTION` (0xC0000096) as an exit
  * code: the Node process itself crashed natively. On the Windows CI runners
  * a child occasionally dies this way at start-up, ~250 ms in and before it
- * writes anything (#1648). No JavaScript bug produces this code, so it is a
+ * writes anything. No JavaScript bug produces this code, so it is a
  * host fault, not behaviour of the command under test.
  */
 export const WINDOWS_NATIVE_START_CRASH = 0xc0000096;
 
 /** Attempts for a child that never started (see {@link neverStarted}). */
-const START_ATTEMPTS = 3;
+export const START_ATTEMPTS = 3;
+
+/**
+ * Longest run that still counts as a start-up crash. Empty output alone does
+ * not prove the command did nothing (some commands send a request before they
+ * print), so a crash is only replayed when it came too early for the CLI to
+ * have loaded and reached the cluster; a later one is reported as is.
+ */
+export const START_CRASH_WINDOW_MS = 1_000;
 
 /**
  * Whether the child crashed natively before producing anything: the
@@ -192,8 +200,10 @@ const START_ATTEMPTS = 3;
  */
 export function neverStarted(
 	result: Pick<SpawnResult, "status" | "stdout" | "stderr" | "timedOut">,
+	elapsedMs: number,
 ): boolean {
 	return (
+		elapsedMs < START_CRASH_WINDOW_MS &&
 		result.status === WINDOWS_NATIVE_START_CRASH &&
 		!result.timedOut &&
 		result.stdout === "" &&
@@ -206,15 +216,24 @@ export async function asyncSpawn(
 	args: string[],
 	options?: SpawnOptions,
 ): Promise<SpawnResult> {
-	let result = await asyncSpawnOnce(command, args, options);
-	for (
-		let attempt = 1;
-		attempt < START_ATTEMPTS && neverStarted(result);
-		attempt++
-	) {
-		result = await asyncSpawnOnce(command, args, options);
+	return retryNeverStarted(() => asyncSpawnOnce(command, args, options));
+}
+
+/**
+ * Runs `spawnOnce` again while its result is a child that never started, up
+ * to {@link START_ATTEMPTS} runs, and returns the last result.
+ */
+export async function retryNeverStarted(
+	spawnOnce: () => Promise<SpawnResult>,
+	now: () => number = performance.now.bind(performance),
+): Promise<SpawnResult> {
+	for (let attempt = 1; ; attempt++) {
+		const started = now();
+		const result = await spawnOnce();
+		if (attempt >= START_ATTEMPTS || !neverStarted(result, now() - started)) {
+			return result;
+		}
 	}
-	return result;
 }
 
 async function asyncSpawnOnce(
