@@ -26,7 +26,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { asyncSpawn } from "../utils/spawn.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -399,7 +399,7 @@ describe("Passthrough plugin contract (#366)", () => {
 			});
 		}
 
-		test("a stale installed completion script loads plugins on a plugin-free verb and lists plugin commands (#1654)", async () => {
+		test("a stale installed completion script loads plugins on a plugin-free verb and lists plugin commands", async () => {
 			// Regenerating an installed completion script must include plugin
 			// commands, so a stale script makes even `output text` load plugins.
 			const dataDir = makePluginDataDir();
@@ -407,7 +407,9 @@ describe("Passthrough plugin contract (#366)", () => {
 			mkdirSync(completionsDir, { recursive: true });
 			const scriptPath = join(completionsDir, "c8ctl.bash");
 			writeFileSync(scriptPath, "# stale completion script\n");
-			const { metadata } = await import(join(FIXTURE_DIR, "c8ctl-plugin.js"));
+			const { metadata } = await import(
+				pathToFileURL(join(FIXTURE_DIR, "c8ctl-plugin.js")).href
+			);
 			const pluginCommands = Object.keys(metadata.commands);
 			const result = await asyncSpawn(
 				"node",
