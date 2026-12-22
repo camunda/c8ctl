@@ -540,3 +540,38 @@ test("redactArgv keeps address context for masked, `=`-joined and keyed short cl
 		assert.ok(!out.includes("CANARY"), `${form.join(" ")} -> ${out}`);
 	}
 });
+
+test("redactArgv keeps address context for clusters with a non-alphanumeric alias", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const shortNames = new Map([
+		["_", "toggle"],
+		["b", "baseUrl"],
+	]);
+	const value = "user_name:CANARY pass@127.0.0.1:9";
+	for (const form of [
+		["--force", "secure", "-q_b", value],
+		["-_b", value],
+		["-_bhttps://user_name:CANARY@127.0.0.1:9"],
+		[`-_b${value}`],
+	]) {
+		const out = redactArgv(form, { shortNames }).join(" ");
+		assert.ok(!out.includes("CANARY"), `${form.join(" ")} -> ${out}`);
+	}
+});
+
+test("a short alias reused across commands keeps its address name", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const { shortNamesOf } = await import("../../src/framework/index.ts");
+	for (const defSets of [
+		[{ baseUrl: { short: "b" }, region: {} }, { batch: { short: "b" } }],
+		[{ batch: { short: "b" } }, { baseUrl: { short: "b" }, region: {} }],
+	]) {
+		const shortNames = shortNamesOf(defSets);
+		assert.strictEqual(shortNames.get("b"), "baseUrl");
+		const out = redactArgv(
+			["-buser_name:CANARY pass@127.0.0.1:9?token=other", "--region", "eu"],
+			{ shortNames },
+		).join(" ");
+		assert.ok(!out.includes("CANARY"), out);
+	}
+});

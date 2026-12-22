@@ -29,6 +29,7 @@
 
 import { parseArgs } from "node:util";
 import {
+	isAddressKey,
 	isSecretKeyName,
 	redactArgv,
 	sanitizeTerminalText,
@@ -724,13 +725,17 @@ function sensitiveShortsOf(
 }
 
 /** Long names of declared short aliases (`b` → `baseUrl`). */
-function shortNamesOf(
+export function shortNamesOf(
 	defSets: readonly Record<string, object | undefined>[],
 ): Map<string, string> {
 	const names = new Map<string, string>();
 	for (const defs of defSets) {
 		for (const [name, def] of Object.entries(defs)) {
 			if (def && "short" in def && typeof def.short === "string") {
+				// Commands may reuse an alias: keep an address name once seen,
+				// so a colliding alias never loses address context.
+				const prev = names.get(def.short);
+				if (prev !== undefined && isAddressKey(prev)) continue;
 				names.set(def.short, name);
 			}
 		}

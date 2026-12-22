@@ -306,7 +306,7 @@ function looksLikeUrl(value: string): boolean {
  * Whether a field name denotes an address (`restAddress`, `oauthUrl`, …) or a
  * location a value is fetched from (`from`, `source`, `registry`, `proxy`).
  */
-function isAddressKey(key: string | undefined): boolean {
+export function isAddressKey(key: string | undefined): boolean {
 	return (
 		key !== undefined &&
 		/address|url|uri|endpoint|host|from|source|registry|proxy/i.test(key)
@@ -1574,6 +1574,10 @@ export function redactArgv(
 		}
 		return !token.startsWith("--") && shorts.has(token[token.length - 1]);
 	};
+	// A character that may be an option letter: alphanumeric, `=` (lenient
+	// parsing reads letters after it), or any declared alias (e.g. `_`).
+	const isOptionChar = (c: string): boolean =>
+		/^[A-Za-z0-9=]$/.test(c) || shortNames.has(c);
 	// Address context wins over any other key: a value that may belong to an
 	// address flag is redacted as an address (its whitespace-containing
 	// userinfo is still credentials), whichever other flag it might belong to.
@@ -1584,8 +1588,8 @@ export function redactArgv(
 	// `-q=b`, `-qbVALUE`), `=` included: lenient parsing reads letters after
 	// it too.
 	const clusterAddressKey = (token: string): string | undefined => {
-		const letters = /^[A-Za-z0-9=]+/.exec(token.slice(1))?.[0] ?? "";
-		for (const letter of letters) {
+		for (const letter of token.slice(1)) {
+			if (!isOptionChar(letter)) break;
 			const name = shortNames.get(letter);
 			if (name !== undefined && isAddressKey(name)) return name;
 		}
@@ -1594,7 +1598,10 @@ export function redactArgv(
 	// Whether a short cluster is option letters only (`-qb`, `-q=b`): its
 	// last alias's value may be the next token.
 	const isLetterCluster = (token: string): boolean =>
-		/^-[A-Za-z0-9][A-Za-z0-9=]*$/.test(token) && !token.endsWith("=");
+		token.length > 1 &&
+		token[1] !== "=" &&
+		!token.endsWith("=") &&
+		[...token.slice(1)].every(isOptionChar);
 	for (const raw of tokens) {
 		const token = sanitizeTerminalText(raw);
 		const prevKey = pendingKey;
