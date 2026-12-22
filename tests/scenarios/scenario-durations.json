@@ -53,6 +53,7 @@
 	"tests/scenarios/session/cluster-profiles.md": 2.9,
 	"tests/scenarios/session/completion.md": 8.9,
 	"tests/scenarios/session/feedback.md": 0.7,
+	"tests/scenarios/session/misplaced-flag-hint-redaction.md": 0.7,
 	"tests/scenarios/session/help.md": 8.3,
 	"tests/scenarios/session/modeler-connections.md": 5.1,
 	"tests/scenarios/session/output.md": 8.2,

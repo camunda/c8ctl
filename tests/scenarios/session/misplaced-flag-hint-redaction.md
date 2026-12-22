@@ -1,12 +1,13 @@
-# Misplaced flag hint masks credentials
+# Misplaced flag hint prints no values
 
-A command flag placed before the command fails with a hint that shows the
-corrected order. The hint must never print a credential from the command line,
-in text or JSON output: every flag value is shown as `***`.
+A command flag placed before the command fails with a hint that names only the
+first misplaced flag (when it is a declared flag) and shows where it belongs.
+The hint never prints a value or any other token from the command line, in
+text or JSON output.
 
 Prerequisites: none (no cluster is contacted).
 
-### Text hint masks the password and URL credentials
+### Text hint names the flag and prints no value
 
 ```sh
 c8 --baseUrl https://user:scnSecret1@example.com add profile x --password scnSecret2
@@ -15,14 +16,14 @@ c8 --baseUrl https://user:scnSecret1@example.com add profile x --password scnSec
 exit: 1
 
 ```expect contains stderr
-Did you mean: c8ctl add profile *** --password *** --baseUrl ***
+Flag --baseUrl must come after the command: c8ctl <command> [arguments] --baseUrl <value>.
 ```
 
 ```expect not-contains stderr
 scnSecret
 ```
 
-### JSON hint masks the password and URL credentials
+### JSON hint names the flag and prints no value
 
 ```sh
 c8 --json --baseUrl https://user:scnSecret1@example.com add profile x --password scnSecret2
@@ -35,7 +36,7 @@ exit: 1
 ```
 
 ```expect contains stderr
---password *** --baseUrl ***
+Flag --baseUrl must come after the command
 ```
 
 ```expect not-contains stderr

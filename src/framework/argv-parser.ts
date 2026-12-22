@@ -28,7 +28,6 @@
  */
 
 import { parseArgs } from "node:util";
-import { sanitizeTerminalText } from "../core/index.ts";
 import {
 	COMMAND_REGISTRY_BY_VERB,
 	commandRegistryEntries,
@@ -36,7 +35,6 @@ import {
 	GLOBAL_FLAGS,
 	getCommandDef,
 	lookupCommandDef,
-	RESOURCE_ALIASES,
 	resolveAlias,
 	resolveVerbAlias,
 	VERB_ALIASES,
@@ -637,17 +635,6 @@ type TypedFlagDefs = Record<
 	{ type: string; short?: string } | undefined
 >;
 
-function findFlagType({
-	defs,
-	name,
-}: {
-	defs: TypedFlagDefs;
-	name: string;
-}): string | undefined {
-	if (Object.hasOwn(defs, name)) return defs[name]?.type;
-	return Object.values(defs).find((d) => d?.short === name)?.type;
-}
-
 /** `--help/-h, --version/-v, --profile, ...` for one-line reference. */
 function globalFlagSummary(): string {
 	return Object.entries(GLOBAL_FLAGS)
@@ -659,223 +646,50 @@ function globalFlagSummary(): string {
 }
 
 /**
- * Does the command that `argv` (minus the misplaced flag) dispatches to
- * declare `flag` with `type`? Verifies a correction instead of guessing one.
+ * The declared name of a flag token (`--name`, `--name=…`, `-x`, `-x…`), or
+ * `undefined` when no built-in command, global or loaded plugin declares it.
+ * Only the name is returned: an attached value (`=…`, or anything after a
+ * short option letter) is never part of it.
  */
-function commandDeclares({
-	argv,
-	pluginFlags,
-	name,
-	type,
-}: {
-	argv: readonly string[];
-	pluginFlags: Record<string, TypedFlagDefs>;
-	name: string;
-	type: string;
-}): boolean {
-	const defs = commandDefs({ argv, pluginFlags });
-	return defs !== undefined && findFlagType({ defs, name }) === type;
-}
-
-/** The flag definitions of the command `argv` dispatches to, if any. */
-function commandDefs({
-	argv,
-	pluginFlags,
-}: {
-	argv: readonly string[];
-	pluginFlags: Record<string, TypedFlagDefs>;
-}): TypedFlagDefs | undefined {
-	const { verb, rest } = splitGlobals(argv);
-	if (!verb) return undefined;
-	if (getCommandDef(verb)) {
-		const parsed = parseVerbArgs({ rawVerb: verb, rest });
-		return stage2Options({
-			verb: parsed.verb,
-			resource: parsed.normalizedResource,
-		});
-	}
-	return Object.hasOwn(pluginFlags, verb) ? pluginFlags[verb] : undefined;
-}
-
-// ─── Fail-closed command-line hints ───────────────────────────────────────────
-
-/** What a hint may print: everything else becomes {@link HINT_PLACEHOLDER}. */
-export interface HintVocabulary {
-	/** Declared long flag names → whether the flag may take a value. */
-	longs: ReadonlyMap<string, boolean>;
-	/** Declared short aliases → whether the flag may take a value. */
-	shorts: ReadonlyMap<string, boolean>;
-	/** Command words (verbs, resources and their aliases, plugin verbs). */
-	words: ReadonlySet<string>;
-}
-
-/** The fixed text printed in place of any token not known to be safe. */
-export const HINT_PLACEHOLDER = "***";
-
-/**
- * The vocabulary of every built-in command, the globals and the loaded
- * plugins. A flag takes a value if any declaration gives it one, so a name
- * reused as a string flag never lets the next token through.
- */
-export function hintVocabulary(
+function declaredFlagName(
+	token: string,
 	pluginFlags: Record<string, TypedFlagDefs>,
-): HintVocabulary {
-	const longs = new Map<string, boolean>();
-	const shorts = new Map<string, boolean>();
-	const words = new Set<string>(["--"]);
-	const add = (defs: Record<string, object | undefined>) => {
-		for (const [name, def] of Object.entries(defs)) {
-			const type = def && "type" in def ? def.type : undefined;
-			const takesValue = type !== "boolean";
-			longs.set(name, (longs.get(name) ?? false) || takesValue);
+): { label: string; takesValue: boolean } | undefined {
+	const long = token.startsWith("--");
+	const name = long
+		? token.slice(2).split("=")[0]
+		: token.length >= 2 && token[0] === "-" && token[1] !== "-"
+			? token[1]
+			: undefined;
+	if (name === undefined || name === "") return undefined;
+	const all: Record<string, object | undefined>[] = [GLOBAL_FLAGS];
+	for (const [, def] of commandRegistryEntries()) {
+		all.push(def.flags, ...Object.values(def.resourceFlags ?? {}));
+	}
+	all.push(...Object.values(pluginFlags));
+	let found = false;
+	let takesValue = false;
+	for (const defs of all) {
+		for (const [flagName, def] of Object.entries(defs)) {
 			const short =
 				def && "short" in def && typeof def.short === "string"
 					? def.short
 					: undefined;
-			if (short !== undefined) {
-				shorts.set(short, (shorts.get(short) ?? false) || takesValue);
-			}
+			if (long ? flagName !== name : short !== name) continue;
+			found = true;
+			const type = def && "type" in def ? def.type : undefined;
+			if (type !== "boolean") takesValue = true;
 		}
-	};
-	add(GLOBAL_FLAGS);
-	for (const [verb, def] of commandRegistryEntries()) {
-		words.add(verb);
-		for (const alias of def.aliases ?? []) words.add(alias);
-		for (const resource of def.resources) words.add(resource);
-		add(def.flags);
-		for (const bucket of Object.values(def.resourceFlags ?? {})) add(bucket);
 	}
-	for (const alias of Object.keys(RESOURCE_ALIASES)) words.add(alias);
-	for (const [verb, defs] of Object.entries(pluginFlags)) {
-		words.add(verb);
-		add(defs);
-	}
-	return { longs, shorts, words };
+	if (!found) return undefined;
+	return { label: long ? `--${name}` : `-${name}`, takesValue };
 }
 
 /**
- * The label of a flag token, if it names a declared flag exactly
- * (`--name`, `--name=…`, `-x`); else `undefined`.
- */
-function knownFlag(
-	token: string,
-	vocab: HintVocabulary,
-): { label: string; takesValue: boolean; inline: boolean } | undefined {
-	const long = /^--([^=]+)(=?)/.exec(token);
-	if (long !== null) {
-		const takesValue = vocab.longs.get(long[1]);
-		if (takesValue === undefined) return undefined;
-		return { label: `--${long[1]}`, takesValue, inline: long[2] === "=" };
-	}
-	if (token.length === 2 && token[0] === "-") {
-		const takesValue = vocab.shorts.get(token[1]);
-		if (takesValue === undefined) return undefined;
-		return { label: token, takesValue, inline: false };
-	}
-	return undefined;
-}
-
-/**
- * Command-line tokens safe to print in a hint. Fail closed: a
- * declared flag name (`--name`, `-x`) and a command word are printed; every
- * other token, every flag value (`--name=…`, the token after a flag that may
- * take one) and every token after an unknown option becomes
- * {@link HINT_PLACEHOLDER}. No value is ever parsed or partly shown, so no
- * spelling of a credential can leak through it.
- */
-export function hintArgv(
-	tokens: readonly string[],
-	vocab: HintVocabulary,
-): string[] {
-	const out: string[] = [];
-	let valueNext = false;
-	for (const token of tokens) {
-		if (valueNext) {
-			out.push(HINT_PLACEHOLDER);
-			// A masked value that looks like an option (`--password --password`)
-			// may itself be read as one, so its next token stays masked too.
-			valueNext = token.startsWith("-") && token.length > 1;
-			continue;
-		}
-		const flag = knownFlag(token, vocab);
-		if (flag !== undefined) {
-			out.push(
-				sanitizeTerminalText(
-					flag.inline ? `${flag.label}=${HINT_PLACEHOLDER}` : flag.label,
-				),
-			);
-			valueNext = !flag.inline && flag.takesValue;
-			continue;
-		}
-		if (vocab.words.has(token)) {
-			out.push(sanitizeTerminalText(token));
-			continue;
-		}
-		out.push(HINT_PLACEHOLDER);
-		// An unknown option may take the next token as its value.
-		valueNext = token.startsWith("-") && token.length > 1;
-	}
-	return out;
-}
-
-/**
- * The corrected command line for a single misplaced flag, or `undefined`
- * when it cannot be verified. The flag may be boolean (only its token
- * moves) or take a value (the next token moves with it); a hypothesis is
- * accepted only when the command it leaves behind declares the flag with
- * that type.
- */
-function suggestOrder({
-	argv,
-	flag,
-	pluginFlags,
-}: {
-	argv: readonly string[];
-	flag: MisplacedFlag;
-	pluginFlags: Record<string, TypedFlagDefs>;
-}): string | undefined {
-	const hypotheses: { type: string; width: number }[] = [
-		{ type: "boolean", width: 1 },
-		...(flag.inlineValue || flag.index + 1 >= argv.length
-			? []
-			: [{ type: "string", width: 2 }]),
-	];
-	for (const { type, width } of hypotheses) {
-		const moved = argv.slice(flag.index, flag.index + width);
-		const remaining = [
-			...argv.slice(0, flag.index),
-			...argv.slice(flag.index + width),
-		];
-		// `--name=value` is a string flag spelled in one token.
-		const effectiveType = flag.inlineValue ? "string" : type;
-		if (
-			commandDeclares({
-				argv: remaining,
-				pluginFlags,
-				name: flag.name,
-				type: effectiveType,
-			})
-		) {
-			// Before a `--` after the verb, past which it would be a positional.
-			const { rest } = splitGlobals(remaining);
-			const cut = rest.includes("--")
-				? remaining.length - rest.length + rest.indexOf("--")
-				: remaining.length;
-			const corrected = [
-				...remaining.slice(0, cut),
-				...moved,
-				...remaining.slice(cut),
-			];
-			return `c8ctl ${hintArgv(corrected, hintVocabulary(pluginFlags)).join(" ")}`;
-		}
-	}
-	return undefined;
-}
-
-/**
- * Error text for non-global flags placed before the command. Names the
- * surface (globals before the command, command flags after it) and, when it
- * can be verified, shows the corrected order.
+ * Error text for non-global flags placed before the command. It prints no
+ * command-line token except the name of the first misplaced flag, and that
+ * only when it is a declared flag; values are never printed, so no spelling
+ * of a credential can leak through the hint.
  */
 export function describeMisplacedFlags({
 	argv,
@@ -886,30 +700,19 @@ export function describeMisplacedFlags({
 	misplaced: readonly MisplacedFlag[];
 	pluginFlags: Record<string, TypedFlagDefs>;
 }): string {
-	// Name each misplaced flag only by a declared name spelled exactly in its
-	// argv token; any other token (a value parsed as a flag, a short cluster,
-	// an attached value) is shown as the placeholder, once per token.
-	const vocab = hintVocabulary(pluginFlags);
-	const seen = new Set<number>();
-	const names: string[] = [];
-	for (const m of misplaced) {
-		if (seen.has(m.index)) continue;
-		seen.add(m.index);
-		const known = knownFlag(argv[m.index] ?? "", vocab);
-		names.push(known ? sanitizeTerminalText(known.label) : HINT_PLACEHOLDER);
-	}
-	const list = names.join(", ");
-	const head =
-		misplaced.length === 1
-			? `Flag ${list} is not a global flag; command-specific flags go after the command`
-			: `Flags ${list} are not global flags; command-specific flags go after the command`;
-	const suggestion =
-		misplaced.length === 1
-			? suggestOrder({ argv, flag: misplaced[0], pluginFlags })
-			: undefined;
-	if (suggestion) return `${head}. Did you mean: ${suggestion}`;
+	const first = misplaced[0];
+	const flag =
+		first === undefined
+			? undefined
+			: declaredFlagName(argv[first.index] ?? "", pluginFlags);
+	const usage = flag
+		? `${flag.label}${flag.takesValue ? " <value>" : ""}`
+		: "<flag>";
+	const head = flag
+		? `Flag ${flag.label} must come after the command`
+		: "Flag must come after the command";
 	return (
-		`${head}: c8ctl <command> [args] ${names[0]}. ` +
+		`${head}: c8ctl <command> [arguments] ${usage}. ` +
 		`Only global flags may come before the command (${globalFlagSummary()}). ` +
 		`Run "c8ctl help <command>" to see a command's flags.`
 	);
