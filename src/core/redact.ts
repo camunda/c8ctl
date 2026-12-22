@@ -1602,6 +1602,18 @@ export function redactArgv(
 		token[1] !== "=" &&
 		!token.endsWith("=") &&
 		[...token.slice(1)].every(isOptionChar);
+	// Fail closed for the next token: an address alias anywhere in a short
+	// token (`-q!b`, `-q_b`, `-q=` with a declared `=` alias) may, under
+	// lenient parsing, take the next token as its value, whatever the
+	// characters around it. Redacting a non-address value as an address
+	// only masks more.
+	const anyAddressKey = (token: string): string | undefined => {
+		for (const c of token.slice(1)) {
+			const name = shortNames.get(c);
+			if (name !== undefined && isAddressKey(name)) return name;
+		}
+		return undefined;
+	};
 	for (const raw of tokens) {
 		const token = sanitizeTerminalText(raw);
 		const prevKey = pendingKey;
@@ -1624,6 +1636,9 @@ export function redactArgv(
 					clusterAddressKey(token),
 					shortNames.get(token[token.length - 1]),
 				);
+			}
+			if (!secretNext && /^-[^-]/.test(token)) {
+				pendingKey = preferAddress(anyAddressKey(token), pendingKey);
 			}
 			continue;
 		}
@@ -1687,6 +1702,7 @@ export function redactArgv(
 								)
 							: clusterKey;
 				}
+				pendingKey = preferAddress(anyAddressKey(token), pendingKey);
 				continue;
 			}
 		}

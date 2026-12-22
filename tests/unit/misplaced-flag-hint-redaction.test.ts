@@ -575,3 +575,26 @@ test("a short alias reused across commands keeps its address name", async () => 
 		assert.ok(!out.includes("CANARY"), out);
 	}
 });
+
+test("redactArgv keeps address context for an address alias after undeclared punctuation or a declared `=` alias", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const value = "user_name:CANARY pass@127.0.0.1:9";
+	const cases: [Map<string, string>, string[]][] = [
+		[new Map([["b", "baseUrl"]]), ["--force", "secure", "-q!b", value]],
+		[new Map([["b", "baseUrl"]]), ["--force", "secure", "-q_b", value]],
+		[new Map([["=", "baseUrl"]]), ["--force", "secure", "-q=", value]],
+		[new Map([["=", "baseUrl"]]), ["--password", "x", "-q=", value]],
+	];
+	for (const [shortNames, form] of cases) {
+		const out = redactArgv(form, { shortNames }).join(" ");
+		assert.ok(!out.includes("CANARY"), `${form.join(" ")} -> ${out}`);
+	}
+});
+
+test("redactArgv redacts an attached short-option URL whose query contains `=`", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const out = redactArgv(["-uhttps://user:CANARY@example.com/?a=b&c=d"]).join(
+		" ",
+	);
+	assert.ok(!out.includes("CANARY"), out);
+});
