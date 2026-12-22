@@ -21,7 +21,6 @@ import { after, before, describe, test } from "node:test";
 import { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import { operations } from "@camunda8/orchestration-cluster-api/operations";
 import { specMetadata } from "@camunda8/orchestration-cluster-api/spec-metadata";
-import { redactRequestUrl } from "../../src/core/index.ts";
 import {
 	clusterApiCommands,
 	clusterApiExclusions,
@@ -204,16 +203,13 @@ async function previewAndSend(
 	const [sent] = requests;
 	assert.deepStrictEqual(
 		{ method: preview.method, url: preview.url },
-		{
-			method: sent.method,
-			url: redactRequestUrl(`${new URL(baseUrl).origin}${sent.url}`),
-		},
+		{ method: sent.method, url: `${new URL(baseUrl).origin}${sent.url}` },
 	);
 	assert.deepStrictEqual(
 		preview.body,
 		sent.body === "" ? undefined : JSON.parse(sent.body),
 	);
-	return { preview, real, sent };
+	return { preview, real };
 }
 
 describe("cluster-api commands through the CLI", () => {
@@ -242,7 +238,7 @@ describe("cluster-api commands through the CLI", () => {
 	});
 
 	test("query parameters are flags and --body is the request body", async () => {
-		const { preview, sent } = await previewAndSend([
+		const { preview } = await previewAndSend([
 			"variables",
 			"search",
 			"--truncateValues",
@@ -252,22 +248,19 @@ describe("cluster-api commands through the CLI", () => {
 		]);
 		assert.match(
 			String(preview.url),
-			/\/v2\/variables\/search\?truncateValues=\*\*\*$/,
+			/\/v2\/variables\/search\?truncateValues=false$/,
 		);
-		// The preview masks every query value; the request carries it.
-		assert.match(sent.url, /\?truncateValues=false$/);
 		assert.deepStrictEqual(preview.body, { filter: { name: "x" } });
 	});
 
 	test("a query parameter that shadows a c8ctl flag is prefixed with query-", async () => {
-		const { preview, sent } = await previewAndSend([
+		const { preview } = await previewAndSend([
 			"history-backups",
 			"list",
 			"--query-verbose",
 			"true",
 		]);
-		assert.match(String(preview.url), /\?verbose=\*\*\*$/);
-		assert.match(sent.url, /\?verbose=true$/);
+		assert.match(String(preview.url), /\?verbose=true$/);
 	});
 
 	for (const json of [false, true]) {

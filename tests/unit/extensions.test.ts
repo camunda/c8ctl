@@ -1504,7 +1504,7 @@ describe("extension lifecycle through the CLI", () => {
 				"--operator",
 				"--dry-run",
 			);
-			assert.match(result.stdout, /operator=\*\*\*/);
+			assert.match(result.stdout, /operator=alice/);
 		});
 
 		test("update rebuilds a legacy cache without operator commands from the cached spec", async () => {
@@ -4141,10 +4141,10 @@ describe("URLs in messages never carry credentials", () => {
 		});
 	}
 
-	test("keeps query keys and masks every query value", () => {
+	test("keeps harmless query parameters", () => {
 		assert.strictEqual(
 			redactUrl("https://example.com/a?page=2"),
-			"https://example.com/a?page=***",
+			"https://example.com/a?page=2",
 		);
 	});
 

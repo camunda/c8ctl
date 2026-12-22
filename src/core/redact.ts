@@ -223,12 +223,14 @@ function secretParamSpansWithView(text: string): RedactionSpan[] {
 }
 
 /**
- * A query string (`?a=1&b=2`, as the WHATWG serializer wrote it) with every
- * value masked. Keys stay readable only when every one decodes to plain
- * printable ASCII; otherwise (an encoded control or escape sequence, a
- * malformed escape, a bare value without `=`) the whole query is masked.
+ * A query string (`?a=1&b=2`, as the WHATWG serializer wrote it) whose
+ * secret values were already masked by `maskSecretParameters`. It stays
+ * readable only when every key decodes to plain printable ASCII; otherwise
+ * (an encoded control or escape sequence, a malformed escape, a bare value
+ * without `=`) the whole query is masked. With `strictParams` (control
+ * sequences were stripped from the input) every value is masked.
  */
-function maskQueryStructurally(search: string): string {
+function maskQueryStructurally(search: string, strictParams: boolean): string {
 	if (search === "" || search === "?") return "";
 	const parts = search.slice(1).split("&");
 	const out: string[] = [];
@@ -244,7 +246,7 @@ function maskQueryStructurally(search: string): string {
 			return "?<redacted>";
 		}
 		if (!/^[\x20-\x7e]*$/.test(decoded)) return "?<redacted>";
-		out.push(`${key}=***`);
+		out.push(strictParams ? `${key}=***` : part);
 	}
 	return out.length > 0 ? `?${out.join("&")}` : "";
 }
@@ -256,9 +258,11 @@ function maskPathParams(path: string): string {
 
 /**
  * A request URL safe to print, redacted structurally: it is parsed with the
- * WHATWG URL API, its userinfo replaced by `***`, every query value (and
- * every `;name=value` path parameter value) masked whatever the key is, and
- * its fragment dropped. Query keys stay readable only when all of them
+ * WHATWG URL API, its userinfo replaced by `***`, the value of every
+ * secret query or `;name=value` path parameter masked (`maskSecretParameters`:
+ * names are judged whole and fully decoded; ordinary values such as
+ * `?page=2` stay readable, and every value is masked when control sequences
+ * had to be stripped), and its fragment dropped. Query keys stay readable only when all of them
  * decode to plain printable ASCII; otherwise the whole query is masked.
  * Control characters are stripped before parsing, and the serializer
  * percent-encodes anything left, so nothing that reaches the terminal can
@@ -277,17 +281,32 @@ export function redactRequestUrl(url: string): string {
 	// Secret-named parameters are masked textually first, wherever they sit
 	// (authority, path, query, a value the parser rejects or a non-URL), so
 	// the structural pass below can only mask more, never expose one.
-	const raw = sanitizeTerminalText(url)
-		.replace(/[\t\n\r]/g, "")
-		.trim();
-	const clean = maskSecretAssignments(raw);
+	const unstripped = url.replace(/[\t\n\r]/g, "");
+	const raw = sanitizeTerminalText(unstripped).trim();
+	// Stripped control sequences may have split a name the server still
+	// reads whole (`to\u001b[…ken`): then no parameter can be judged, and
+	// every query and path parameter value is masked (fail closed).
+	const strictParams = sanitizeTerminalText(unstripped) !== unstripped;
+	// The authority and path (before the first real parameter delimiter) are
+	// scanned for secret assignments; a hit there masks everything after it.
+	// Each parameter after it is classified on its own and only a secret
+	// one's value is masked, up to the next real parameter boundary.
+	const firstParam = raw.search(/[?;&#]/);
+	const head = firstParam === -1 ? raw : raw.slice(0, firstParam);
+	const maskedHead = maskSecretAssignments(head);
+	const params =
+		maskedHead === head && firstParam !== -1
+			? maskSecretParameters(raw.slice(firstParam))
+			: { text: "", hidesAt: false };
+	const clean = `${maskedHead}${params.text}`;
 	// The userinfo boundary is judged on `raw`: masking a secret value cuts
-	// the text there and may drop the `@` that ends the userinfo.
-	// Where masking cut `raw` (`raw.length` when it did not). A masked value
-	// that swallowed an `@` hides where userinfo ends, so whatever follows
-	// could be a credential or a host: fail closed, with or without a scheme.
-	const cut = clean === raw ? raw.length : clean.length - 3;
-	if (raw.lastIndexOf("@") >= cut) return "(invalid URL)";
+	// the text there and may drop the `@` that ends the userinfo. A masked
+	// value that swallowed an `@` hides where userinfo ends, so whatever
+	// follows could be a credential or a host: fail closed, with or without a
+	// scheme.
+	if (params.hidesAt) return "(invalid URL)";
+	if (maskedHead !== head && raw.indexOf("@", maskedHead.length - 3) !== -1)
+		return "(invalid URL)";
 	if (hasEncodedUserinfo(clean)) return "(invalid URL)";
 	const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(clean);
 	const isUrl =
@@ -303,7 +322,7 @@ export function redactRequestUrl(url: string): string {
 			// fragment: keep only what follows the last `@`.
 			if (/[?#;]/.test(clean.slice(0, at))) return "(invalid URL)";
 			const host = clean.slice(at + 1);
-			const rest = redactParsed(`${scheme[1]}://${host}`);
+			const rest = redactParsed(`${scheme[1]}://${host}`, strictParams);
 			return rest === undefined
 				? `${scheme[1]}://***@${maskAuthorityPassword(redactSchemelessAddress(host))}`
 				: rest.replace(/^([a-z][a-z0-9+.-]*:\/\/)/i, "$1***@");
@@ -311,7 +330,7 @@ export function redactRequestUrl(url: string): string {
 		// A value the parser rejects (`https://exa mple.com/?x=1`) is redacted
 		// textually with the same structure: userinfo and query masked.
 		return (
-			redactParsed(clean) ??
+			redactParsed(clean, strictParams) ??
 			`${scheme[1]}://${maskAuthorityPassword(redactSchemelessAddress(clean.slice(scheme[0].length).replace(/^[/\\]*/, "")))}`
 		);
 	}
@@ -321,12 +340,75 @@ export function redactRequestUrl(url: string): string {
 		if (clean.includes("@")) return redactSchemelessAddress(clean);
 		try {
 			const parsed = new URL(clean, "http://relative.invalid");
-			return `${maskPathParams(parsed.pathname)}${maskQueryStructurally(parsed.search)}`;
+			return `${strictParams ? maskPathParams(parsed.pathname) : parsed.pathname}${maskQueryStructurally(parsed.search, strictParams)}`;
 		} catch {
 			return redactSchemelessAddress(clean);
 		}
 	}
 	return redactSchemelessAddress(clean);
+}
+
+/**
+ * `name` percent-decoded until it stops changing, or `undefined` when it
+ * cannot be decoded (a malformed escape, or more layers than are decoded).
+ */
+function decodeNameFully(name: string): string | undefined {
+	let decoded = name;
+	for (let pass = 0; pass < 8; pass++) {
+		const next = decoded.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+			String.fromCharCode(Number.parseInt(hex, 16)),
+		);
+		if (next === decoded) return decoded.includes("%") ? undefined : decoded;
+		decoded = next;
+	}
+	return undefined;
+}
+
+/**
+ * Whether a whole raw parameter name must have its value masked: its fully
+ * decoded form names a secret anywhere in it (`token`, `token,part`,
+ * `token/name`, `token x`), holds a non-printable character, or it cannot
+ * be decoded at all (fail closed).
+ */
+function isSecretRawParamName(name: string): boolean {
+	const decoded = decodeNameFully(name);
+	return decoded === undefined || isSecretParamName(decoded);
+}
+
+/**
+ * `text` (starting at the first real parameter delimiter `?`, `;`, `&` or
+ * `#`) with the value of every secret parameter masked. It is split on the
+ * real delimiters first; each parameter's whole raw name (up to its first
+ * `=`) is classified by `isSecretRawParamName`, and a secret one's value is
+ * masked up to the next real delimiter, slashes included. A bare parameter
+ * (no `=`) whose text is secret is masked whole. `hidesAt` reports a masked
+ * span that held an `@` (the userinfo boundary is then unknown).
+ */
+function maskSecretParameters(text: string): {
+	text: string;
+	hidesAt: boolean;
+} {
+	let out = "";
+	let hidesAt = false;
+	let i = 0;
+	while (i < text.length) {
+		out += text[i];
+		const start = i + 1;
+		let end = start;
+		while (end < text.length && !"?;&#".includes(text[end])) end++;
+		const part = text.slice(start, end);
+		const eq = part.indexOf("=");
+		const name = eq === -1 ? part : part.slice(0, eq);
+		if (part !== "" && isSecretRawParamName(name)) {
+			const hidden = eq === -1 ? part : part.slice(eq + 1);
+			if (hidden.includes("@")) hidesAt = true;
+			out += eq === -1 ? "***" : `${name}=***`;
+		} else {
+			out += part;
+		}
+		i = end;
+	}
+	return { text: out, hidesAt };
 }
 
 /**
@@ -439,14 +521,17 @@ function secretAssignmentCut(text: string): number {
 }
 
 /** A parsed URL with userinfo, query values and fragment redacted. */
-function redactParsed(value: string): string | undefined {
+function redactParsed(
+	value: string,
+	strictParams: boolean,
+): string | undefined {
 	let parsed: URL;
 	try {
 		parsed = new URL(value);
 	} catch {
 		return undefined;
 	}
-	const query = maskQueryStructurally(parsed.search);
+	const query = maskQueryStructurally(parsed.search, strictParams);
 	if (parsed.username || parsed.password) {
 		parsed.username = "***";
 		parsed.password = "";
@@ -454,8 +539,8 @@ function redactParsed(value: string): string | undefined {
 	parsed.search = "";
 	parsed.hash = "";
 	const base = parsed.toString();
+	if (!strictParams) return `${base}${query}`;
 	const path = parsed.pathname;
-	// Only the path's matrix parameters are rewritten: the origin is kept as is.
 	const prefix = base.slice(0, base.length - path.length);
 	return base.endsWith(path)
 		? `${prefix}${maskPathParams(path)}${query}`

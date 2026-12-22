@@ -173,7 +173,7 @@ describe("CLI behavioural: search cluster-variables --dry-run", () => {
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
 		assert.ok(
-			getUrl(out).endsWith("/cluster-variables/search?truncateValues=***"),
+			getUrl(out).endsWith("/cluster-variables/search?truncateValues=false"),
 		);
 		assert.deepStrictEqual(getBody(out).filter, {
 			name: { $like: "MY_*" },
@@ -188,7 +188,7 @@ describe("CLI behavioural: search cluster-variables --dry-run", () => {
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		assert.ok(
 			getUrl(parseJson(result)).endsWith(
-				"/cluster-variables/search?truncateValues=***",
+				"/cluster-variables/search?truncateValues=true",
 			),
 		);
 	});

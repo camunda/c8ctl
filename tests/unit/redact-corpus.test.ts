@@ -314,7 +314,7 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 	{
 		fn: redactRequestUrl,
 		input: "https://host.example/api;to%1B]0;t%07ken=prefix/CANARYtail/v2",
-		expected: "https://host.example/api;to%1B]0;t%07ken=***",
+		expected: "https://host.example/api;***;t%07ken=***",
 		source:
 			"#1644: an encoded OSC split at its ';' does not hide a matrix name",
 	},
@@ -345,7 +345,7 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 	{
 		fn: redactRequestUrl,
 		input: "https://user:pass@host.example/a?b=1&token=x",
-		expected: "https://***@host.example/a?b=***&token=***",
+		expected: "https://***@host.example/a?b=1&token=***",
 		source: "rule 1: userinfo and secret parameters",
 	},
 	{
@@ -1008,10 +1008,10 @@ describe("redactRequestUrl: fragment '@' and encoded escape bytes", () => {
 });
 
 describe("redactRequestUrl: structural redaction", () => {
-	test("userinfo replaced, every query value masked, fragment dropped", () => {
+	test("userinfo replaced, ordinary query values kept, fragment dropped", () => {
 		assert.equal(
 			redactRequestUrl("https://u:pw@host.example/a?page=2&q=x#frag"),
-			"https://***@host.example/a?page=***&q=***",
+			"https://***@host.example/a?page=2&q=x",
 		);
 	});
 	test("a fragment never survives, with or without a query", () => {
@@ -1073,9 +1073,9 @@ describe("redactRequestUrl: structural redaction", () => {
 		);
 		assert.ok(!out.includes("CANARY"), out);
 	});
-	test("a root-relative path keeps its path and masks its query", () => {
+	test("a root-relative path keeps its path and masks only secret values", () => {
 		assert.equal(redactRequestUrl("/v2"), "/v2");
-		assert.equal(redactRequestUrl("/api;token=a b?x=1"), "/api;token=***");
+		assert.equal(redactRequestUrl("/api;token=a b?x=1"), "/api;token=***?x=1");
 	});
 	test("a secret assignment inside userinfo does not hide the '@' boundary", () => {
 		for (const url of [
@@ -1095,6 +1095,38 @@ describe("redactRequestUrl: structural redaction", () => {
 			const out = redactRequestUrl(url);
 			assert.ok(!out.includes("canary"), out);
 		}
+	});
+});
+
+describe("redactRequestUrl: whole parameter names (PR 1644 review)", () => {
+	for (const name of [
+		"token%2Fname",
+		"token,part",
+		"token%20x",
+		"token x",
+		"token%252Fname",
+		"x%2Ctoken",
+		"to%zzken",
+	]) {
+		test(`a secret value after ${JSON.stringify(name)} is masked to the next boundary`, () => {
+			const out = redactRequestUrl(
+				`https://host.example/api;${name}=prefix/CANARYtail/v2?page=2`,
+			);
+			assert.ok(!out.includes("CANARY"), out);
+			assert.ok(out.endsWith("?page=2"), out);
+		});
+	}
+	test("ordinary parameters stay readable", () => {
+		assert.equal(
+			redactRequestUrl(
+				"http://localhost/api/v2/clusters/usage-metrics?id=c1&start=1&end=2",
+			),
+			"http://localhost/api/v2/clusters/usage-metrics?id=c1&start=1&end=2",
+		);
+		assert.equal(
+			redactRequestUrl("https://host.example/a;v=1/b?token=x&page=2"),
+			"https://host.example/a;v=1/b?token=***&page=2",
+		);
 	});
 });
 

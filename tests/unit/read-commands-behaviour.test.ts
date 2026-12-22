@@ -358,7 +358,7 @@ describe("CLI behavioural: search variables", () => {
 		const out = parseJson(result);
 		assertDryRun(out, {
 			method: "POST",
-			urlSuffix: "/variables/search?truncateValues=***",
+			urlSuffix: "/variables/search?truncateValues=true",
 		});
 		assert.strictEqual(getFilter(out).name, "orderId");
 	});

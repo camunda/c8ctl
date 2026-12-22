@@ -43,6 +43,7 @@
 	"tests/scenarios/process/definitions.md": 11.2,
 	"tests/scenarios/process/instances-dry-run.md": 26.6,
 	"tests/scenarios/process/instances.md": 38.6,
+	"tests/scenarios/redaction/base-url-dry-run.md": 2.0,
 	"tests/scenarios/runtime/jobs-and-incidents.md": 26.9,
 	"tests/scenarios/runtime/messages.md": 6.9,
 	"tests/scenarios/runtime/requests-and-errors.md": 16.9,
