@@ -6,10 +6,16 @@
  */
 
 import assert from "node:assert";
-import { describe, test } from "node:test";
-import { createClientFromConfig } from "../../src/core/client.ts";
+import { before, describe, test } from "node:test";
+import {
+	createClientFromConfig,
+	loadClusterSdk,
+} from "../../src/core/client.ts";
 
 describe("custom profile headers reach getAuthHeaders (Falcon)", () => {
+	// core/client.ts does not import the SDK itself (#1651).
+	before(() => loadClusterSdk());
+
 	test("includes custom headers", async () => {
 		const client = createClientFromConfig(
 			{

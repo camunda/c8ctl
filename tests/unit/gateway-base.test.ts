@@ -5,10 +5,11 @@
  */
 
 import assert from "node:assert";
-import { describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 import {
 	createClientFromConfig,
 	gatewayRoot,
+	loadClusterSdk,
 	restBase,
 } from "../../src/core/index.ts";
 import { catalogOperationRequest } from "../../src/services/operations.ts";
@@ -36,6 +37,9 @@ const bases = [
 ];
 
 describe("gateway base normalisation", () => {
+	// core/client.ts does not import the SDK itself (#1651).
+	before(() => loadClusterSdk());
+
 	for (const base of bases) {
 		test(`gatewayRoot(${base})`, () => {
 			assert.strictEqual(gatewayRoot(base), "http://gw.example/api");

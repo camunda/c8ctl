@@ -15,6 +15,7 @@ import {
 	getLogger,
 	getModelerDataDir,
 	getUserDataDir,
+	loadClusterSdk,
 	loadSessionState,
 	printSessionNotice,
 	printUpdateNotification,
@@ -514,6 +515,10 @@ async function main() {
 		showVersion();
 		return;
 	}
+
+	// Every path below may create a client (plugins at import time too):
+	// load the SDK's client factory now so `createClient` stays synchronous.
+	await loadClusterSdk();
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).

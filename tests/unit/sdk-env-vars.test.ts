@@ -10,8 +10,8 @@
 
 import assert from "node:assert";
 import { createServer, type Server } from "node:http";
-import { afterEach, beforeEach, describe, test } from "node:test";
-import { createClient } from "../../src/core/client.ts";
+import { afterEach, before, beforeEach, describe, test } from "node:test";
+import { createClient, loadClusterSdk } from "../../src/core/client.ts";
 import {
 	addProfile,
 	envVarsToProfile,
@@ -142,6 +142,9 @@ async function captureSdkRequest(
 }
 
 describe("SDK environment variable compatibility", () => {
+	// core/client.ts does not import the SDK itself (#1651).
+	before(() => loadClusterSdk());
+
 	let originalEnv: NodeJS.ProcessEnv;
 	let originalStderr: typeof console.error;
 	let stderrSpy: string[];

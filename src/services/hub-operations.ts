@@ -7,6 +7,7 @@
  * `ctx.env` only.
  */
 
+import createHubClient from "@camunda8/hub-api";
 import {
 	buildOperationRequest,
 	type OperationId,
@@ -25,6 +26,7 @@ import {
 	HUB_CREDENTIALS_HINT,
 	hubClientFetchOf,
 	isRecord,
+	registerHubSdk,
 	throwIfCancelled,
 	toHubAuthError,
 } from "../core/index.ts";
@@ -37,6 +39,10 @@ import {
 	refreshedOperation,
 } from "./operations.ts";
 import { rawRequest, rawRequestPreview } from "./raw-request.ts";
+
+// Core creates Hub clients without importing the Hub SDK (#1651); register
+// the factory when the services layer loads.
+registerHubSdk(createHubClient);
 
 /** A Hub operation: a `HubClient` method name. */
 export type HubOperation = OperationId & keyof HubClient;

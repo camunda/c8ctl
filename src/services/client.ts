@@ -2,9 +2,16 @@
  * Client services: create a cluster client a host keeps and reuses.
  */
 
-import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
+import {
+	type CamundaClient,
+	createCamundaClient,
+} from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, Target } from "../core/index.ts";
-import { connect } from "../core/index.ts";
+import { connect, registerClusterSdk } from "../core/index.ts";
+
+// Core creates clients without importing the SDK (#1651); every service
+// reaches the cluster through this module, so register its factory here.
+registerClusterSdk(createCamundaClient);
 
 export interface CreateClusterClientInput {
 	target: Exclude<Target, { client: CamundaClient }>;

@@ -3,13 +3,19 @@
  */
 
 import assert from "node:assert";
-import { afterEach, beforeEach, describe, test } from "node:test";
-import { createClientFromConfig } from "../../src/core/client.ts";
+import { afterEach, before, beforeEach, describe, test } from "node:test";
+import {
+	createClientFromConfig,
+	loadClusterSdk,
+} from "../../src/core/client.ts";
 import type { Logger } from "../../src/core/logger.ts";
 import { createCamundaFetch } from "../../src/utils/command-local/mcp-proxy-helpers.ts";
 import { makeMockClient, makeMockLogger } from "../utils/mocks.ts";
 
 describe("createCamundaFetch", () => {
+	// core/client.ts does not import the SDK itself (#1651).
+	before(() => loadClusterSdk());
+
 	let originalFetch: typeof fetch;
 	let mockLogger: Logger;
 
