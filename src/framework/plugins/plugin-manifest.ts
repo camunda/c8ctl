@@ -17,6 +17,7 @@
  * plugin load diagnostics keeps loading the plugins and shows them.
  */
 
+import { createHash } from "node:crypto";
 import {
 	existsSync,
 	lstatSync,
@@ -113,6 +114,9 @@ export function pluginFingerprint(): string | undefined {
 			activeProfile: c8ctl.activeProfile ?? null,
 			activeTenant: c8ctl.activeTenant ?? null,
 		}),
+		// The cluster configuration plugins can read from the environment
+		// (e.g. CAMUNDA_DEFAULT_TENANT_ID), hashed so no secret is stored.
+		`env:${environmentDigest()}`,
 	];
 	const defaults = findDefaultPluginsDir();
 	if (defaults) {
@@ -133,6 +137,14 @@ export function pluginFingerprint(): string | undefined {
 		}
 	}
 	return parts.join("\n");
+}
+
+/** A digest of the CAMUNDA_* and ZEEBE_* environment variables. */
+function environmentDigest(): string {
+	const entries = Object.entries(process.env)
+		.filter(([key]) => key.startsWith("CAMUNDA_") || key.startsWith("ZEEBE_"))
+		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+	return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
 }
 
 function isPluginManifest(value: unknown): value is PluginManifest {

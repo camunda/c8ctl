@@ -206,6 +206,16 @@ describe("help and completion fast paths (#1660)", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
+	test("a changed CAMUNDA_ environment variable makes the manifest stale", () => {
+		traceCli(["help", "--json"], dataDir);
+		const fresh = traceCli(["help", "--json"], dataDir);
+		assert.deepStrictEqual(evaluatedPlugins(fresh.loaded), []);
+		const other = traceCli(["help", "--json"], dataDir, {
+			CAMUNDA_DEFAULT_TENANT_ID: "fake-other-tenant",
+		});
+		assert.ok(evaluatedPlugins(other.loaded).length > 0);
+	});
+
 	test("a linked plugin is never served from the manifest", () => {
 		const source = mkdtempSync(join(tmpdir(), "c8ctl-linked-plugin-"));
 		try {
