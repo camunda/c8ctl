@@ -785,6 +785,19 @@ describe("review round 25: spaced query candidates, dotted-host password tails",
 });
 
 describe("escaped-quote values and scheme-less causes with whitespace", () => {
+	test("an ambiguous query/userinfo cause masks the whole value", () => {
+		for (const text of [
+			"//host/x?clientSecret=alice@example.com CANARY",
+			"host:1/x?tok=a@b CANARY",
+			"//u:p@host/x?tok=a@b\tCANARY",
+		]) {
+			const err = redactError(new Error("boom", { cause: text }));
+			assert.ok(!JSON.stringify(serialize(err)).includes("CANARY"), text);
+			const agg = redactError(new AggregateError([text], "agg"));
+			assert.ok(!JSON.stringify(serialize(agg)).includes("CANARY"), text);
+		}
+	});
+
 	test("a scheme-less address cause still masks free-text credentials", () => {
 		for (const text of [
 			"//user:pw@host/x clientSecret=CANARY",

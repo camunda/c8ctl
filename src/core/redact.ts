@@ -1646,6 +1646,13 @@ function redactCauseString(value: string, options: RedactTextOptions): string {
 	const clean = sanitizeTerminalText(value);
 	const word = /^\s*(\S*)/.exec(clean)?.[1] ?? "";
 	if (/[@?#]/.test(word) && !looksLikeUrl(word)) {
+		// Decide the query boundary on the original text: masking userinfo
+		// first could erase the `?` and leave a query value's suffix exposed.
+		const q = clean.search(/[?#]/);
+		if (q !== -1 && q < clean.indexOf(word) + word.length) {
+			if (clean.indexOf("@", q) !== -1) return "<redacted>";
+			return redactSchemelessAddress(`${clean.slice(0, q)}?`);
+		}
 		// Mask free-text credentials against the original text first: masking
 		// the address first could erase a `password=` key whose value holds
 		// an `@` and leave the value's suffix exposed.
