@@ -147,7 +147,7 @@ if (files.length === 0) {
 // which is one file at a time on a 2-core host; the files mostly wait on CLI
 // subprocesses, so use every available CPU unless the caller chose.
 const concurrencyFlags = testConcurrencyArgs(flags, availableParallelism());
-// A whole-suite run one or two files at a time takes hours; say so (#1666).
+// A whole-suite run one or two files at a time takes hours; say so.
 const warning = slowRunWarning({
 	concurrency: effectiveConcurrency(flags, availableParallelism()),
 	namedFiles: namedFiles.length,

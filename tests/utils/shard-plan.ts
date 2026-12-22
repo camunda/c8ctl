@@ -189,7 +189,7 @@ export function testConcurrencyArgs(flags: string[], cpus: number): string[] {
 }
 
 /**
- * A warning for a local whole-suite run at low concurrency (#1666), or
+ * A warning for a local whole-suite run at low concurrency, or
  * `undefined` when none is due. The full suite is hours of file time; on a
  * one- or two-file-at-a-time run it holds the host for a long time, while CI's
  * shards are the full-suite gate. It only warns and never refuses.

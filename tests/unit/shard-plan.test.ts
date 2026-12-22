@@ -419,7 +419,7 @@ describe("runner test concurrency", () => {
 	});
 });
 
-describe("slowRunWarning (#1666)", () => {
+describe("slowRunWarning", () => {
 	const durations = { "a.test.ts": 600, "b.test.ts": 1200 };
 	const files = ["tests/unit/a.test.ts", "tests/unit/b.test.ts"];
 	const base = {

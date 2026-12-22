@@ -290,7 +290,7 @@ Before every AI-assisted session, verify the baseline is green: CI on the base b
 Warnings are fatal. Do not suppress a warning to make a build pass.
 Do not treat any failure as pre-existing or unrelated without explicit confirmation from the engineer.
 
-The local gate before a commit or push is the fast set; CI's parallel shards are the full-suite gate (#1666):
+The local gate before a commit or push is the fast set; CI's parallel shards are the full-suite gate:
 
 ```bash
 # Local gate before a commit or push
