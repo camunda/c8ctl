@@ -414,3 +414,44 @@ for (const json of [false, true]) {
 		assert.ok(!out.includes("CANARY"), out);
 	});
 }
+
+test("a value after a masked address flag keeps its address key", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const red = redactArgv([
+		"--password",
+		"--baseUrl",
+		`user_name:CANARY ${PW}@127.0.0.1:9`,
+	]).join(" ");
+	assert.ok(!red.includes(PW) && !red.includes("CANARY"), red);
+});
+
+for (const json of [false, true]) {
+	test(`--password --baseUrl with a spaced scheme-less value is redacted (${json ? "JSON" : "text"})`, async () => {
+		const out = await hint(
+			...(json ? ["--json"] : []),
+			"--clientSecret=example",
+			"add",
+			"profile",
+			"x",
+			"--password",
+			"--baseUrl",
+			`user_name:CANARY ${PW}@127.0.0.1:9`,
+		);
+		assert.ok(!out.includes(PW) && !out.includes("CANARY"), out);
+	});
+	for (const form of ["separate", "attached"]) {
+		test(`a spaced scheme-less ${form} --from value is redacted (${json ? "JSON" : "text"})`, async () => {
+			const value = `user_name:CANARY ${PW}@127.0.0.1:9/p.tgz`;
+			const args =
+				form === "separate" ? ["--from", value] : [`--from=${value}`];
+			const out = await hint(
+				...(json ? ["--json"] : []),
+				...args,
+				"load",
+				"plugin",
+			);
+			assert.match(out, /Did you mean/);
+			assert.ok(!out.includes(PW) && !out.includes("CANARY"), out);
+		});
+	}
+}

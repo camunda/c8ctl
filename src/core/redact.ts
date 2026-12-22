@@ -302,9 +302,15 @@ function looksLikeUrl(value: string): boolean {
 	}
 }
 
-/** Whether a field name denotes an address (`restAddress`, `oauthUrl`, …). */
+/**
+ * Whether a field name denotes an address (`restAddress`, `oauthUrl`, …) or a
+ * location a value is fetched from (`from`, `source`, `registry`, `proxy`).
+ */
 function isAddressKey(key: string | undefined): boolean {
-	return key !== undefined && /address|url|uri|endpoint|host/i.test(key);
+	return (
+		key !== undefined &&
+		/address|url|uri|endpoint|host|from|source|registry|proxy/i.test(key)
+	);
 }
 
 // ─── Rule 2: free text ──────────────────────────────────────────────────────
@@ -1574,6 +1580,10 @@ export function redactArgv(
 			// (`-qs`, `--password`), keep redaction pending for the next token.
 			out.push("***");
 			secretNext = leavesValuePending(token);
+			// A masked valueless long flag (`--password --baseUrl x`) still
+			// names the next token's key: keep its address context.
+			const masked = /^--([^=]+)$/.exec(token);
+			if (!secretNext && masked !== null) pendingKey = masked[1];
 			continue;
 		}
 		// A short-option cluster (`-s`, `-sVALUE`, `-qs`, `-bVALUE`): option
