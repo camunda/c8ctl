@@ -73,7 +73,7 @@ describe(".c8ignore", () => {
 		// mkdtempSync gives every test a unique directory. A `Date.now()` name
 		// is shared by runs that start a test in the same millisecond (parallel
 		// suites in several checkouts on one host), so one run's afterEach could
-		// delete the other's files mid-test (#1646).
+		// delete the other's files mid-test.
 		testDir = mkdtempSync(join(tmpdir(), "c8ctl-c8ignore-test-"));
 	});
 

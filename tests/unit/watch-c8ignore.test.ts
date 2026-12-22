@@ -1,5 +1,5 @@
 /**
- * `c8 watch` respects .c8ignore. Kept apart from c8ignore.test.ts (#1646):
+ * `c8 watch` respects .c8ignore. Kept apart from c8ignore.test.ts:
  * importing watch-process.ts runs a file-event probe that fails the whole file
  * when the host delivers no FS events in time, which used to take the 36
  * deploy and ignore-module tests down with these two.
