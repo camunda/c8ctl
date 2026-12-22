@@ -851,6 +851,23 @@ describe("escaped-quote values and scheme-less causes with whitespace", () => {
 	}
 });
 
+describe("review round 30: assignments before a cause's query boundary", () => {
+	for (const cause of [
+		'clientSecret="CANARY?prefix more"',
+		"password=CANARY#prefix more",
+		"clientSecret='CANARY?prefix more'",
+		"token=CANARY?x",
+		"secret=CANARY#x\tmore",
+	]) {
+		test(`string cause and aggregate member ${JSON.stringify(cause)}`, () => {
+			const err = redactError(new Error("failed", { cause }));
+			assert.ok(!JSON.stringify(serialize(err)).includes("CANARY"));
+			const agg = redactError(new AggregateError([cause], "failed"));
+			assert.ok(!JSON.stringify(serialize(agg)).includes("CANARY"));
+		});
+	}
+});
+
 function serialize(value: unknown): unknown {
 	if (value instanceof Error) {
 		const errors = value instanceof AggregateError ? value.errors : undefined;

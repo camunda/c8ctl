@@ -1651,6 +1651,17 @@ function redactCauseString(value: string, options: RedactTextOptions): string {
 		const q = clean.search(/[?#]/);
 		if (q !== -1 && q < clean.indexOf(word) + word.length) {
 			if (clean.indexOf("@", q) !== -1) return "<redacted>";
+			// A host never holds `=` or a quote before its query: such a word
+			// is an assignment (`password=CANARY#x`, `clientSecret="CANARY?x`)
+			// whose value runs past the boundary, so mask it whole (fail
+			// closed). Likewise when free-text masking finds a credential.
+			const head = clean.slice(0, q);
+			if (
+				/[="'`]/.test(head.slice(clean.indexOf(word))) ||
+				redactText(head, options) !== head
+			) {
+				return "<redacted>";
+			}
 			return redactSchemelessAddress(`${clean.slice(0, q)}?`);
 		}
 		// Mask free-text credentials against the original text first: masking
