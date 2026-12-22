@@ -284,4 +284,22 @@ describe("help and completion fast paths (#1660)", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("a manifest recorded for one profile is not reused for another", () => {
+		const dir = join(dataDir, "plugins", "node_modules", "fake-fakectx");
+		installFakePlugin(dataDir, "fakectx");
+		writeFileSync(
+			join(dir, "c8ctl-plugin.js"),
+			`const name = "ctx-" + (globalThis.c8ctl?.invocationProfile ?? "none");\nexport const metadata = { commands: { [name]: { description: "ctx" } } };\nexport const commands = { [name]: async () => {} };\n`,
+		);
+		try {
+			const east = traceCli(["help", "--json", "--profile", "east"], dataDir);
+			assert.match(east.stdout, /ctx-east/);
+			const west = traceCli(["help", "--json", "--profile", "west"], dataDir);
+			assert.match(west.stdout, /ctx-west/);
+			assert.doesNotMatch(west.stdout, /ctx-east/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

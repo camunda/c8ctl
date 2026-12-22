@@ -97,14 +97,23 @@ function sortedEntries(dir: string): string[] {
 }
 
 /**
- * The fingerprint of the plugins a run would load: c8ctl's version and a
- * stamp of every default and installed plugin package. Reads directories
+ * The fingerprint of the plugins a run would load: c8ctl's version, the
+ * profile and tenant plugins can read while loading, and a stamp of every default and installed plugin package. Reads directories
  * and file stats only; evaluates nothing. `undefined` when an installed
  * plugin is linked (a symlink), whose dependencies the stamps cannot track:
  * such a run never reuses or writes a manifest.
  */
 export function pluginFingerprint(): string | undefined {
-	const parts = [`c8ctl@${c8ctl.version}`];
+	// Plugins may read the profile and tenant while they load and export
+	// different commands for each, so the context is part of the fingerprint.
+	const parts = [
+		`c8ctl@${c8ctl.version}`,
+		JSON.stringify({
+			invocationProfile: c8ctl.invocationProfile ?? null,
+			activeProfile: c8ctl.activeProfile ?? null,
+			activeTenant: c8ctl.activeTenant ?? null,
+		}),
+	];
 	const defaults = findDefaultPluginsDir();
 	if (defaults) {
 		for (const entry of sortedEntries(defaults)) {
