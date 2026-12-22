@@ -455,3 +455,41 @@ for (const json of [false, true]) {
 		});
 	}
 }
+
+test("address aliases keep their long name's key (separate and attached)", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	const shortNames = new Map([["b", "baseUrl"]]);
+	const value = `user_name:CANARY ${PW}@127.0.0.1:9`;
+	for (const args of [["-b", value], [`-b${value}`], [`-b=${value}`]]) {
+		const red = redactArgv(args, { shortNames }).join(" ");
+		assert.ok(!red.includes(PW) && !red.includes("CANARY"), red);
+	}
+});
+
+test("a dash-led value after an address flag keeps the flag's key", async () => {
+	const { redactArgv } = await import("../../src/core/index.ts");
+	for (const value of [
+		`-user_name:CANARY ${PW}@127.0.0.1:9`,
+		`--user_name:CANARY ${PW}@127.0.0.1:9`,
+	]) {
+		const red = redactArgv(["--baseUrl", value]).join(" ");
+		assert.ok(!red.includes(PW) && !red.includes("CANARY"), red);
+	}
+});
+
+for (const json of [false, true]) {
+	for (const dashes of ["-", "--"]) {
+		test(`a dash-led (${dashes}) spaced --baseUrl value is redacted (${json ? "JSON" : "text"})`, async () => {
+			const out = await hint(
+				...(json ? ["--json"] : []),
+				"--clientSecret=example",
+				"add",
+				"profile",
+				"x",
+				"--baseUrl",
+				`${dashes}user_name:CANARY ${PW}@127.0.0.1:9`,
+			);
+			assert.ok(!out.includes(PW) && !out.includes("CANARY"), out);
+		});
+	}
+}

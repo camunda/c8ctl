@@ -1541,8 +1541,13 @@ const SENSITIVE_ARGV_FLAGS = new Set(["header", "H"]);
 
 export function redactArgv(
 	tokens: readonly string[],
-	options: { sensitiveShorts?: Iterable<string> } = {},
+	options: {
+		sensitiveShorts?: Iterable<string>;
+		/** Long names of short aliases (`b` → `baseUrl`), for address context. */
+		shortNames?: ReadonlyMap<string, string>;
+	} = {},
 ): string[] {
+	const shortNames = options.shortNames ?? new Map<string, string>();
 	// Short aliases of credential flags, from the command's flag definitions:
 	// a single-character name cannot be classified by its spelling.
 	// The built-in header alias always counts: its value may be
@@ -1620,7 +1625,10 @@ export function redactArgv(
 			// as part of the "flag name".
 			if (token.length > 2) {
 				const sep = token[2] === "=" ? 3 : 2;
-				out.push(token.slice(0, sep) + redactField(token.slice(sep)));
+				// A value of the preceding flag (`--baseUrl -user:…`) keeps that
+				// flag's key; else the alias's long name (`-bVALUE`).
+				const key = prevKey ?? shortNames.get(token[1]);
+				out.push(token.slice(0, sep) + redactField(token.slice(sep), key));
 				continue;
 			}
 		}
@@ -1632,7 +1640,7 @@ export function redactArgv(
 		if (flag !== null && !/^[A-Za-z0-9_.-]+$/.test(flag[1])) {
 			const dashes = token.startsWith("--") ? 2 : 1;
 			const rest = token.slice(dashes);
-			const red = redactField(rest);
+			const red = redactField(rest, prevKey);
 			out.push(token.slice(0, dashes) + red);
 			continue;
 		}
@@ -1661,6 +1669,10 @@ export function redactArgv(
 			continue;
 		}
 		out.push(redactField(token, prevKey));
+		// A valueless short alias (`-b`): its value may be the next token.
+		if (flag !== null && /^-[^-]$/.test(token)) {
+			pendingKey = shortNames.get(flag[1]);
+		}
 	}
 	return out;
 }

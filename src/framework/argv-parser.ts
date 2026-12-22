@@ -723,6 +723,21 @@ function sensitiveShortsOf(
 	return shorts;
 }
 
+/** Long names of declared short aliases (`b` → `baseUrl`). */
+function shortNamesOf(
+	defSets: readonly Record<string, object | undefined>[],
+): Map<string, string> {
+	const names = new Map<string, string>();
+	for (const defs of defSets) {
+		for (const [name, def] of Object.entries(defs)) {
+			if (def && "short" in def && typeof def.short === "string") {
+				names.set(def.short, name);
+			}
+		}
+	}
+	return names;
+}
+
 /**
  * The corrected command line for a single misplaced flag, or `undefined`
  * when it cannot be verified. The flag may be boolean (only its token
@@ -771,11 +786,13 @@ function suggestOrder({
 				...moved,
 				...remaining.slice(cut),
 			];
-			const sensitiveShorts = sensitiveShortsOf([
+			const defSets = [
 				GLOBAL_FLAGS,
 				commandDefs({ argv: remaining, pluginFlags }) ?? {},
-			]);
-			return `c8ctl ${redactArgv(corrected, { sensitiveShorts })
+			];
+			const sensitiveShorts = sensitiveShortsOf(defSets);
+			const shortNames = shortNamesOf(defSets);
+			return `c8ctl ${redactArgv(corrected, { sensitiveShorts, shortNames })
 				.map(display)
 				.join(" ")}`;
 		}
@@ -800,12 +817,14 @@ export function describeMisplacedFlags({
 	// Credential values may themselves parse as flags (`--password --x`,
 	// `-sVALUE`): name each argv token by its redacted form when redaction
 	// changed it, once per token, so no value reaches the list.
+	const defSets = [
+		GLOBAL_FLAGS,
+		...Object.values(pluginFlags),
+		commandDefs({ argv, pluginFlags }) ?? {},
+	];
 	const redacted = redactArgv(argv, {
-		sensitiveShorts: sensitiveShortsOf([
-			GLOBAL_FLAGS,
-			...Object.values(pluginFlags),
-			commandDefs({ argv, pluginFlags }) ?? {},
-		]),
+		sensitiveShorts: sensitiveShortsOf(defSets),
+		shortNames: shortNamesOf(defSets),
 	});
 	const seen = new Set<number>();
 	const names: string[] = [];
