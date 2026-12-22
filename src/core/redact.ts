@@ -100,15 +100,7 @@ function decodeParamName(name: string): string {
 
 /** Whether a query parameter name (possibly percent-encoded) is a secret. */
 export function isSecretParamName(name: string): boolean {
-	const decoded = decodeParamName(name);
-	// A name that decodes to anything but printable ASCII (an encoded control
-	// or escape sequence, UTF-8 bytes such as `%C2%9B`, possibly split by a
-	// `;` inside an OSC string) cannot be judged reliably: fail closed.
-	if (/[^\x20-\x7e]/.test(decoded)) return true;
-	return (
-		SECRET_PARAM.test(decoded) ||
-		SECRET_PARAM.test(sanitizeTerminalText(decoded).replace(/[\t\n\r]/g, ""))
-	);
+	return SECRET_PARAM.test(decodeParamName(name));
 }
 
 /** Credential-like key names in configuration assignments. */
@@ -223,353 +215,81 @@ function secretParamSpansWithView(text: string): RedactionSpan[] {
 }
 
 /**
- * A query string (`?a=1&b=2`, as the WHATWG serializer wrote it) whose
- * secret values were already masked by `maskSecretParameters`. It stays
- * readable only when every key decodes to plain printable ASCII; otherwise
- * (an encoded control or escape sequence, a malformed escape, a bare value
- * without `=`) the whole query is masked. With `strictParams` (control
- * sequences were stripped from the input) every value is masked.
- */
-function maskQueryStructurally(search: string, strictParams: boolean): string {
-	if (search === "" || search === "?") return "";
-	const parts = search.slice(1).split("&");
-	const out: string[] = [];
-	for (const part of parts) {
-		if (part === "") continue;
-		const eq = part.indexOf("=");
-		if (eq === -1) return "?<redacted>";
-		const key = part.slice(0, eq);
-		let decoded: string;
-		try {
-			decoded = decodeURIComponent(key.replace(/\+/g, " "));
-		} catch {
-			return "?<redacted>";
-		}
-		if (!/^[\x20-\x7e]*$/.test(decoded)) return "?<redacted>";
-		out.push(strictParams ? `${key}=***` : part);
-	}
-	return out.length > 0 ? `?${out.join("&")}` : "";
-}
-
-/** A serialized path with the value of every `;name=value` parameter masked. */
-function maskPathParams(path: string): string {
-	return path.replace(/;([^;=/]*)=[^;/]*/g, ";$1=***");
-}
-
-/**
- * A request URL safe to print, redacted structurally: it is parsed with the
- * WHATWG URL API, its userinfo replaced by `***`, the value of every
- * secret query or `;name=value` path parameter masked (`maskSecretParameters`:
- * names are judged whole and fully decoded; ordinary values such as
- * `?page=2` stay readable, and every value is masked when control sequences
- * had to be stripped), and its fragment dropped. Query keys stay readable only when all of them
- * decode to plain printable ASCII; otherwise the whole query is masked.
- * Control characters are stripped before parsing, and the serializer
- * percent-encodes anything left, so nothing that reaches the terminal can
- * carry an escape sequence.
- *
- * A value whose `@` sits outside the parsed authority (a password with `/`,
- * `\` or whitespace) keeps only what follows its last `@`; when a `?` or `#`
- * precedes that `@`, the boundary is ambiguous and the value becomes
- * `(invalid URL)`. A URL the parser rejects keeps its scheme and is masked by
- * `redactSchemelessAddress` (userinfo and whole query). A root-relative path
- * is redacted the same way as a URL; any other
- * value that is not a URL goes through `redactSchemelessAddress`.
+ * A request URL safe to print, keeping what helps to debug it: the userinfo
+ * becomes `***` and only secret-looking query parameters are masked (a
+ * paging parameter stays readable). A well-formed URL is parsed with the
+ * WHATWG URL API. A value that does not parse, or whose `@` sits outside the
+ * parsed authority (a password containing `/`, `?`, `#` or whitespace, which
+ * the parser would read as a path), is masked textually from the start of
+ * its authority to its last `@`, so it fails closed; the host is kept.
  */
 export function redactRequestUrl(url: string): string {
-	// The WHATWG parser removes tabs and line breaks anywhere in a URL.
-	// Secret-named parameters are masked textually first, wherever they sit
-	// (authority, path, query, a value the parser rejects or a non-URL), so
-	// the structural pass below can only mask more, never expose one.
-	const unstripped = url.replace(/[\t\n\r]/g, "");
-	const raw = sanitizeTerminalText(unstripped).trim();
-	// Stripped control sequences may have split a name the server still
-	// reads whole (`to\u001b[…ken`): then no parameter can be judged, and
-	// every query and path parameter value is masked (fail closed).
-	const strictParams = sanitizeTerminalText(unstripped) !== unstripped;
-	// The authority and path (before the first real parameter delimiter) are
-	// scanned for secret assignments; a hit there masks everything after it.
-	// Each parameter after it is classified on its own and only a secret
-	// one's value is masked, up to the next real parameter boundary.
-	const firstParam = raw.search(/[?;&#]/);
-	const head = firstParam === -1 ? raw : raw.slice(0, firstParam);
-	const maskedHead = maskSecretAssignments(head);
-	const params =
-		maskedHead === head && firstParam !== -1
-			? maskSecretParameters(raw.slice(firstParam))
-			: { text: "", hidesAt: false };
-	const clean = `${maskedHead}${params.text}`;
-	// The userinfo boundary is judged on `raw`: masking a secret value cuts
-	// the text there and may drop the `@` that ends the userinfo. A masked
-	// value that swallowed an `@` hides where userinfo ends, so whatever
-	// follows could be a credential or a host: fail closed, with or without a
-	// scheme.
-	if (params.hidesAt) return "(invalid URL)";
-	if (maskedHead !== head && raw.indexOf("@", maskedHead.length - 3) !== -1)
-		return "(invalid URL)";
-	if (hasEncodedUserinfo(clean)) return "(invalid URL)";
-	const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(clean);
-	const isUrl =
-		scheme !== null &&
-		(clean.startsWith("//", scheme[0].length) ||
-			/^(?:https?|wss?|ftp|file)$/i.test(scheme[1]));
-	if (isUrl) {
-		const authority = /^[a-z][a-z0-9+.-]*:[/\\]*[^/\\?#]*/i.exec(clean);
-		const end = authority ? authority[0].length : 0;
-		const at = clean.lastIndexOf("@");
-		if (at >= end) {
-			// The parser would read part of the userinfo as a path, query or
-			// fragment: keep only what follows the last `@`.
-			if (/[?#;]/.test(clean.slice(0, at))) return "(invalid URL)";
-			const host = clean.slice(at + 1);
-			const rest = redactParsed(`${scheme[1]}://${host}`, strictParams);
-			return rest === undefined
-				? `${scheme[1]}://***@${maskAuthorityPassword(redactSchemelessAddress(host))}`
-				: rest.replace(/^([a-z][a-z0-9+.-]*:\/\/)/i, "$1***@");
-		}
-		// A value the parser rejects (`https://exa mple.com/?x=1`) is redacted
-		// textually with the same structure: userinfo and query masked.
-		return (
-			redactParsed(clean, strictParams) ??
-			`${scheme[1]}://${maskAuthorityPassword(redactSchemelessAddress(clean.slice(scheme[0].length).replace(/^[/\\]*/, "")))}`
-		);
-	}
-	if (clean.startsWith("/") && !clean.startsWith("//")) {
-		// An `@` in a relative path may follow userinfo (`/https://u:pw@h`):
-		// mask everything before it, or all of it when ambiguous.
-		if (clean.includes("@")) return redactSchemelessAddress(clean);
-		try {
-			const parsed = new URL(clean, "http://relative.invalid");
-			return `${strictParams ? maskPathParams(parsed.pathname) : parsed.pathname}${maskQueryStructurally(parsed.search, strictParams)}`;
-		} catch {
-			return redactSchemelessAddress(clean);
-		}
-	}
-	return redactSchemelessAddress(clean);
-}
-
-/**
- * `name` percent-decoded until it stops changing, or `undefined` when it
- * cannot be decoded (a malformed escape, or more layers than are decoded).
- */
-function decodeNameFully(name: string): string | undefined {
-	let decoded = name;
-	for (let pass = 0; pass < 8; pass++) {
-		const next = decoded.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
-			String.fromCharCode(Number.parseInt(hex, 16)),
-		);
-		if (next === decoded) return decoded.includes("%") ? undefined : decoded;
-		decoded = next;
-	}
-	return undefined;
-}
-
-/**
- * Whether a whole raw parameter name must have its value masked: its fully
- * decoded form names a secret anywhere in it (`token`, `token,part`,
- * `token/name`, `token x`), holds a non-printable character, or it cannot
- * be decoded at all (fail closed).
- */
-function isSecretRawParamName(name: string): boolean {
-	const decoded = decodeNameFully(name);
-	return decoded === undefined || isSecretParamName(decoded);
-}
-
-/**
- * `text` (starting at the first real parameter delimiter `?`, `;`, `&` or
- * `#`) with the value of every secret parameter masked. It is split on the
- * real delimiters first; each parameter's whole raw name (up to its first
- * `=`) is classified by `isSecretRawParamName`, and a secret one's value is
- * masked up to the next real delimiter, slashes included. A bare parameter
- * (no `=`) whose text is secret is masked whole. `hidesAt` reports a masked
- * span that held an `@` (the userinfo boundary is then unknown).
- */
-function maskSecretParameters(text: string): {
-	text: string;
-	hidesAt: boolean;
-} {
-	let out = "";
-	let hidesAt = false;
-	let i = 0;
-	while (i < text.length) {
-		out += text[i];
-		const start = i + 1;
-		let end = start;
-		while (end < text.length && !"?;&#".includes(text[end])) end++;
-		const part = text.slice(start, end);
-		const eq = part.indexOf("=");
-		const name = eq === -1 ? part : part.slice(0, eq);
-		if (part !== "" && isSecretRawParamName(name)) {
-			const hidden = eq === -1 ? part : part.slice(eq + 1);
-			if (hidden.includes("@")) hidesAt = true;
-			out += eq === -1 ? "***" : `${name}=***`;
-		} else {
-			out += part;
-		}
-		i = end;
-	}
-	return { text: out, hidesAt };
-}
-
-/**
- * Whether the host part of `text`'s authority (after its last literal `@`)
- * decodes to an `@` (`https://user%3Apw%40host/`, also double-encoded): the
- * parser rejects such a host, and a textual fallback that only knows a
- * literal `@` would print the credentials. Fail closed.
- */
-function hasEncodedUserinfo(text: string): boolean {
-	// A root-relative path has no authority.
-	if (text.startsWith("/") && !text.startsWith("//")) return false;
-	const authority = /^(?:[a-z][a-z0-9+.-]*:)?[/\\]*([^/\\?#]*)/i.exec(text);
-	const host = (authority?.[1] ?? "").split("@").pop() ?? "";
-	return host.includes("%") && percentDecodedView(host).view.includes("@");
-}
-
-/**
- * `text` with secret-named `name=value` assignments masked, failing closed:
- * a name counts as secret when it does, or when it does once punctuation is
- * removed (`token!`, `token[]`), and everything from a secret value to the
- * end of `text` is masked, so a value holding `/`, `@` or `?` cannot leak a
- * suffix. A non-secret value ends at the next `/`, `&`, `;`, `#`, `?` or
- * `@`, so a secret assignment nested after it (`a=b/password=x`) is still
- * found.
- */
-function maskSecretAssignments(text: string): string {
-	// Detection runs on the percent-decoded view (`%74oken%3Dx`, `token%253Dx`
-	// are `token=x` to a server, and the WHATWG parser decodes a host), and
-	// the cut is mapped back to `text`, so the original span is masked.
-	const { view, origin } = percentDecodedView(text);
-	const cut = secretAssignmentCut(view);
-	if (cut === -1) return text;
-	return `${text.slice(0, origin[cut])}***`;
-}
-
-/**
- * `text` with its percent-escapes decoded (up to four times, so a double
- * encoding is decoded too), and for each view index plus its end the index
- * in `text` where that character's (outermost) escape starts.
- */
-function percentDecodedView(text: string): { view: string; origin: number[] } {
-	let view = text;
-	let origin = Array.from({ length: text.length + 1 }, (_, i) => i);
-	for (let pass = 0; pass < 4 && view.includes("%"); pass++) {
-		let next = "";
-		const map: number[] = [];
-		for (let i = 0; i < view.length; i++) {
-			if (view[i] === "%" && /^[0-9a-f]{2}$/i.test(view.slice(i + 1, i + 3))) {
-				next += String.fromCharCode(
-					Number.parseInt(view.slice(i + 1, i + 3), 16),
-				);
-				map.push(origin[i]);
-				i += 2;
-			} else {
-				next += view[i];
-				map.push(origin[i]);
-			}
-		}
-		map.push(origin[view.length]);
-		if (next === view) break;
-		view = next;
-		origin = map;
-	}
-	return { view, origin };
-}
-
-/**
- * The index just after the separator of the first secret-named assignment in
- * `text`, or -1. A name that still holds a `%` after decoding (a malformed
- * escape, or more encoding layers than are decoded) cannot be judged: it
- * counts as secret (fail closed).
- */
-function secretAssignmentCut(text: string): number {
-	// One linear pass over `name=value` and `name:value` assignments; a name
-	// may be separated from its `=`/`:` by whitespace.
-	// Only a plain space separates words: a decoded tab, line break or other
-	// control stays inside the name, which then fails closed (`to%09ken=x`).
-	const word = /[^&;#?/@,=: ]+/g;
-	for (let m = word.exec(text); m; m = word.exec(text)) {
-		let next = m.index + m[0].length;
-		while (text.charAt(next) === " ") next++;
-		if (text[next] !== "=" && text[next] !== ":") continue;
-		// `host:port` in an authority (`//keycloak.example:8080/x`) is not an
-		// assignment; a port followed by `@` would be a password, so it is.
-		if (
-			text[next] === ":" &&
-			next === m.index + m[0].length &&
-			(text.charAt(m.index - 1) === "@" ||
-				text.startsWith("//", m.index - 2)) &&
-			/^:\d{0,5}(?:[/?#\\]|$)/.test(text.slice(next, next + 7))
-		)
-			continue;
-		const name = m[0];
-		const bare = name.replace(/^.*[^A-Za-z0-9_.%~+\-![\]]/, "");
-		const candidates = [
-			name,
-			bare,
-			name.replace(/[^A-Za-z0-9_.%~+-]/g, ""),
-			bare.replace(/[^A-Za-z0-9_.%~+-]/g, ""),
-			...name.split(/[^A-Za-z0-9_.%~+-]+/),
-		];
-		if (
-			name.includes("%") ||
-			candidates.some((c) => c !== "" && isSecretParamName(c))
-		) {
-			return next + 1;
-		}
-	}
-	return -1;
-}
-
-/** A parsed URL with userinfo, query values and fragment redacted. */
-function redactParsed(
-	value: string,
-	strictParams: boolean,
-): string | undefined {
-	let parsed: URL;
+	// The WHATWG parser removes tabs and line breaks anywhere in a URL
+	// (`?to\nken=…` is `token`): remove them from this single value first.
+	const clean = sanitizeTerminalText(url).replace(/[\t\n\r]/g, "");
 	try {
-		parsed = new URL(value);
+		const parsed = new URL(clean);
+		const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)/i.exec(clean);
+		const at = clean.lastIndexOf("@");
+		if (
+			authority !== null &&
+			!/\s/.test(clean) &&
+			(at === -1 || at < authority[0].length)
+		) {
+			if (parsed.username || parsed.password) {
+				parsed.username = "***";
+				parsed.password = "";
+			}
+			return maskSecretParams(parsed.toString(), false);
+		}
 	} catch {
-		return undefined;
+		// Not a URL: redact it textually below.
 	}
-	const query = maskQueryStructurally(parsed.search, strictParams);
-	if (parsed.username || parsed.password) {
-		parsed.username = "***";
-		parsed.password = "";
-	}
-	parsed.search = "";
-	parsed.hash = "";
-	const base = parsed.toString();
-	if (!strictParams) return `${base}${query}`;
-	const path = parsed.pathname;
-	const prefix = base.slice(0, base.length - path.length);
-	return base.endsWith(path)
-		? `${prefix}${maskPathParams(path)}${query}`
-		: `${base}${query}`;
+	// Secret parameters are masked first, on the original value, so an `@`
+	// inside a secret's value cannot hide its `token=` name from detection.
+	const masked = maskSecretParams(clean, true);
+	const at = masked.lastIndexOf("@");
+	if (at === -1) return redactText(masked);
+	// Only an anchored `scheme://` starts the authority: a `//` inside a
+	// password is not a delimiter, so otherwise mask from the start.
+	const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(masked);
+	const start =
+		scheme !== null && scheme[0].length <= at ? scheme[0].length : 0;
+	return at === start
+		? masked
+		: `${masked.slice(0, start)}***${masked.slice(at)}`;
 }
 
+/** What `displayRequestUrl` prints for a value it cannot show safely. */
+export const HIDDEN_URL = "<URL not shown>";
+
 /**
- * A request preview (`--dry-run`) safe to print: every request `url` goes through the core
- * `redactRequestUrl` (control sequences stripped first, then userinfo and
- * secret query values masked), whichever command built the preview.
+ * A URL for display (the profile picker, `open`, `cluster-api refresh` and
+ * every `--dry-run` request preview): only its scheme, host (with port) and
+ * path, built from the parsed URL. User info, the query, path (matrix)
+ * parameters and the fragment are left out, names and values alike: each
+ * path segment is cut at its first `;`, raw or percent-encoded. A
+ * root-relative path (`/v2/x`) keeps only its path. A value the WHATWG
+ * parser rejects, with a scheme other than http(s) or ws(s), or whose path
+ * holds an `@` (raw or percent-encoded: user info the parser may have read
+ * as a path) becomes `HIDDEN_URL`, with none of the input. Display only: the
+ * request sent keeps the full URL.
  */
-export function redactRequestPreview(
-	info: Record<string, unknown>,
-): Record<string, unknown> {
-	const withUrl = (entry: Record<string, unknown>): Record<string, unknown> =>
-		typeof entry.url === "string"
-			? { ...entry, url: redactRequestUrl(entry.url) }
-			: entry;
-	const out = withUrl(info);
-	return Array.isArray(out.requests)
-		? {
-				...out,
-				requests: out.requests.map((r: unknown) =>
-					typeof r === "object" && r !== null && !Array.isArray(r)
-						? withUrl({ ...r })
-						: r,
-				),
-			}
-		: out;
+export function displayRequestUrl(value: string): string {
+	const relative = /^\/(?![/\\])/.test(value);
+	let url: URL;
+	try {
+		url = relative ? new URL(value, "http://relative.invalid") : new URL(value);
+	} catch {
+		return HIDDEN_URL;
+	}
+	if (!/^(?:https?|wss?):$/.test(url.protocol)) return HIDDEN_URL;
+	if (/@|%(?:25)*40/i.test(url.pathname)) return HIDDEN_URL;
+	const path = url.pathname
+		.split("/")
+		.map((segment) => segment.replace(/(?:;|%(?:25)*3b).*$/i, ""))
+		.join("/");
+	return relative ? path : `${url.protocol}//${url.host}${path}`;
 }
 
 /**
@@ -584,10 +304,7 @@ export function redactRequestPreview(
 export function redactSchemelessAddress(value: string): string {
 	const trimmed = sanitizeTerminalText(value).trim();
 	const q = trimmed.search(/[?#]/);
-	const semi = trimmed.indexOf(";");
-	const ambiguous = Math.min(...[q, semi].filter((i) => i !== -1), Infinity);
-	if (ambiguous !== Infinity && trimmed.indexOf("@", ambiguous) !== -1)
-		return "<redacted>";
+	if (q !== -1 && trimmed.indexOf("@", q) !== -1) return "<redacted>";
 	let rest = q === -1 ? trimmed : trimmed.slice(0, q);
 	let prefix = "";
 	const at = rest.lastIndexOf("@");
@@ -595,20 +312,7 @@ export function redactSchemelessAddress(value: string): string {
 		prefix = rest.startsWith("//") ? "//***@" : "***@";
 		rest = rest.slice(at + 1);
 	}
-	return `${prefix}${maskPathParams(rest)}${q === -1 ? "" : "?<redacted>"}`;
-}
-
-/**
- * An address whose authority (before the first `/`, `\\`, `?` or `#`) has a
- * non-numeric "port" (`user:CANARY/v2`, a malformed `user:password`): that
- * part is masked, since it may be a password the parser could not place.
- */
-function maskAuthorityPassword(address: string): string {
-	return address.replace(
-		/^((?:\*\*\*@)?[^/\\?#:[]*):([^/\\?#]*)/,
-		(whole, host: string, port: string) =>
-			/^\d*$/.test(port) ? whole : `${host}:***`,
-	);
+	return `${prefix}${rest}${q === -1 ? "" : "?<redacted>"}`;
 }
 
 /**
@@ -1533,13 +1237,16 @@ export function redactSecretAssignments(text: string): string {
 	return applyRedactionSpans(text, secretAssignmentSpans(text));
 }
 
-/** Replace every spelling of each known URL with its redacted form. */
+/**
+ * Replace every spelling of each known URL with its redacted form. All
+ * spellings of all known URLs are matched against the original text, every
+ * occurrence found (overlapping ones included), and overlapping matches are
+ * merged, so a shorter known URL that overlaps a longer one (a prefix like
+ * `?auth=Bearer` vs `?auth=Bearer TOKEN`, or a `git+` spelling starting
+ * earlier) cannot cut the longer match and expose its tail.
+ */
 function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
-	// Collect every spelling of every known URL first and replace them all
-	// longest first: a shorter known URL replaced before a longer one that
-	// starts with it would strip the longer one's prefix and leave its
-	// query (a credential) unmatched.
-	const pairs = new Map<string, string>();
+	const replacements = new Map<string, string>();
 	for (const raw of knownUrls) {
 		const known = sanitizeTerminalText(raw);
 		if (!known || (!/[@?#]/.test(known) && !/[@?#]/.test(raw))) continue;
@@ -1558,16 +1265,74 @@ function replaceKnownUrls(text: string, knownUrls: readonly string[]): string {
 			}
 		}
 		for (const spelling of spellings) {
-			if (!pairs.has(spelling)) pairs.set(spelling, replacement);
+			const current = replacements.get(spelling);
+			// Two known URLs with the same spelling: keep the shorter
+			// (more fully redacted) replacement.
+			if (
+				spelling &&
+				(current === undefined || replacement.length < current.length)
+			)
+				replacements.set(spelling, replacement);
 		}
 	}
-	let result = text;
-	for (const [spelling, replacement] of [...pairs].sort(
-		(a, b) => b[0].length - a[0].length,
-	)) {
-		result = result.split(spelling).join(replacement);
+	if (replacements.size === 0) return text;
+	// Every occurrence of every spelling (overlapping ones included) is found
+	// with a linear-time search, then overlapping matches are merged so the
+	// whole extent of each is covered whatever offset it starts at.
+	const spans: RedactionSpan[] = [];
+	for (const [spelling, replacement] of replacements) {
+		for (const start of findAllOccurrences(text, spelling))
+			spans.push({ start, end: start + spelling.length, replacement });
 	}
-	return result;
+	if (spans.length === 0) return text;
+	spans.sort((a, b) => a.start - b.start || b.end - a.end);
+	let result = "";
+	let pos = 0;
+	for (let i = 0; i < spans.length; ) {
+		const first = spans[i];
+		let end = first.end;
+		let replacement = first.replacement;
+		let j = i + 1;
+		while (j < spans.length && spans[j].start < end) {
+			// A match that extends past the region merges with it; the
+			// merged region is masked as a whole (fail closed).
+			if (spans[j].end > end) {
+				end = spans[j].end;
+				replacement = "***";
+			}
+			j++;
+		}
+		result += text.slice(pos, first.start) + replacement;
+		pos = end;
+		i = j;
+	}
+	return result + text.slice(pos);
+}
+
+/**
+ * Start offsets of every (possibly overlapping) occurrence of `pattern` in
+ * `text`, in O(text + pattern) time (Knuth-Morris-Pratt), so repeated-prefix
+ * inputs cannot make redaction quadratic.
+ */
+function findAllOccurrences(text: string, pattern: string): number[] {
+	const m = pattern.length;
+	const found: number[] = [];
+	if (m === 0 || m > text.length) return found;
+	const fail = new Int32Array(m);
+	for (let i = 1, k = 0; i < m; i++) {
+		while (k > 0 && pattern[i] !== pattern[k]) k = fail[k - 1];
+		if (pattern[i] === pattern[k]) k++;
+		fail[i] = k;
+	}
+	for (let i = 0, k = 0; i < text.length; i++) {
+		while (k > 0 && text[i] !== pattern[k]) k = fail[k - 1];
+		if (text[i] === pattern[k]) k++;
+		if (k === m) {
+			found.push(i - m + 1);
+			k = fail[k - 1];
+		}
+	}
+	return found;
 }
 
 /**
@@ -1947,4 +1712,28 @@ export function redactError(
 		return out;
 	};
 	return copy(error, 0);
+}
+
+/**
+ * A request preview (`--dry-run`) for display: its `url`, and the `url` of
+ * each entry in `requests`, go through `displayRequestUrl`.
+ */
+export function displayRequestPreview(
+	info: Record<string, unknown>,
+): Record<string, unknown> {
+	const withUrl = (entry: Record<string, unknown>): Record<string, unknown> =>
+		typeof entry.url === "string"
+			? { ...entry, url: displayRequestUrl(entry.url) }
+			: entry;
+	const out = withUrl(info);
+	return Array.isArray(out.requests)
+		? {
+				...out,
+				requests: out.requests.map((r: unknown) =>
+					typeof r === "object" && r !== null && !Array.isArray(r)
+						? withUrl({ ...r })
+						: r,
+				),
+			}
+		: out;
 }

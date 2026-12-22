@@ -172,9 +172,7 @@ describe("CLI behavioural: search cluster-variables --dry-run", () => {
 		);
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
 		const out = parseJson(result);
-		assert.ok(
-			getUrl(out).endsWith("/cluster-variables/search?truncateValues=false"),
-		);
+		assert.ok(getUrl(out).endsWith("/cluster-variables/search"));
 		assert.deepStrictEqual(getBody(out).filter, {
 			name: { $like: "MY_*" },
 			scope: "TENANT",
@@ -183,14 +181,10 @@ describe("CLI behavioural: search cluster-variables --dry-run", () => {
 		});
 	});
 
-	test("truncates values by default", async () => {
+	test("previews the search without its query", async () => {
 		const result = await c8("search", "cluster-variables", "--dry-run");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
-		assert.ok(
-			getUrl(parseJson(result)).endsWith(
-				"/cluster-variables/search?truncateValues=true",
-			),
-		);
+		assert.ok(getUrl(parseJson(result)).endsWith("/cluster-variables/search"));
 	});
 });
 

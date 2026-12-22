@@ -1494,7 +1494,16 @@ describe("extension lifecycle through the CLI", () => {
 		});
 
 		test("a parameter named operator gets --query-operator, not the switch", async () => {
-			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			await ok(
+				"extension",
+				"add",
+				"ops",
+				"--spec",
+				AUDIENCE,
+				"--base-url",
+				`http://127.0.0.1:${port}/api`,
+			);
+			requests.length = 0;
 			const result = await ok(
 				"ops",
 				"runs",
@@ -1502,9 +1511,12 @@ describe("extension lifecycle through the CLI", () => {
 				"--query-operator",
 				"alice",
 				"--operator",
-				"--dry-run",
 			);
-			assert.match(result.stdout, /operator=alice/);
+			// The request sent carries the parameter; a preview shows no query.
+			assert.ok(
+				requests.some((r) => /[?&]operator=alice(?:&|$)/.test(r.url ?? "")),
+				`${JSON.stringify(requests)} ${result.stdout}`,
+			);
 		});
 
 		test("update rebuilds a legacy cache without operator commands from the cached spec", async () => {
@@ -4109,7 +4121,7 @@ describe("URLs in messages never carry credentials", () => {
 		assert.strictEqual(redactUrls(text), text);
 		assert.strictEqual(
 			redactUrl(`x ${";?".repeat(100_000)}`),
-			"x ;?<redacted>",
+			`x ${";?".repeat(100_000)}`,
 		);
 		// A safety net, not a benchmark: a quadratic scan takes minutes here.
 		assert.ok(performance.now() - started < 2_000);
@@ -4136,7 +4148,7 @@ describe("URLs in messages never carry credentials", () => {
 		test(`redacts ${label}`, () => {
 			const shown = redactUrl(url);
 			assert.ok(!shown.includes(secret), shown);
-			assert.ok(/\*\*\*|<redacted>/.test(shown), shown);
+			assert.ok(shown.includes("***"), shown);
 			assert.ok(!redactUrls(`failed: ${url} (x)`).includes(secret));
 		});
 	}

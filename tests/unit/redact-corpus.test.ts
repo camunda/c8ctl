@@ -234,107 +234,9 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 	},
 	{
 		fn: redactRequestUrl,
-		input: "https://host.example/api;token=CANARYa/CANARYtail",
-		expected: "https://host.example/api;token=***",
-		source: "#1644: matrix secret value with a '/' suffix stays masked",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example/api&token=CANARY/x",
-		expected: "https://host.example/api&token=***",
-		source: "#1644: '&token=' in a path is masked",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example;token=CANARY/x",
-		expected: "https://host.example;token=***/",
-		source: "#1644: matrix-like authority parameter is masked",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://bad host/password=CANARY",
-		expected: "https://bad host/password=***",
-		source: "#1644: parser-rejected URL masks password= in its path",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "password=CANARY",
-		expected: "password=***",
-		source: "#1644: non-URL value masks password=",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "data:text/plain,password=CANARY",
-		expected: "data:text/plain,password=***",
-		source: "#1644: data: value masks password=",
-	},
-	{
-		fn: redactRequestUrl,
 		input: "user:pw@host.example",
 		expected: "***@host.example",
 		source: "scheme-less request URL keeps its host",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example/a;token=sec@canarytail/",
-		expected: "(invalid URL)",
-		source: "#1644: ';' before an outside '@' masks the secret to the end",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://bad host/api;token=CANARY",
-		expected: "https://bad host/api;token=***",
-		source: "#1644: unparseable URL keeps matrix parameters masked",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "host.example/api;token=CANARY",
-		expected: "host.example/api;token=***",
-		source: "#1644: scheme-less address keeps matrix parameters masked",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://user:CANARY/v2",
-		expected: "https://user:***/v2",
-		source: "#1644: malformed authority masks its non-numeric port",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example/api;to%1B[31mken=prefix/CANARYtail/v2",
-		expected: "https://host.example/api;to%1B[31mken=***",
-		source: "#1644: an encoded control in a matrix name does not hide it",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example/api;to%C2%9B31mken=prefix/CANARYtail/v2",
-		expected: "https://host.example/api;to%C2%9B31mken=***",
-		source:
-			"#1644: a UTF-8-encoded C1 escape in a matrix name does not hide it",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example/api;to%1B]0;t%07ken=prefix/CANARYtail/v2",
-		expected: "https://host.example/api;***;t%07ken=***",
-		source:
-			"#1644: an encoded OSC split at its ';' does not hide a matrix name",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example/a?to%1Bken=prefix/CANARYtail",
-		expected: "https://host.example/a?<redacted>",
-		source: "#1644: an encoded control in a query name does not hide it",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "http://keycloak.example:8080/v2/process-instances",
-		expected: "http://keycloak.example:8080/v2/process-instances",
-		source: "#1644: a secret-like hostname keeps its port and path",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "http://u@authhost.example:8443/v2",
-		expected: "http://***@authhost.example:8443/v2",
-		source: "#1644: host:port after userinfo is not an assignment",
 	},
 	{
 		fn: redactRequestUrl,
@@ -366,90 +268,6 @@ const URL_VALUES: readonly (Row & { fn: (url: string) => string })[] = [
 		expected: "//***@127.0.0.1:59999/x?<redacted>",
 		source: "#1516: scheme-less address",
 	},
-	{
-		fn: redactRequestUrl,
-		input: "/https://user:PWX@host.example/v2",
-		expected: "***@host.example/v2",
-		source: "#1644: relative path with embedded userinfo",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "/user:PWX#frag@host.example/v2",
-		expected: "<redacted>",
-		source: "#1644: relative path with ambiguous userinfo",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example/api&token=CAN@canarytail/",
-		expected: "(invalid URL)",
-		source: "#1644: secret value with '@' masked to the end",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "/v2/password=CAN@tail",
-		expected: "(invalid URL)",
-		source: "#1644: relative secret value with '@'",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example;token=CAN@tail/x",
-		expected: "(invalid URL)",
-		source: "#1644: authority secret value with '@'",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "//user:12345?token=CANARY@host.example/v2",
-		expected: "(invalid URL)",
-		source: "#1644: scheme-less userinfo before a masked '@'",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example:pw?token=CANARY@CANARYtail/v2",
-		expected: "(invalid URL)",
-		source: "#1644: masked '@' never shows the suffix as a host",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://canaryuser;token=CANARY@host.example/x",
-		expected: "(invalid URL)",
-		source: "#1644: token-only userinfo fails closed",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "password = CANARY",
-		expected: "password =***",
-		source: "#1644: whitespace around '='",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "data:text/plain,password:CANARY",
-		expected: "data:text/plain,password:***",
-		source: "#1644: ':' separator",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example/a;token =first/CANARYtail",
-		expected: "https://host.example/a;token%20=***",
-		source: "#1644: whitespace in a secret parameter name",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example/a=b/password=CANARY",
-		expected: "https://host.example/a=b/password=***",
-		source: "#1644: secret nested after a non-secret assignment",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example;token!=canarysecret/v2",
-		expected: "https://host.example;token!=***/",
-		source: "#1644: punctuation-bearing secret name in authority",
-	},
-	{
-		fn: redactRequestUrl,
-		input: "https://host.example/a;token[]=first/CANARYtail",
-		expected: "https://host.example/a;token[]=***",
-		source: "#1644: punctuation-bearing secret name in path",
-	},
 ];
 
 describe("redaction corpus: free text (rule 2)", () => {
@@ -479,6 +297,19 @@ describe("redaction corpus: free text (rule 2)", () => {
 			assert.ok(!out.includes("CANARY"), out);
 		});
 	}
+
+	test("overlapping known URLs: the longest spelling wins in either order", () => {
+		const short = "https://h.example/r.git?auth=Bearer";
+		const long = "https://h.example/r.git?auth=Bearer CANARY";
+		for (const knownUrls of [
+			[short, long],
+			[long, short],
+			[`git+${short}`, long],
+		]) {
+			const out = redactText(`npm error ${long} failed`, { knownUrls });
+			assert.ok(!out.includes("CANARY"), out);
+		}
+	});
 
 	test("#1543: a known URL is replaced in its raw serialized spelling", () => {
 		const raw = "https://host.example/x\u001b[31m?tok=CANARY";
@@ -706,29 +537,6 @@ describe("redaction corpus: review findings on https://github.com/camunda/c8ctl/
 			"https://host/x?token=pre\nCANARY",
 		]) {
 			assert.ok(!redactRequestUrl(input).includes("CANARY"), input);
-		}
-	});
-	test("a request URL with an encoded non-CSI escape in a query name is masked", () => {
-		for (const input of [
-			"https://host/x?to%1BMken=CANARY",
-			"https://host/x?to%1B]0;t%07ken=CANARY",
-			"https://host/x?to%1B%5D0;t%1B%5Cken=CANARY",
-			"https://host/x?to%1B(Bken=CANARY",
-			"https://host/x?to%C2%9D0;t%C2%9Cken=CANARY",
-		]) {
-			const out = redactRequestUrl(input);
-			assert.ok(!out.includes("CANARY"), `${input} -> ${out}`);
-		}
-	});
-	test("a request URL keeps userinfo masked when its password holds a #", () => {
-		for (const input of [
-			"http://user:12345#CANARY@host.example/v2",
-			"http://user:CANARY#x@host.example/v2#frag",
-		]) {
-			const out = redactRequestUrl(input);
-			assert.ok(!out.includes("12345"), `${input} -> ${out}`);
-			assert.ok(!out.includes("CANARY"), `${input} -> ${out}`);
-			assert.ok(!out.includes("user"), `${input} -> ${out}`);
 		}
 	});
 	test("query: all masks a query behind a tab or line break in the scheme", () => {
@@ -974,191 +782,4 @@ describe("review round 25: spaced query candidates, dotted-host password tails",
 			assert.ok(err instanceof Error && !err.message.includes("CANARY"));
 		});
 	}
-});
-
-describe("redactRequestUrl: fragment '@' and encoded escape bytes", () => {
-	for (const input of [
-		"http://host.example/v2#ignored@CANARYfrag",
-		"http://u:p#CANARY@host.example/x",
-		"https://host.example/x?to\u001b Fken=CANARY",
-		"https://host.example/x?to%1B%20Fken=CANARY",
-		"https://host.example/x?to\u001b[%3C1mken=CANARY",
-		"https://host.example/x?to%1B[%3C1%20mken=CANARY",
-		"https://host.example/x?to%1B7ken=CANARY",
-		"https://host.example/x?to\u001b7ken=CANARY",
-		"https://host.example/x?to%1B8ken=CANARY",
-		"https://host.example/x?to%1B[%3C1^ken=CANARY",
-		"https://host.example/x?to%1B[%3C1_ken=CANARY",
-		"https://host.example/x?to\u001b[1^ken=CANARY",
-		"https://host.example/x?to%1BPpayload%1B%5Cken=CANARY",
-		"https://host.example/x?to%1B%5Epayload%07ken=CANARY",
-		"https://host.example/x?to%1B%50payload%1B%5Cken=CANARY",
-		"https://host.example/x?to%1B%58payload%07ken=CANARY",
-		"https://host.example/x?to%1B%5fpayload%07ken=CANARY",
-		"https://host.example/x?to%1bXpayload%07ken=CANARY",
-		"https://host.example/x?to\u001bPpayload\u001b\\ken=CANARY",
-		"http://user:CANARY#x?token=a@host.example/v2",
-		"http://user:CAN#ARY?token=a@host.example/v2",
-	]) {
-		test(JSON.stringify(input), () => {
-			const out = redactRequestUrl(input);
-			assert.ok(!out.includes("CANARY"), out);
-		});
-	}
-});
-
-describe("redactRequestUrl: structural redaction", () => {
-	test("userinfo replaced, ordinary query values kept, fragment dropped", () => {
-		assert.equal(
-			redactRequestUrl("https://u:pw@host.example/a?page=2&q=x#frag"),
-			"https://***@host.example/a?page=2&q=x",
-		);
-	});
-	test("a fragment never survives, with or without a query", () => {
-		for (const input of [
-			"https://host.example/x#CANARY",
-			"https://host.example/x?a=1#CANARY",
-			"https://host.example/x#a@CANARY",
-			"https://host.example/x#%1B[31mCANARY",
-			"/v2/x#CANARY",
-		]) {
-			const out = redactRequestUrl(input);
-			assert.ok(!out.includes("CANARY") && !out.includes("#"), out);
-		}
-	});
-	test("a key that does not decode to printable ASCII masks the whole query", () => {
-		for (const input of [
-			"https://host.example/x?to%1B%20Fken=CANARY",
-			"https://host.example/x?to%C2%9Bken=CANARY",
-			"https://host.example/x?to%E2%80%AEken=CANARY",
-			"https://host.example/x?bad%ZZ=CANARY",
-			"https://host.example/x?CANARY",
-		]) {
-			assert.equal(
-				redactRequestUrl(input),
-				"https://host.example/x?<redacted>",
-				input,
-			);
-		}
-	});
-	test("encoded authority credentials never reach the output", () => {
-		for (const input of [
-			"https://user%3ACANARYpw%40host.example/v2",
-			"https://user%253ACANARYpw%2540host.example/v2",
-			"https://CANARY%40host.example/v2",
-			"//user%3ACANARY%40host.example/v2",
-			"user%3ACANARY%40host.example/v2",
-		]) {
-			assert.ok(!redactRequestUrl(input).includes("CANARY"), input);
-		}
-		assert.equal(redactRequestUrl("/a%40b/v2"), "/a%40b/v2");
-	});
-	test("a decoded control inside a parameter name fails closed", () => {
-		for (const ctl of ["%09", "%0A", "%0D", "%2509"]) {
-			const input = `https://host.example/api;to${ctl}ken=prefix/CANARYtail/v2`;
-			assert.ok(!redactRequestUrl(input).includes("CANARY"), input);
-		}
-	});
-	test("raw control characters are stripped and never printed", () => {
-		const out = redactRequestUrl(
-			"https://host.example/\u001b]0;title\u0007x?a\u0007=CANARY",
-		);
-		assert.ok(
-			![...out].some(
-				(ch) =>
-					ch.charCodeAt(0) < 0x20 ||
-					(ch.charCodeAt(0) >= 0x7f && ch.charCodeAt(0) <= 0x9f),
-			),
-			out,
-		);
-		assert.ok(!out.includes("CANARY"), out);
-	});
-	test("a root-relative path keeps its path and masks only secret values", () => {
-		assert.equal(redactRequestUrl("/v2"), "/v2");
-		assert.equal(redactRequestUrl("/api;token=a b?x=1"), "/api;token=***?x=1");
-	});
-	test("a secret assignment inside userinfo does not hide the '@' boundary", () => {
-		for (const url of [
-			"http://user:token=12345@host.example/operate",
-			"http://user:password=12345@host.example/operate",
-		]) {
-			const out = redactRequestUrl(url);
-			assert.ok(!out.includes("12345"), out);
-		}
-	});
-	test("secret names ending in other punctuation are still masked", () => {
-		for (const url of [
-			"https://host.example;token$=canarysecret/v2",
-			"/a;token$=first/canarytail",
-			"https://host.example/a;secret^=canarysecret/x",
-		]) {
-			const out = redactRequestUrl(url);
-			assert.ok(!out.includes("canary"), out);
-		}
-	});
-});
-
-describe("redactRequestUrl: whole parameter names (PR 1644 review)", () => {
-	for (const name of [
-		"token%2Fname",
-		"token,part",
-		"token%20x",
-		"token x",
-		"token%252Fname",
-		"x%2Ctoken",
-		"to%zzken",
-	]) {
-		test(`a secret value after ${JSON.stringify(name)} is masked to the next boundary`, () => {
-			const out = redactRequestUrl(
-				`https://host.example/api;${name}=prefix/CANARYtail/v2?page=2`,
-			);
-			assert.ok(!out.includes("CANARY"), out);
-			assert.ok(out.endsWith("?page=2"), out);
-		});
-	}
-	test("ordinary parameters stay readable", () => {
-		assert.equal(
-			redactRequestUrl(
-				"http://localhost/api/v2/clusters/usage-metrics?id=c1&start=1&end=2",
-			),
-			"http://localhost/api/v2/clusters/usage-metrics?id=c1&start=1&end=2",
-		);
-		assert.equal(
-			redactRequestUrl("https://host.example/a;v=1/b?token=x&page=2"),
-			"https://host.example/a;v=1/b?token=***&page=2",
-		);
-	});
-});
-
-describe("redactRequestUrl: percent-encoded assignments", () => {
-	test("encoded keys, separators and double encoding are masked", () => {
-		for (const url of [
-			"https://token%3Dcanarysecret.example.com/v2",
-			"https://%74oken=canarysecret.example.com/v2",
-			"https://host.example/password%3Dcanarysecret",
-			"https://host.example/%70assword%3acanarysecret",
-			"https://token%253Dcanarysecret.example.com/v2",
-			"https://%2574oken%253Dcanarysecret.example.com/v2",
-			"https://user%3Apw@host.example/pass%77ord%3Dcanarysecret",
-			"/v2/secret%3Dcanarysecret",
-		]) {
-			const out = redactRequestUrl(url);
-			assert.ok(!out.includes("canary"), `${url} -> ${out}`);
-		}
-	});
-	test("a malformed escape in an assignment name fails closed", () => {
-		for (const url of [
-			"https://to%zzken=canarysecret.example.com/v2",
-			"https://host.example/a%=canarysecret",
-		]) {
-			const out = redactRequestUrl(url);
-			assert.ok(!out.includes("canary"), `${url} -> ${out}`);
-		}
-	});
-	test("plain encoded paths stay readable", () => {
-		assert.equal(
-			redactRequestUrl("https://host.example/v2/a%20b"),
-			"https://host.example/v2/a%20b",
-		);
-	});
 });

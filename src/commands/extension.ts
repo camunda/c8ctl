@@ -14,6 +14,7 @@ import {
 	type C8ctlContext,
 	C8ctlError,
 	c8ctl,
+	displayRequestUrl,
 	getLogger,
 	handleCommandError,
 	isRecord,
@@ -551,7 +552,7 @@ export async function runExtensionCommand(
 				// The preview is shown, not sent: mask secrets in its URL.
 				preview: (_ctx, command, _input, parts) => {
 					const req = callExtensionOperationRequest(call(command, parts), svc);
-					return { ...req, url: redactRequestUrl(req.url) };
+					return { ...req, url: displayRequestUrl(req.url) };
 				},
 				send: (_ctx, command, _input, parts) =>
 					callExtensionOperation(call(command, parts), svc),

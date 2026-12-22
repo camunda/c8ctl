@@ -34,10 +34,10 @@ import {
 	C8ctlError,
 	callCluster,
 	connect,
+	displayRequestUrl,
 	emit,
 	getUserDataDir,
 	isRecord,
-	redactUrl,
 	type Target,
 	throwIfCancelled,
 } from "../core/index.ts";
@@ -59,14 +59,6 @@ import { rawResponse } from "./raw-request.ts";
 
 /** The upstream repository of the Orchestration Cluster API spec. */
 export const CAMUNDA_SPEC_REPO = "https://github.com/camunda/camunda.git";
-
-/** The message for a REST address that does not parse, without its secrets. */
-function noRestAddressMessage(restAddress: string): string {
-	const shown = redactUrl(restAddress, "");
-	return shown
-		? `The cluster has no valid REST address (${shown}).`
-		: "The cluster has no valid REST address.";
-}
 
 /** The largest spec accepted from a file, URL or cluster, in bytes. */
 export const MAX_CATALOG_SPEC_BYTES = 20 * 1024 * 1024;
@@ -564,7 +556,10 @@ async function fetchInto(
 		try {
 			bases = clusterSpecBases(restAddress);
 		} catch {
-			throw invalid(noRestAddressMessage(String(restAddress)), "target");
+			throw invalid(
+				`The cluster has no valid REST address (${displayRequestUrl(String(restAddress))}).`,
+				"target",
+			);
 		}
 		const headers = await callCluster(() => client.getAuthHeaders(), ctx);
 		const clientCtx = withClientFetch(client, ctx);

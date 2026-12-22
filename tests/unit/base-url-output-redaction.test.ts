@@ -1,7 +1,8 @@
 /**
- * The base URL's password, query and fragment must not reach the output of
- * the `use profile` picker, `open`, `cluster-api refresh --from-cluster` or
- * a `--dry-run` request preview.
+ * The base URL's user info, query, path parameters and fragment must not
+ * reach the output of the `use profile` picker, `open`,
+ * `cluster-api refresh --from-cluster` or a `--dry-run` request preview:
+ * they show only scheme, host and path (`displayRequestUrl`).
  */
 
 import assert from "node:assert/strict";
@@ -9,6 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { displayRequestUrl, HIDDEN_URL } from "../../src/core/index.ts";
 import { profilePickerDescription } from "../../src/utils/index.ts";
 import { c8WithOptions } from "../utils/cli.ts";
 
@@ -40,6 +42,48 @@ function assertClean(out: string) {
 	assert.ok(!out.includes("\x1b"), out);
 }
 
+describe("displayRequestUrl", () => {
+	const shown: [string, string][] = [
+		["http://host:8080/v2", "http://host:8080/v2"],
+		["https://host/v2/x?page=2&token=s#frag", "https://host/v2/x"],
+		["https://u:pw@host:443/v2", "https://host/v2"],
+		["https://u@host/v2", "https://host/v2"],
+		["http://host/v2/a;jsessionid=s/b;x/c", "http://host/v2/a/b/c"],
+		["http://host/v2/a%3Bjsessionid=s/b%253Bx", "http://host/v2/a/b"],
+		["/v2/widgets/5?reset=true", "/v2/widgets/5"],
+		["http://HOST.example/v2/", "http://host.example/v2/"],
+		["http://[::1]:9/v2", "http://[::1]:9/v2"],
+	];
+	for (const [input, expected] of shown) {
+		test(`shows ${expected}`, () => {
+			assert.equal(displayRequestUrl(input), expected);
+		});
+	}
+	const hidden = [
+		"not a url",
+		"",
+		"host.example/v2?token=s",
+		"//u:pw@host/v2",
+		"https://u:pw/x@host/v2",
+		"http://u:123/pw@host/v2",
+		"http://host/v2/%40x",
+		"mailto:a@b",
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"https://exa mple.com/?x=1",
+		"https://prod.\x1b[31mexample/v2",
+	];
+	for (const input of hidden) {
+		test(`hides ${JSON.stringify(input)}`, () => {
+			assert.equal(displayRequestUrl(input), HIDDEN_URL);
+		});
+	}
+	test("a control character in the path cannot reach the terminal", () => {
+		const out = displayRequestUrl("http://host/v2/\x1b[31mx");
+		assert.ok(!out.includes("\x1b"), out);
+	});
+});
+
 describe("use profile picker description", () => {
 	test("redacts userinfo, query and fragment", () => {
 		const d = profilePickerDescription(
@@ -47,20 +91,20 @@ describe("use profile picker description", () => {
 			false,
 		);
 		assertClean(d);
-		assert.equal(d, "https://***@prod.example/v2?<redacted>");
+		assert.equal(d, "https://prod.example/v2");
 	});
-	test("strips control sequences before redacting", () => {
+	test("a control sequence in the host hides the URL", () => {
 		const d = profilePickerDescription(
 			`https://admin:${SECRET}@prod.\x1b[31mexample/v2`,
 			true,
 		);
 		assertClean(d);
-		assert.equal(d, "https://***@prod.example/v2 (Modeler)");
+		assert.equal(d, `${HIDDEN_URL} (Modeler)`);
 	});
 	test("an unparseable URL and a missing URL", () => {
 		assert.equal(
 			profilePickerDescription(`https://admin:${SECRET}/x@h/v2`, false),
-			"(invalid URL)",
+			HIDDEN_URL,
 		);
 		assert.equal(profilePickerDescription(undefined, false), "(no URL)");
 	});
@@ -78,7 +122,7 @@ describe("open", () => {
 				...mode,
 			);
 			assertClean(r.all);
-			assert.match(r.all, /http:\/\/\*\*\*@host\.example\/operate/);
+			assert.match(r.all, /http:\/\/host\.example\/operate/);
 		});
 		test(`cannot-derive error (${json ? "json" : "text"})`, async () => {
 			const r = await run(
@@ -89,7 +133,7 @@ describe("open", () => {
 			);
 			assert.notEqual(r.status, 0);
 			assertClean(r.all);
-			assert.match(r.all, /\*\*\*@host\.example/);
+			assert.match(r.all, /http:\/\/host\.example\/api\b/);
 		});
 	}
 });
@@ -122,7 +166,7 @@ describe("--dry-run request previews", () => {
 			"--dry-run",
 		);
 		assertClean(r.all);
-		assert.match(r.all, /"url": "http:\/\/\*\*\*@127\.0\.0\.1:59999\/v2/);
+		assert.match(r.all, /"url": "http:\/\/127\.0\.0\.1:59999\/v2"/);
 	});
 	test("a registry pass-through command", async () => {
 		const r = await run(
@@ -133,7 +177,10 @@ describe("--dry-run request previews", () => {
 			"--dry-run",
 		);
 		assertClean(r.all);
-		assert.match(r.all, /\*\*\*@127\.0\.0\.1/);
+		assert.match(
+			r.all,
+			/"url": "http:\/\/127\.0\.0\.1:59999\/v2\/incidents\/123"/,
+		);
 	});
 	test("a URL fragment is not shown", async () => {
 		const r = await run(

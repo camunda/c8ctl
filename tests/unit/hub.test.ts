@@ -30,7 +30,7 @@ import {
 	hubTokenProvider,
 	toHubAuthError,
 } from "../../src/core/hub-client.ts";
-import { C8ctlError } from "../../src/core/index.ts";
+import { C8ctlError, displayRequestUrl } from "../../src/core/index.ts";
 import { createHubServiceClient } from "../../src/services/index.ts";
 import {
 	type ApiCatalog,
@@ -422,7 +422,10 @@ describe("hub dry run equals the request the SDK sends", () => {
 			assert.strictEqual(sent.length, 1);
 			assert.deepStrictEqual(
 				{ method: preview.method, url: preview.url },
-				{ method: sent[0].method, url: `${origin}${sent[0].url}` },
+				{
+					method: sent[0].method,
+					url: displayRequestUrl(`${origin}${sent[0].url}`),
+				},
 			);
 			assert.deepStrictEqual(preview.body, await sentBody(sent[0]));
 		});
