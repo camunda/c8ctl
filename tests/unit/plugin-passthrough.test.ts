@@ -20,6 +20,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -386,6 +387,8 @@ describe("Passthrough plugin contract (#366)", () => {
 			["--help", "list"],
 			["list", "pi", "-qh"],
 			["list", "pi", "-hv"],
+			["list", "pi", "-h2"],
+			["list", "pi", "-n5h"],
 		]) {
 			test(`help as ${args.join(" ")} loads plugins and reports validation diagnostics (#1627)`, async () => {
 				const result = await c8("--json", ...args);
@@ -395,6 +398,44 @@ describe("Passthrough plugin contract (#366)", () => {
 				);
 			});
 		}
+
+		test("a stale installed completion script loads plugins on a plugin-free verb and lists plugin commands (#1654)", async () => {
+			// Regenerating an installed completion script must include plugin
+			// commands, so a stale script makes even `output text` load plugins.
+			const dataDir = makePluginDataDir();
+			const completionsDir = join(dataDir, "completions");
+			mkdirSync(completionsDir, { recursive: true });
+			const scriptPath = join(completionsDir, "c8ctl.bash");
+			writeFileSync(scriptPath, "# stale completion script\n");
+			const { metadata } = await import(join(FIXTURE_DIR, "c8ctl-plugin.js"));
+			const pluginCommands = Object.keys(metadata.commands);
+			const result = await asyncSpawn(
+				"node",
+				["--experimental-strip-types", CLI, "--json", "output", "text"],
+				{
+					env: {
+						...process.env,
+						CAMUNDA_BASE_URL: "http://test-cluster/v2",
+						HOME: "/tmp/c8ctl-passthrough-test-nonexistent-home",
+						C8CTL_DATA_DIR: dataDir,
+					},
+				},
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.ok(
+				result.stderr.includes('"status":"warning"'),
+				`expected plugin load diagnostics with a stale completion script. stderr: ${result.stderr}`,
+			);
+			const script = readFileSync(scriptPath, "utf-8");
+			assert.ok(
+				!script.startsWith("# stale"),
+				"expected the stale completion script to be regenerated",
+			);
+			assert.ok(
+				script.includes(pluginCommands[0]),
+				"expected the regenerated completion script to list plugin commands",
+			);
+		});
 
 		test("a plugin resource after the option terminator loads plugins (#1627)", async () => {
 			const result = await c8("--json", "list", "--", "plugin");
