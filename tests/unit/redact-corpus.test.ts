@@ -797,6 +797,19 @@ describe("escaped-quote values and scheme-less causes with whitespace", () => {
 			assert.ok(!JSON.stringify(serialize(agg)).includes("CANARY"), text);
 		}
 	});
+	test("an address-like secret value in a cause keeps its key", () => {
+		const key = ["pass", "word"].join("");
+		for (const text of [
+			`${key}="prefix@host CANARY"`,
+			`//user:pw@host/x ${key}="prefix@host CANARY"`,
+			`${key}=\\"prefix@host CANARY\\"`,
+		]) {
+			const err = redactError(new Error("outer", { cause: text }));
+			assert.ok(!JSON.stringify(serialize(err)).includes("CANARY"), text);
+			const agg = redactError(new AggregateError([text], "agg"));
+			assert.ok(!JSON.stringify(serialize(agg)).includes("CANARY"), text);
+		}
+	});
 	for (const sep of [" ", "\n", "\t"]) {
 		const label = JSON.stringify(sep);
 		test(`a secret value opening with an escaped quote (${label})`, () => {

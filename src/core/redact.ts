@@ -1646,7 +1646,10 @@ function redactCauseString(value: string, options: RedactTextOptions): string {
 	const clean = sanitizeTerminalText(value);
 	const word = /^\s*(\S*)/.exec(clean)?.[1] ?? "";
 	if (/[@?#]/.test(word) && !looksLikeUrl(word)) {
-		return redactText(redactSchemelessAddress(clean), options);
+		// Mask free-text credentials against the original text first: masking
+		// the address first could erase a `password=` key whose value holds
+		// an `@` and leave the value's suffix exposed.
+		return redactSchemelessAddress(redactText(clean, options));
 	}
 	return redactField(clean, undefined, options);
 }
