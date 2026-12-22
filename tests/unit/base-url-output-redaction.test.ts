@@ -72,6 +72,9 @@ describe("displayRequestUrl", () => {
 		"http://user:12345?x@host.example/v2",
 		"http://user:12345#@host.example/v2",
 		"http://user:12345?@host.example/v2",
+		// A re-serialized query turns that `@` into `%40`.
+		"http://user:6402?truncateValues=true&%40host.example/v2",
+		"http://host/v2?x=%40",
 		"mailto:a@b",
 		"file:///etc/passwd",
 		"javascript:alert(1)",
@@ -208,4 +211,30 @@ describe("--dry-run request previews", () => {
 		assertClean(r.all);
 		assert.ok(!r.all.includes("%1B"), r.all);
 	});
+	test("a password behind a `?` with a query the preview adds", async () => {
+		const r = await run(
+			"http://user:64021?@host.example/v2",
+			"search",
+			"cluster-variables",
+			"--dry-run",
+		);
+		assert.ok(!r.all.includes("64021"), r.all);
+		assert.match(r.all, /<URL not shown>/);
+	});
+	for (const json of [false, true]) {
+		test(`feel evaluate on the cluster (${json ? "json" : "text"})`, async () => {
+			const r = await run(
+				`http://user:${SECRET}@127.0.0.1:59999/v2?token=${QUERY_SECRET}`,
+				"feel",
+				"evaluate",
+				"1 + 2",
+				"--engine",
+				"cluster",
+				"--dry-run",
+				...(json ? ["--json"] : []),
+			);
+			assertClean(r.all);
+			assert.match(r.all, /POST http:\/\/127\.0\.0\.1:59999\/v2/);
+		});
+	}
 });

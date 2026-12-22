@@ -271,9 +271,11 @@ export const HIDDEN_URL = "<URL not shown>";
  * path segment is cut at its first `;`, raw or percent-encoded. A
  * root-relative path (`/v2/x`) keeps only its path. A value the WHATWG
  * parser rejects, with a scheme other than http(s) or ws(s), or whose path,
- * query or fragment holds a raw `@` (user info the parser may have read as
- * a path, or behind a `?` or `#` that moved a password into the port; an
- * encoded `%40`, as in an id the client encoded, is shown) becomes
+ * query or fragment holds an `@` (user info the parser may have read as
+ * a path, or behind a `?` or `#` that moved a password into the port; in
+ * the query and fragment an encoded `%40` counts too, since a preview may
+ * re-serialize them; a path's `%40`, as in an id the client encoded, is
+ * shown) becomes
  * `HIDDEN_URL`, with none of the input. Display only: the request sent keeps
  * the full URL.
  */
@@ -286,7 +288,11 @@ export function displayRequestUrl(value: string): string {
 		return HIDDEN_URL;
 	}
 	if (!/^(?:https?|wss?):$/.test(url.protocol)) return HIDDEN_URL;
-	if (`${url.pathname}${url.search}${url.hash}`.includes("@")) {
+	// An `@` behind the host, raw or percent-encoded (a preview may have
+	// re-serialized the query, turning `@` into `%40`), means user info the
+	// parser may have split wrongly: show nothing. A path keeps an encoded
+	// `%40`, as in an id the client encoded.
+	if (url.pathname.includes("@") || /@|%40/i.test(`${url.search}${url.hash}`)) {
 		return HIDDEN_URL;
 	}
 	const path = url.pathname
