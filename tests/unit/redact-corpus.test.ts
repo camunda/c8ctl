@@ -1041,6 +1041,24 @@ describe("redactRequestUrl: structural redaction", () => {
 			);
 		}
 	});
+	test("encoded authority credentials never reach the output", () => {
+		for (const input of [
+			"https://user%3ACANARYpw%40host.example/v2",
+			"https://user%253ACANARYpw%2540host.example/v2",
+			"https://CANARY%40host.example/v2",
+			"//user%3ACANARY%40host.example/v2",
+			"user%3ACANARY%40host.example/v2",
+		]) {
+			assert.ok(!redactRequestUrl(input).includes("CANARY"), input);
+		}
+		assert.equal(redactRequestUrl("/a%40b/v2"), "/a%40b/v2");
+	});
+	test("a decoded control inside a parameter name fails closed", () => {
+		for (const ctl of ["%09", "%0A", "%0D", "%2509"]) {
+			const input = `https://host.example/api;to${ctl}ken=prefix/CANARYtail/v2`;
+			assert.ok(!redactRequestUrl(input).includes("CANARY"), input);
+		}
+	});
 	test("raw control characters are stripped and never printed", () => {
 		const out = redactRequestUrl(
 			"https://host.example/\u001b]0;title\u0007x?a\u0007=CANARY",

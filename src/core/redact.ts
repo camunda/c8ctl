@@ -288,6 +288,7 @@ export function redactRequestUrl(url: string): string {
 	// could be a credential or a host: fail closed, with or without a scheme.
 	const cut = clean === raw ? raw.length : clean.length - 3;
 	if (raw.lastIndexOf("@") >= cut) return "(invalid URL)";
+	if (hasEncodedUserinfo(clean)) return "(invalid URL)";
 	const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(clean);
 	const isUrl =
 		scheme !== null &&
@@ -326,6 +327,20 @@ export function redactRequestUrl(url: string): string {
 		}
 	}
 	return redactSchemelessAddress(clean);
+}
+
+/**
+ * Whether the host part of `text`'s authority (after its last literal `@`)
+ * decodes to an `@` (`https://user%3Apw%40host/`, also double-encoded): the
+ * parser rejects such a host, and a textual fallback that only knows a
+ * literal `@` would print the credentials. Fail closed.
+ */
+function hasEncodedUserinfo(text: string): boolean {
+	// A root-relative path has no authority.
+	if (text.startsWith("/") && !text.startsWith("//")) return false;
+	const authority = /^(?:[a-z][a-z0-9+.-]*:)?[/\\]*([^/\\?#]*)/i.exec(text);
+	const host = (authority?.[1] ?? "").split("@").pop() ?? "";
+	return host.includes("%") && percentDecodedView(host).view.includes("@");
 }
 
 /**
@@ -387,10 +402,12 @@ function percentDecodedView(text: string): { view: string; origin: number[] } {
 function secretAssignmentCut(text: string): number {
 	// One linear pass over `name=value` and `name:value` assignments; a name
 	// may be separated from its `=`/`:` by whitespace.
-	const word = /[^&;#?/@,=:\s]+/g;
+	// Only a plain space separates words: a decoded tab, line break or other
+	// control stays inside the name, which then fails closed (`to%09ken=x`).
+	const word = /[^&;#?/@,=: ]+/g;
 	for (let m = word.exec(text); m; m = word.exec(text)) {
 		let next = m.index + m[0].length;
-		while (/\s/.test(text.charAt(next))) next++;
+		while (text.charAt(next) === " ") next++;
 		if (text[next] !== "=" && text[next] !== ":") continue;
 		// `host:port` in an authority (`//keycloak.example:8080/x`) is not an
 		// assignment; a port followed by `@` would be a password, so it is.
