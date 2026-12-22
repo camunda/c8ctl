@@ -30,5 +30,12 @@ if (invokedDirectly) {
 	} catch {
 		/* the cache is an optimisation only */
 	}
-	import("./cli.ts").then(({ runCli }) => runCli());
+	const args = process.argv.slice(2);
+	// `c8ctl --version` needs none of the CLI's commands, services or the
+	// SDK: answer it from a small module.
+	import("./version-cli.ts").then(({ isVersionOnly, runVersion }) =>
+		isVersionOnly(args)
+			? runVersion(args)
+			: import("./cli.ts").then(({ runCli }) => runCli()),
+	);
 }

@@ -12,7 +12,20 @@
  * user's token plugs in through one seam: a `HubTokenProvider`.
  */
 
-import createHubClient, { type HubClient } from "@camunda8/hub-api";
+import type createHubClientFn from "@camunda8/hub-api";
+import type { HubClient } from "@camunda8/hub-api";
+
+/**
+ * The Hub SDK's client factory, registered by the services layer
+ * (`services/hub-operations.ts`) so core never evaluates the Hub SDK.
+ */
+let hubClientFactory: typeof createHubClientFn | undefined;
+
+/** Register the Hub SDK's client factory (done by the services layer). */
+export function registerHubSdk(factory: typeof createHubClientFn): void {
+	hubClientFactory = factory;
+}
+
 import { C8ctlError, isC8ctlError } from "./c8ctl-error.ts";
 import {
 	type SdkLogLevel,
@@ -80,7 +93,12 @@ export function createHubApiClient({
 	const effectiveFetch = tokenProvider
 		? withBearerToken(tokenProvider, fetchImpl)
 		: baseFetch;
-	const client = createHubClient({
+	if (!hubClientFactory) {
+		throw new Error(
+			"The Hub SDK is not loaded: import the services layer first",
+		);
+	}
+	const client = hubClientFactory({
 		env: logLevel ? { ...env, CAMUNDA_SDK_LOG_LEVEL: logLevel } : { ...env },
 		// SDK diagnostics go to stderr so they never corrupt `--json` stdout.
 		log: { transport: sdkStderrLogTransport },
