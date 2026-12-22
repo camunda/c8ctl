@@ -658,67 +658,69 @@ describe("two-stage parser: command-specific flags before the command are reject
 			!out.includes("Unknown command"),
 			`must not report the flag's value as a command: ${out}`,
 		);
-		assert.ok(/not (a )?global flags?/.test(out), out);
-		assert.ok(out.includes("go after the command"), out);
+		assert.ok(out.includes("must come after the command"), out);
+		assert.ok(!out.includes("Did you mean"), out);
 		return out;
 	}
 
-	test("flag with a value: names the flag and suggests the corrected order", async () => {
-		const out = await rejected("--limit", "5", "list", "pi");
-		assert.ok(out.includes("--limit"), out);
-		assert.ok(out.includes("Did you mean: c8ctl list pi --limit 5"), out);
+	test("flag with a value: names the flag, never its value", async () => {
+		const out = await rejected("--limit", "57", "list", "pi");
+		assert.ok(
+			out.includes(
+				"Flag --limit must come after the command: c8ctl <command> [arguments] --limit <value>.",
+			),
+			out,
+		);
+		assert.ok(!out.includes("57"), out);
 	});
 
 	test("boolean flag", async () => {
 		const out = await rejected("--all", "list", "pi");
-		assert.ok(out.includes("Did you mean: c8ctl list pi --all"), out);
-	});
-
-	test("`--flag=value` form", async () => {
-		const out = await rejected("--limit=5", "list", "pi");
-		assert.ok(out.includes("Did you mean: c8ctl list pi --limit=5"), out);
-	});
-
-	test("globals that were already in the right place are kept in the suggestion", async () => {
-		const out = await rejected("--json", "--limit", "5", "list", "pi");
 		assert.ok(
-			out.includes("Did you mean: c8ctl --json list pi --limit 5"),
+			out.includes(
+				"Flag --all must come after the command: c8ctl <command> [arguments] --all.",
+			),
 			out,
 		);
 	});
 
-	test("a flag no command declares gets the general explanation, with the globals listed", async () => {
+	test("`--flag=value` form prints the name without the value", async () => {
+		const out = await rejected("--limit=57", "list", "pi");
+		assert.ok(out.includes("Flag --limit must come after"), out);
+		assert.ok(!out.includes("57"), out);
+	});
+
+	test("a flag no command declares is not named, and the globals are listed", async () => {
 		const out = await rejected("--foo", "2", "my-plugin", "local-command");
-		assert.ok(out.includes("--foo"), out);
+		assert.ok(
+			out.includes(
+				"Flag must come after the command: c8ctl <command> [arguments] <flag>.",
+			),
+			out,
+		);
+		assert.ok(!out.includes("--foo"), out);
 		assert.ok(
 			out.includes("Only global flags may come before the command"),
 			out,
 		);
 		assert.ok(out.includes("--profile") && out.includes("--dry-run"), out);
-		assert.ok(!out.includes("Did you mean"), `must not guess: ${out}`);
 	});
 
-	test("an unknown short flag", async () => {
+	test("an unknown short flag is not named", async () => {
 		const out = await rejected("-z", "list", "pi");
-		assert.ok(out.includes("-z"), out);
+		assert.ok(out.includes("Flag must come after"), out);
+		assert.ok(!out.includes("-z"), out);
 	});
 
-	test("the suggested order keeps the moved flag before a `--` terminator", async () => {
-		const out = await rejected("--limit", "5", "list", "pi", "--", "lit");
-		assert.ok(
-			out.includes("Did you mean: c8ctl list pi --limit 5 -- lit"),
-			out,
-		);
-	});
-
-	test("a one-letter long flag is shown as typed", async () => {
+	test("an undeclared one-letter long flag is not named", async () => {
 		const out = await rejected("--z", "list", "pi");
-		assert.ok(out.includes("Flag --z is not"), out);
+		assert.ok(out.includes("Flag must come after"), out);
 	});
 
-	test("several misplaced flags are all named", async () => {
+	test("with several misplaced flags only the first is named", async () => {
 		const out = await rejected("--all", "--fullValue", "list", "pi");
-		assert.ok(out.includes("--all") && out.includes("--fullValue"), out);
+		assert.ok(out.includes("Flag --all must come after"), out);
+		assert.ok(!out.includes("--fullValue"), out);
 	});
 
 	test("a misplaced flag with no command at all is still reported", async () => {
@@ -739,7 +741,7 @@ describe("two-stage parser: command-specific flags before the command are reject
 		assert.strictEqual(b.command, "list process-instances");
 		const c = await c8("--json", "--dry-run", "--fields", "Key", "list", "pi");
 		assert.strictEqual(c.status, 0, c.stderr);
-		assert.ok(!c.stderr.includes("not a global flag"), c.stderr);
+		assert.ok(!c.stderr.includes("must come after the command"), c.stderr);
 		const v = await c8("--version");
 		assert.strictEqual(v.status, 0);
 		assert.match(v.stdout + v.stderr, /c8ctl v/);
