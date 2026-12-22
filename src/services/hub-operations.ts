@@ -40,7 +40,7 @@ import {
 } from "./operations.ts";
 import { rawRequest, rawRequestPreview } from "./raw-request.ts";
 
-// Core creates Hub clients without importing the Hub SDK (#1651); register
+// Core creates Hub clients without importing the Hub SDK; register
 // the factory when the services layer loads.
 registerHubSdk(createHubClient);
 

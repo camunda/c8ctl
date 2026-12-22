@@ -37,7 +37,7 @@ const bases = [
 ];
 
 describe("gateway base normalisation", () => {
-	// core/client.ts does not import the SDK itself (#1651).
+	// core/client.ts does not import the SDK itself.
 	before(() => loadClusterSdk());
 
 	for (const base of bases) {

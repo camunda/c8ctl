@@ -134,6 +134,8 @@ if (import.meta.main) {
 			"--experimental-test-isolation=none",
 			"--import",
 			"./tests/utils/isolate-user-data-dir.ts",
+			"--import",
+			"./tests/utils/load-cluster-sdk.ts",
 			"--test",
 			...args,
 			...files,

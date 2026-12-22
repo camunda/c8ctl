@@ -9,7 +9,7 @@ import {
 import type { C8ctlContext, Target } from "../core/index.ts";
 import { connect, registerClusterSdk } from "../core/index.ts";
 
-// Core creates clients without importing the SDK (#1651); every service
+// Core creates clients without importing the SDK; every service
 // reaches the cluster through this module, so register its factory here.
 registerClusterSdk(createCamundaClient);
 

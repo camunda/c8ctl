@@ -1,5 +1,5 @@
 /**
- * c8ctl - the `c8ctl --version` fast path (#1651).
+ * c8ctl - the `c8ctl --version` fast path.
  *
  * The entry point (`src/index.ts`) loads this module instead of the whole
  * CLI (`src/cli.ts`) when the command line only asks for the CLI version, so

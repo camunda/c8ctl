@@ -32,7 +32,7 @@ if (invokedDirectly) {
 	}
 	const args = process.argv.slice(2);
 	// `c8ctl --version` needs none of the CLI's commands, services or the
-	// SDK: answer it from a small module (#1651).
+	// SDK: answer it from a small module.
 	import("./version-cli.ts").then(({ isVersionOnly, runVersion }) =>
 		isVersionOnly(args)
 			? runVersion(args)

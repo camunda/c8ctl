@@ -17,7 +17,7 @@ import type { HubClient } from "@camunda8/hub-api";
 
 /**
  * The Hub SDK's client factory, registered by the services layer
- * (`services/hub-operations.ts`) so core never evaluates the Hub SDK (#1651).
+ * (`services/hub-operations.ts`) so core never evaluates the Hub SDK.
  */
 let hubClientFactory: typeof createHubClientFn | undefined;
 

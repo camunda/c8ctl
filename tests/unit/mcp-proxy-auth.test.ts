@@ -13,7 +13,7 @@ import { createCamundaFetch } from "../../src/utils/command-local/mcp-proxy-help
 import { makeMockClient, makeMockLogger } from "../utils/mocks.ts";
 
 describe("createCamundaFetch", () => {
-	// core/client.ts does not import the SDK itself (#1651).
+	// core/client.ts does not import the SDK itself.
 	before(() => loadClusterSdk());
 
 	let originalFetch: typeof fetch;

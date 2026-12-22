@@ -13,7 +13,7 @@ import {
 } from "../../src/core/client.ts";
 
 describe("custom profile headers reach getAuthHeaders (Falcon)", () => {
-	// core/client.ts does not import the SDK itself (#1651).
+	// core/client.ts does not import the SDK itself.
 	before(() => loadClusterSdk());
 
 	test("includes custom headers", async () => {

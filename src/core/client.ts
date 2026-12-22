@@ -28,7 +28,7 @@ import { c8ctl } from "./runtime.ts";
 
 /**
  * The SDK's client factory. The SDK's main entry is the largest module c8ctl
- * evaluates, so core does not import it as a value (#1651): a run that never
+ * evaluates, so core does not import it as a value: a run that never
  * creates a client (`--version`, `help`, …) never evaluates it. The services
  * layer registers the factory when it loads (`services/client.ts`), and the
  * CLI loads it with `loadClusterSdk()` before it dispatches a command, so
