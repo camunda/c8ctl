@@ -57,10 +57,16 @@ c8ctl/
 
 ### Run the tests
 
-`npm test` runs the unit tests (same as `npm run test:unit`):
+`npm test` runs the whole unit suite (same as `npm run test:unit`):
 
 ```bash
 npm test
+```
+
+The whole suite is hours of file time, so it is optional locally and only worth it on a host with many free cores; CI's parallel shards run it on every PR. Before a push, run the fast gate: `npm run build`, `npm run typecheck`, `npx biome check`, `npm run check:architecture`, and the unit test files for the changed code and its direct callers:
+
+```bash
+node --experimental-strip-types scripts/run-unit-tests.ts tests/unit/<file>.test.ts [...]
 ```
 
 To stress test-process startup and readiness deadlines, run the full unit suite with 64 test files in parallel:
