@@ -333,6 +333,28 @@ jobs:
       # Not `--test-shard`: it splits by file count, and a few long files made
       # the slowest shard take ~7x the fastest. scripts/run-unit-tests.ts
       # splits by the per-file durations in tests/unit/test-durations.json.
+      # Evidence for CLI children that crash; the cause is not
+      # known yet. On Windows, WER writes a minidump of any crashing node.exe
+      # to the diagnostics directory. On every OS, tests/utils/cli.ts adds
+      # --report-on-fatalerror for CLI children and tests/utils/spawn.ts
+      # records each retried 0xC0000096 start-up crash in start-crashes.jsonl.
+      - name: Prepare crash diagnostics
+        shell: bash
+        run: |
+          dir="${RUNNER_TEMP}/crash-diagnostics"
+          mkdir -p "$dir"
+          echo "C8CTL_CRASH_DIAGNOSTICS_DIR=$dir" >> "$GITHUB_ENV"
+
+      - name: Enable WER local dumps for node.exe
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\node.exe'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -PropertyType ExpandString -Value $env:C8CTL_CRASH_DIAGNOSTICS_DIR -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -PropertyType DWord -Value 1 -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpCount -PropertyType DWord -Value 20 -Force | Out-Null
+
       - name: Run unit tests (shard ${{ matrix.shard }})
         run: node --experimental-strip-types scripts/run-unit-tests.ts
         env:
@@ -341,6 +363,29 @@ jobs:
           # src/ through Node's type stripper, which can crash on Node 22
           # before c8ctl starts.
           C8CTL_TEST_CLI: dist
+
+      # A retried start-up crash lets the shard pass; a warning keeps each one
+      # visible on the run summary.
+      - name: Report retried start-up crashes
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          log="${C8CTL_CRASH_DIAGNOSTICS_DIR}/start-crashes.jsonl"
+          if [ -s "$log" ]; then
+            while IFS= read -r line; do
+              echo "::warning title=Retried CLI start-up crash::${line}"
+            done < "$log"
+          fi
+          ls -la "${C8CTL_CRASH_DIAGNOSTICS_DIR}"
+
+      - name: Upload crash diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-diagnostics-${{ matrix.os }}-node${{ matrix.node }}-${{ strategy.job-index }}
+          path: ${{ env.C8CTL_CRASH_DIAGNOSTICS_DIR }}
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Coverage ratchet: one full, unsharded unit run with Node's
   # coverage; fails if a file's line coverage drops below
