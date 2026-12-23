@@ -223,7 +223,7 @@ export const READ_COMMANDS = {
 			"| Deprecated | Use instead |",
 			"| --- | --- |",
 			"| `c8ctl search pi …` | `c8ctl list pi --all …` |",
-			"| `c8ctl search pd …` | `c8ctl list pd …` |",
+			"| `c8ctl search pd …` | `c8ctl list pd --newest …` |",
 			"| `c8ctl search ut …` | `c8ctl list ut --all …` |",
 			"| `c8ctl search inc …` | `c8ctl list inc …` |",
 			"| `c8ctl search jobs …` | `c8ctl list jobs …` |",
