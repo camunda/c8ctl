@@ -109,7 +109,7 @@ describe("process-instances: framework prefix for migrated handlers", () => {
 });
 
 describe("search: framework prefix for migrated handlers", () => {
-	test("search process-instances --between bad shows 'Failed to search process instance'", async () => {
+	test("search process-instances --between bad shows 'Failed to list process instance' (deprecated, runs list)", async () => {
 		const result = await c8(
 			"search",
 			"process-instances",
@@ -118,12 +118,12 @@ describe("search: framework prefix for migrated handlers", () => {
 		);
 		assertFrameworkPrefix(
 			result,
-			"Failed to search process instance",
+			"Failed to list process instance",
 			"search process-instances",
 		);
 	});
 
-	test("search user-tasks --between bad shows 'Failed to search user task'", async () => {
+	test("search user-tasks --between bad shows 'Failed to list user task' (deprecated, runs list)", async () => {
 		const result = await c8(
 			"search",
 			"user-tasks",
@@ -132,12 +132,12 @@ describe("search: framework prefix for migrated handlers", () => {
 		);
 		assertFrameworkPrefix(
 			result,
-			"Failed to search user task",
+			"Failed to list user task",
 			"search user-tasks",
 		);
 	});
 
-	test("search incidents --between bad shows 'Failed to search incident'", async () => {
+	test("search incidents --between bad shows 'Failed to list incident' (deprecated, runs list)", async () => {
 		const result = await c8(
 			"search",
 			"incidents",
@@ -146,16 +146,16 @@ describe("search: framework prefix for migrated handlers", () => {
 		);
 		assertFrameworkPrefix(
 			result,
-			"Failed to search incident",
+			"Failed to list incident",
 			"search incidents",
 		);
 	});
 
 	// Note: registered resource is `jobs` (plural), so the prefix is
 	// `Failed to search jobs` — not `search job` as Copilot's suggestion had.
-	test("search jobs --between bad shows 'Failed to search jobs'", async () => {
+	test("search jobs --between bad shows 'Failed to list jobs' (deprecated, runs list)", async () => {
 		const result = await c8("search", "jobs", "--between", "not-a-valid-range");
-		assertFrameworkPrefix(result, "Failed to search jobs", "search jobs");
+		assertFrameworkPrefix(result, "Failed to list jobs", "search jobs");
 	});
 });
 

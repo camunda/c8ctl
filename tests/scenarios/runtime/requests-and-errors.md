@@ -351,7 +351,7 @@ c8 deploy simple.bpmn
 ```
 
 Run it again with `--json`. Both exit with code 1. The text output says the request may have been applied
-and to check the deployed definitions (`c8ctl search pd …`) before deploying
+and to check the deployed definitions (`c8ctl list pd …`) before deploying
 again; the JSON error has `"code": "outcome-unknown"`. Repeat with `c8 run`,
 `c8 create pi` and `c8 publish msg`: each names its own check, and `publish msg`
 warns that publishing again may deliver the message twice.

@@ -75,6 +75,11 @@ export interface SearchProcessDefinitionsInput {
 	iname?: string;
 	/** Maximum number of results. Default: all. */
 	limit?: number;
+	/**
+	 * Keep the server's order: send no sort and do not reorder, so the
+	 * server decides which definitions a limit keeps. Default: newest first.
+	 */
+	serverOrder?: boolean;
 }
 
 export function searchProcessDefinitionsRequest(
@@ -88,6 +93,12 @@ export function searchProcessDefinitionsRequest(
 	if (input.name) filter.name = toStringFilter(input.name);
 	if (input.version !== undefined) filter.version = input.version;
 	if (input.key) filter.processDefinitionKey = input.key;
+	if (input.serverOrder) {
+		return {
+			operation: "searchProcessDefinitions" as const,
+			body: { filter },
+		};
+	}
 	return {
 		operation: "searchProcessDefinitions" as const,
 		// Newest first, so that a limit keeps the newest definitions.
@@ -101,7 +112,7 @@ export function searchProcessDefinitionsRequest(
 	};
 }
 
-/** Newest first: by version, then by key, both descending. */
+/** Newest first: by version, then by key, both descending (unless `serverOrder`). */
 export async function searchProcessDefinitions(
 	input: SearchProcessDefinitionsInput & ClusterInput,
 	ctx: C8ctlContext = {},
@@ -126,7 +137,7 @@ export async function searchProcessDefinitions(
 		ctx,
 	);
 
-	if (items.length) {
+	if (items.length && !input.serverOrder) {
 		items = [...items].sort((left, right) => {
 			const versionDelta =
 				(Number(right.version) || 0) - (Number(left.version) || 0);

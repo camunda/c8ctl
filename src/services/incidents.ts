@@ -14,10 +14,10 @@ import {
 type Incident = Awaited<ReturnType<CamundaClient["getIncident"]>>;
 
 /**
- * `list incident` takes the same filters as `search incident`, except
+ * `list incident` takes the same filters as `search incident`, including
  * `includeCalled`.
  */
-export type ListIncidentsInput = Omit<SearchIncidentsInput, "includeCalled">;
+export type ListIncidentsInput = SearchIncidentsInput;
 
 /** The search request `listIncidents` sends. */
 export function listIncidentsRequest(

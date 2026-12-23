@@ -56,6 +56,15 @@ export function requiredCoverage(): string[] {
 		for (const resource of scopes) {
 			const command = resource === "" ? verb : `${verb}:${resource}`;
 			out.add(command);
+			// A deprecated resource runs its replacement's handler with the
+			// same flags, so its flags are covered by the replacement's
+			// scenarios; tests/unit/deprecated-search.test.ts pins that both
+			// send the same request. Only the command itself is required.
+			if (
+				resource !== "" &&
+				Object.hasOwn(def.deprecatedResources ?? {}, resource)
+			)
+				continue;
 			// Same merge stage 2 parses with: verb-level flags plus the
 			// resource's bucket.
 			const flags = {

@@ -220,7 +220,7 @@ describe("outcome-unknown", () => {
 			assert.strictEqual(typeof out.details.operationId, "string");
 			assert.strictEqual(typeof out.details.attempts, "number");
 			assert.match(result.stderr, /may have been applied/);
-			assert.match(result.stderr, /search pi/);
+			assert.match(result.stderr, /list pi --all/);
 		});
 	}
 

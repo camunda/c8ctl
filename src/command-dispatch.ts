@@ -10,6 +10,7 @@
 
 import {
 	type AnyCommandHandler,
+	deprecatedCommandEntries,
 	operationCommandEntries,
 } from "./framework/index.ts";
 
@@ -300,41 +301,8 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, CommandLoader> = new Map<
 
 	// ── Search ─────────────────────────────────────────────────────────
 	[
-		"search:process-definition",
-		() =>
-			import("./commands/search.ts").then(
-				(m) => m.searchProcessDefinitionsCommand,
-			),
-	],
-	[
-		"search:process-instance",
-		() =>
-			import("./commands/search.ts").then(
-				(m) => m.searchProcessInstancesCommand,
-			),
-	],
-	[
-		"search:user-task",
-		() => import("./commands/search.ts").then((m) => m.searchUserTasksCommand),
-	],
-	[
-		"search:incident",
-		() => import("./commands/search.ts").then((m) => m.searchIncidentsCommand),
-	],
-	[
-		"search:jobs",
-		() => import("./commands/search.ts").then((m) => m.searchJobsCommand),
-	],
-	[
 		"search:variable",
 		() => import("./commands/search.ts").then((m) => m.searchVariablesCommand),
-	],
-	[
-		"search:user",
-		() =>
-			import("./commands/identity.ts").then(
-				(m) => m.searchIdentityUsersCommand,
-			),
 	],
 	[
 		"search:role",
@@ -602,5 +570,21 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, CommandLoader> = new Map<
 	// ── Generated operations declared in the registry ──────────────────
 	...operationCommandEntries().map(
 		([key, handler]): [string, CommandLoader] => [key, async () => handler],
+	),
+
+	// ── Deprecated forms declared in the registry ──────────────────────
+	// Each runs its replacement's handler (e.g. `search pi` runs
+	// `list pi --all`) after a deprecation notice on stderr.
+	...deprecatedCommandEntries().map(
+		({ key, replacementKey, wrap }): [string, CommandLoader] => [
+			key,
+			async () => {
+				const load = COMMAND_DISPATCH.get(replacementKey);
+				if (!load) {
+					throw new Error(`No handler for ${replacementKey}`);
+				}
+				return wrap(await load());
+			},
+		],
 	),
 ]);

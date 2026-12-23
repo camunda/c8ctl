@@ -345,16 +345,16 @@ exit: 1
 --between is not supported for 'list user': this resource has no date field to filter on
 ```
 
-### search users rejects a date filter
+### list users rejects a date filter
 
 ```sh
-c8 search users --between=2024-01-01..2024-12-31 --dateField=creationDate
+c8 list users --between=2024-01-01..2024-12-31 --dateField=creationDate
 ```
 
 exit: 1
 
 ```expect contains stderr
---between is not supported for 'search user': this resource has no date field to filter on
+--between is not supported for 'list user': this resource has no date field to filter on
 ```
 
 ### list roles rejects a date filter

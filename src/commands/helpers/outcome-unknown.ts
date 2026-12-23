@@ -24,13 +24,13 @@ export function outcomeUnknownHints(
 }
 
 export const DEPLOY_OUTCOME_CHECK =
-	"Before you deploy again, check the deployed definitions, e.g. `c8ctl search pd --bpmnProcessId=<process id>`.";
+	"Before you deploy again, check the deployed definitions, e.g. `c8ctl list pd --bpmnProcessId=<process id>`.";
 
 export const RUN_OUTCOME_CHECK =
-	"Before you run it again, check whether the deployment and the process instance exist, e.g. `c8ctl search pd --bpmnProcessId=<process id>` and `c8ctl search pi --bpmnProcessId=<process id>`.";
+	"Before you run it again, check whether the deployment and the process instance exist, e.g. `c8ctl list pd --bpmnProcessId=<process id>` and `c8ctl list pi --all --bpmnProcessId=<process id>`.";
 
 export const CREATE_INSTANCE_OUTCOME_CHECK =
-	"Before you create it again, search for the process instance, e.g. `c8ctl search pi --bpmnProcessId=<process id>`.";
+	"Before you create it again, search for the process instance, e.g. `c8ctl list pi --all --bpmnProcessId=<process id>`.";
 
 export const PUBLISH_MESSAGE_OUTCOME_CHECK =
-	"Publishing again may deliver the message twice: this publication carried no message ID, so the cluster cannot recognise a retry. Before you publish again, check whether the message was correlated (e.g. `c8ctl search pi --bpmnProcessId=<process id>`). To make future publications safe to retry, give them a message ID (`messageId`, e.g. through `c8ctl cluster-api`) from the first attempt, and retry within their `timeToLive`.";
+	"Publishing again may deliver the message twice: this publication carried no message ID, so the cluster cannot recognise a retry. Before you publish again, check whether the message was correlated (e.g. `c8ctl list pi --all --bpmnProcessId=<process id>`). To make future publications safe to retry, give them a message ID (`messageId`, e.g. through `c8ctl cluster-api`) from the first attempt, and retry within their `timeToLive`.";

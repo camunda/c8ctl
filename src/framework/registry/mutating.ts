@@ -544,7 +544,7 @@ export const MUTATING_COMMANDS = {
 			},
 		},
 		helpNotes: [
-			"Completion query (no resource): c8ctl complete --json --line 'c8ctl search pi --st'",
+			"Completion query (no resource): c8ctl complete --json --line 'c8ctl list pi --st'",
 			"  lists the verbs, resources, flags or flag values that can come next.",
 		],
 		resourcePositionals: {

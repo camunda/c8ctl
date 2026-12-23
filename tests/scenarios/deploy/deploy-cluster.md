@@ -172,7 +172,7 @@ c8 run deploy-scenario/order.bpmn --businessId order-123
 ```
 
 On Camunda 8.9 or later the instance is created, and
-`c8 search pi --businessId order-123` lists it. (Not automated: the
+`c8 list pi --all --businessId order-123` lists it. (Not automated: the
 integration matrix includes Camunda 8.8, which has no Business IDs.)
 
 ## Phase 3: delete
@@ -325,7 +325,7 @@ On Camunda 8.9 or later the result depends on the resource:
 - Process definition: the output may be just `Resource <key> deleted`, with no
   batch key — the cluster deletes the history once the running instances have
   finished. Check that the definition's instances finish and that its history
-  (its process instances in `c8 search pi`) eventually disappears.
+  (its process instances in `c8 list pi --all`) eventually disappears.
 - Form: the flag is ignored.
 
 (Not automated: the integration matrix includes Camunda 8.8.)

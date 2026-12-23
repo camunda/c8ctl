@@ -4,34 +4,33 @@
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
-import {
-	callCluster,
-	clientCall,
-	connect,
-	fetchAllPages,
-} from "../core/index.ts";
-import { matchesCaseInsensitive } from "../utils/index.ts";
+import { clientCall } from "../core/index.ts";
 import { callOperation } from "./operations.ts";
-
-/** Page size when c8ctl filters case-insensitively itself. */
-const CI_PAGE_SIZE = 1000;
+import {
+	type SearchProcessDefinitionsInput,
+	searchProcessDefinitions,
+	searchProcessDefinitionsRequest,
+} from "./search.ts";
 
 type ProcessDefinition = Awaited<
 	ReturnType<CamundaClient["getProcessDefinition"]>
 >;
 
-export interface ListProcessDefinitionsInput {
-	/** Process definition ID (BPMN process ID). */
-	processDefinitionId?: string;
-	name?: string;
-	/** Process definition key. */
-	key?: string;
-	/** Process definition ID, case-insensitive. */
-	iid?: string;
-	/** Name, case-insensitive. */
-	iname?: string;
-	/** Maximum number of process definitions. Default: all. */
-	limit?: number;
+/**
+ * `list process-definition` takes the same filters as `search
+ * process-definition`. It keeps the server's order (no sort), unless
+ * `newest` is set: then it lists newest first, like `search
+ * process-definition`.
+ */
+export interface ListProcessDefinitionsInput
+	extends Omit<SearchProcessDefinitionsInput, "serverOrder"> {
+	/** Newest first (by version, then key), so a limit keeps the newest. */
+	newest?: boolean;
+}
+
+function toSearchInput<T extends ListProcessDefinitionsInput>(input: T) {
+	const { newest, ...rest } = input;
+	return { ...rest, serverOrder: !newest };
 }
 
 /** The search request `listProcessDefinitions` sends. */
@@ -39,48 +38,14 @@ export function listProcessDefinitionsRequest(
 	input: ListProcessDefinitionsInput,
 	tenantId: string | undefined,
 ) {
-	const filter: Record<string, unknown> = { tenantId };
-	if (input.processDefinitionId) {
-		filter.processDefinitionId = input.processDefinitionId;
-	}
-	if (input.name) filter.name = input.name;
-	if (input.key) filter.processDefinitionKey = input.key;
-	return {
-		operation: "searchProcessDefinitions" as const,
-		body: { filter },
-	};
+	return searchProcessDefinitionsRequest(toSearchInput(input), tenantId);
 }
 
 export async function listProcessDefinitions(
 	input: ListProcessDefinitionsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ProcessDefinition[] }> {
-	const { client, defaultTenantId } = await connect(input.target, ctx);
-	const { body } = listProcessDefinitionsRequest(
-		input,
-		input.tenantId ?? defaultTenantId,
-	);
-	const caseInsensitive = !!(input.iid || input.iname);
-	const items = await callCluster(
-		(signal) =>
-			fetchAllPages(
-				(filter, options) => client.searchProcessDefinitions(filter, options),
-				body,
-				caseInsensitive ? CI_PAGE_SIZE : undefined,
-				// If c8ctl filters the items itself, fetch all and limit the matches.
-				caseInsensitive ? undefined : input.limit,
-				signal,
-			),
-		ctx,
-	);
-	if (!caseInsensitive) return { items };
-	const matches = items.filter(
-		(pd) =>
-			(!input.iid ||
-				matchesCaseInsensitive(pd.processDefinitionId, input.iid)) &&
-			(!input.iname || matchesCaseInsensitive(pd.name, input.iname)),
-	);
-	return { items: matches.slice(0, input.limit) };
+	return searchProcessDefinitions(toSearchInput(input), ctx);
 }
 
 export interface ProcessDefinitionKeyInput {

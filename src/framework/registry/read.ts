@@ -3,7 +3,11 @@
  * the module of its group; `command-registry.ts` assembles the modules.
  */
 
-import { type CommandDef, SEARCH_FLAGS } from "./common.ts";
+import {
+	type CommandDef,
+	type DeprecatedResourceDef,
+	SEARCH_FLAGS,
+} from "./common.ts";
 import {
 	AUTH_SEARCH_FLAGS,
 	AUTH_SEARCH_OWN_FLAGS,
@@ -25,7 +29,6 @@ import {
 	GET_TENANT_POSITIONALS,
 	GET_USER_POSITIONALS,
 	GROUP_SEARCH_FLAGS,
-	INC_SEARCH_FLAGS,
 	INC_SEARCH_ONLY_FLAGS,
 	JOB_SEARCH_FLAGS,
 	MESSAGE_SUBSCRIPTION_SEARCH_FLAGS,
@@ -40,6 +43,46 @@ import {
 	WAIT_STATE_SEARCH_FLAGS,
 } from "./flags.ts";
 
+/**
+ * `search` forms with an exact `list` equivalent.
+ * They keep working through the `list` implementation, with no default
+ * state, and print a deprecation notice naming the `list` command.
+ */
+const DEPRECATED_SEARCH_RESOURCES = {
+	"process-instance": {
+		replacement: { verb: "list", resource: "process-instance", all: true },
+		usage: "c8ctl list pi --all",
+	},
+	"process-definition": {
+		replacement: { verb: "list", resource: "process-definition" },
+		usage: "c8ctl list pd --newest",
+	},
+	"user-task": {
+		replacement: { verb: "list", resource: "user-task", all: true },
+		usage: "c8ctl list ut --all",
+	},
+	incident: {
+		replacement: { verb: "list", resource: "incident" },
+		usage: "c8ctl list inc",
+	},
+	jobs: {
+		replacement: { verb: "list", resource: "jobs" },
+		usage: "c8ctl list jobs",
+	},
+	user: {
+		replacement: { verb: "list", resource: "user" },
+		usage: "c8ctl list users",
+	},
+} satisfies Record<string, DeprecatedResourceDef>;
+
+const DEPRECATED_SEARCH_NOTES = [
+	"Deprecated: search pi, pd, ut, inc, jobs and users. Use list with the same flags:",
+	...Object.entries(DEPRECATED_SEARCH_RESOURCES).map(
+		([resource, def]) => `  search ${resource} → ${def.usage}`,
+	),
+	"They still work, print a notice on stderr, and will be removed in the next major version.",
+];
+
 export const READ_COMMANDS = {
 	list: {
 		description: "List resources (process, identity)",
@@ -51,6 +94,24 @@ export const READ_COMMANDS = {
 		helpExamples: [
 			{ command: "c8ctl list pi", description: "List process instances" },
 			{ command: "c8ctl list pd", description: "List process definitions" },
+			{
+				command: "c8ctl list pd --iname='*order*'",
+				description: "List process definitions by name, case-insensitive",
+			},
+			{
+				command: "c8ctl list ut --assignee=john",
+				description: "List the open user tasks assigned to john",
+			},
+			{
+				command: "c8ctl list jobs --type='*service*'",
+				description: 'List jobs with type containing "service"',
+			},
+			{
+				command:
+					"c8ctl list inc --processInstanceKey=2251799813685249 --includeCalled",
+				description:
+					"List incidents of a process instance and the instances it called",
+			},
 			{ command: "c8ctl list users", description: "List users" },
 			{
 				command: "c8ctl list cluster-variables",
@@ -95,7 +156,7 @@ export const READ_COMMANDS = {
 			"process-definition": PD_SEARCH_FLAGS,
 			"process-instance": PI_SEARCH_FLAGS,
 			"user-task": UT_SEARCH_FLAGS,
-			incident: INC_SEARCH_FLAGS,
+			incident: INC_SEARCH_ONLY_FLAGS,
 			jobs: JOB_SEARCH_FLAGS,
 			user: USER_SEARCH_FLAGS,
 			role: ROLE_SEARCH_FLAGS,
@@ -109,40 +170,12 @@ export const READ_COMMANDS = {
 	search: {
 		description: "Search resources with filters",
 		helpDescription:
-			"Search resources with filters (wildcards, date ranges, case-insensitive)",
+			"Search variables, element instances, wait states, message subscriptions and other resources with filters",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show all search resources and their flags",
 		mutating: false,
 		requiresResource: true,
 		helpExamples: [
-			{
-				command: "c8ctl search pi --state=ACTIVE",
-				description: "Search for active process instances",
-			},
-			{
-				command: "c8ctl search pd --bpmnProcessId=myProcess",
-				description: "Search process definitions by ID",
-			},
-			{
-				command: "c8ctl search pd --name='*main*'",
-				description: "Search process definitions with wildcard",
-			},
-			{
-				command: "c8ctl search ut --assignee=john",
-				description: "Search user tasks assigned to john",
-			},
-			{
-				command: "c8ctl search inc --state=ACTIVE",
-				description: "Search for active incidents",
-			},
-			{
-				command: "c8ctl search jobs --type=myJobType",
-				description: "Search jobs by type",
-			},
-			{
-				command: "c8ctl search jobs --type='*service*'",
-				description: 'Search jobs with type containing "service"',
-			},
 			{
 				command: "c8ctl search variables --name=myVar",
 				description: "Search for variables by name",
@@ -154,14 +187,6 @@ export const READ_COMMANDS = {
 			{
 				command: "c8ctl search variables --processInstanceKey=123 --fullValue",
 				description: "Search variables with full values",
-			},
-			{
-				command: "c8ctl search pd --iname='*order*'",
-				description: "Case-insensitive search by name",
-			},
-			{
-				command: "c8ctl search ut --iassignee=John",
-				description: "Case-insensitive search by assignee",
 			},
 			{
 				command: "c8ctl search ws --waitStateType=JOB",
@@ -181,12 +206,6 @@ export const READ_COMMANDS = {
 				description: "Search the message subscriptions of a process instance",
 			},
 			{
-				command:
-					"c8ctl search inc --processInstanceKey=2251799813685249 --includeCalled",
-				description:
-					"Search incidents of a process instance and the instances it called",
-			},
-			{
 				command: "c8ctl search cluster-variables --name='DB_*'",
 				description: "Search cluster variables by name",
 			},
@@ -195,6 +214,24 @@ export const READ_COMMANDS = {
 				description: "Search your own authorizations on cluster variables",
 			},
 		],
+		helpNotes: DEPRECATED_SEARCH_NOTES,
+		docsNotes: [
+			"### Deprecated search forms",
+			"",
+			"`search pi`, `search pd`, `search ut`, `search inc`, `search jobs` and `search users` are deprecated. They still work, with the same results as before, and print a deprecation notice on stderr (never on stdout or in `--json` output). They will be removed in the next major version. Use the `list` command with the same flags:",
+			"",
+			"| Deprecated | Use instead |",
+			"| --- | --- |",
+			"| `c8ctl search pi …` | `c8ctl list pi --all …` |",
+			"| `c8ctl search pd …` | `c8ctl list pd --newest …` |",
+			"| `c8ctl search ut …` | `c8ctl list ut --all …` |",
+			"| `c8ctl search inc …` | `c8ctl list inc …` |",
+			"| `c8ctl search jobs …` | `c8ctl list jobs …` |",
+			"| `c8ctl search users …` | `c8ctl list users …` |",
+			"",
+			"`--all` keeps every state, as `search` did; with `--state`, `list` filters on that state alone.",
+		],
+		deprecatedResources: DEPRECATED_SEARCH_RESOURCES,
 		resources: [
 			"pi",
 			"pd",

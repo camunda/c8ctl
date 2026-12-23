@@ -13,20 +13,20 @@ appear in the request body.
 
 ## Jobs
 
-### search jobs sends every server-side filter
+### list jobs sends every server-side filter
 
 ```sh
-c8 search jobs --state CREATED --type scenario-runtime-job --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --limit 5 --sortBy Type --asc --dry-run
+c8 list jobs --state CREATED --type scenario-runtime-job --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --limit 5 --sortBy Type --asc --dry-run
 ```
 
 ```expect json
-{"dryRun": true, "command": "search jobs", "method": "POST", "url": "http://test-cluster/v2/jobs/search", "body": {"filter": {"tenantId": "<default>", "state": "CREATED", "type": "scenario-runtime-job", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249"}}}
+{"dryRun": true, "command": "list jobs", "method": "POST", "url": "http://test-cluster/v2/jobs/search", "body": {"filter": {"tenantId": "<default>", "state": "CREATED", "type": "scenario-runtime-job", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249"}}}
 ```
 
-### search jobs with a date range filters on the creation time
+### list jobs with a date range filters on the creation time
 
 ```sh
-c8 search jobs --itype "SCENARIO-*" --between 2026-01-01..2026-02-01 --dateField creationTime --desc --dry-run
+c8 list jobs --itype "SCENARIO-*" --between 2026-01-01..2026-02-01 --dateField creationTime --desc --dry-run
 ```
 
 ```expect json
@@ -55,7 +55,7 @@ c8 list jobs --all --between 2026-01-01..2026-02-01 --dateField creationTime --a
 
 ### list jobs filters by process instance, definition and case-insensitive type
 
-`--itype` narrows the listed jobs after the request, as `search jobs` does, so
+`--itype` narrows the listed jobs after the request, as it always did for `search jobs`, so
 it is not in the body.
 
 ```sh
@@ -68,20 +68,20 @@ c8 list jobs --processInstanceKey 2251799813685250 --processDefinitionKey 225179
 
 ## User tasks
 
-### search user-task sends every server-side filter
+### list user-task sends every server-side filter
 
 ```sh
-c8 search ut --state CREATED --assignee demo --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --elementId review --limit 5 --sortBy Name --asc --dry-run
+c8 list ut --state CREATED --assignee demo --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --elementId review --limit 5 --sortBy Name --asc --dry-run
 ```
 
 ```expect json
-{"command": "search user-tasks", "url": "http://test-cluster/v2/user-tasks/search", "body": {"filter": {"tenantId": "<default>", "state": "CREATED", "assignee": "demo", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249", "elementId": "review"}}}
+{"command": "list user-tasks", "url": "http://test-cluster/v2/user-tasks/search", "body": {"filter": {"tenantId": "<default>", "state": "CREATED", "assignee": "demo", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249", "elementId": "review"}}}
 ```
 
-### search user-task with a date range on the creation date
+### list user-task with a date range on the creation date
 
 ```sh
-c8 search user-task --iassignee "DEM*" --between 2026-01-01..2026-02-01 --dateField creationDate --desc --dry-run
+c8 list user-task --all --iassignee "DEM*" --between 2026-01-01..2026-02-01 --dateField creationDate --desc --dry-run
 ```
 
 ```expect json
@@ -124,7 +124,7 @@ c8 list ut --state COMPLETED --dry-run
 
 ### list user-task filters by process instance, definition, element and case-insensitive assignee
 
-`--iassignee` narrows the listed tasks after the request, as `search user-task`
+`--iassignee` narrows the listed tasks after the request, as it always did for `search user-task`
 does, so it is not in the body.
 
 ```sh
@@ -137,7 +137,7 @@ c8 list ut --processInstanceKey 2251799813685250 --processDefinitionKey 22517998
 
 ## Incidents
 
-### search incident sends every server-side filter
+### list incident sends every server-side filter
 
 `--bpmnProcessId`, `--processDefinitionId` and `--id` all filter by the process
 definition id. When several are given, the order on the command line does not
@@ -145,67 +145,67 @@ matter: `--id` wins over `--processDefinitionId`, which wins over
 `--bpmnProcessId`.
 
 ```sh
-c8 search incident --state ACTIVE --errorType JOB_NO_RETRIES --errorMessage boom --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --bpmnProcessId scenario-runtime-job --limit 5 --sortBy Type --asc --dry-run
+c8 list incident --state ACTIVE --errorType JOB_NO_RETRIES --errorMessage boom --processInstanceKey 2251799813685250 --processDefinitionKey 2251799813685249 --bpmnProcessId scenario-runtime-job --limit 5 --sortBy Type --asc --dry-run
 ```
 
 ```expect json
-{"command": "search incidents", "url": "http://test-cluster/v2/incidents/search", "body": {"filter": {"tenantId": "<default>", "state": "ACTIVE", "errorType": "JOB_NO_RETRIES", "errorMessage": "boom", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249", "processDefinitionId": "scenario-runtime-job"}}}
+{"command": "list incidents", "url": "http://test-cluster/v2/incidents/search", "body": {"filter": {"tenantId": "<default>", "state": "ACTIVE", "errorType": "JOB_NO_RETRIES", "errorMessage": "boom", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249", "processDefinitionId": "scenario-runtime-job"}}}
 ```
 
-### search incident by process definition id
+### list incident by process definition id
 
 ```sh
-c8 search inc --processDefinitionId scenario-runtime-job --dry-run
-```
-
-```expect json
-{"body": {"filter": {"processDefinitionId": "scenario-runtime-job"}}}
-```
-
-### search incident by the --id alias
-
-```sh
-c8 search inc --id scenario-runtime-job --dry-run
+c8 list inc --processDefinitionId scenario-runtime-job --dry-run
 ```
 
 ```expect json
 {"body": {"filter": {"processDefinitionId": "scenario-runtime-job"}}}
 ```
 
-### search incident alias precedence: --id wins over the other aliases
+### list incident by the --id alias
 
 ```sh
-c8 search inc --bpmnProcessId from-bpmn --processDefinitionId from-pdid --id from-id --dry-run
+c8 list inc --id scenario-runtime-job --dry-run
+```
+
+```expect json
+{"body": {"filter": {"processDefinitionId": "scenario-runtime-job"}}}
+```
+
+### list incident alias precedence: --id wins over the other aliases
+
+```sh
+c8 list inc --bpmnProcessId from-bpmn --processDefinitionId from-pdid --id from-id --dry-run
 ```
 
 ```expect json
 {"body": {"filter": {"processDefinitionId": "from-id"}}}
 ```
 
-### search incident alias precedence: --processDefinitionId wins over --bpmnProcessId
+### list incident alias precedence: --processDefinitionId wins over --bpmnProcessId
 
 ```sh
-c8 search inc --processDefinitionId from-pdid --bpmnProcessId from-bpmn --dry-run
+c8 list inc --processDefinitionId from-pdid --bpmnProcessId from-bpmn --dry-run
 ```
 
 ```expect json
 {"body": {"filter": {"processDefinitionId": "from-pdid"}}}
 ```
 
-### search incident with case-insensitive filters and a date range
+### list incident with case-insensitive filters and a date range
 
 ```sh
-c8 search incident --iid "SCENARIO-*" --ierrorMessage "*BOOM*" --between 2026-01-01..2026-02-01 --dateField creationTime --desc --dry-run
+c8 list incident --iid "SCENARIO-*" --ierrorMessage "*BOOM*" --between 2026-01-01..2026-02-01 --dateField creationTime --desc --dry-run
 ```
 
 ```expect json
 {"body": {"filter": {"creationTime": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
 ```
 
-### search incident --includeCalled searches the instance and the instances it called
+### list incident --includeCalled searches the instance and the instances it called
 
 ```sh
-c8 search incident --processInstanceKey 2251799813685250 --includeCalled --dry-run
+c8 list incident --processInstanceKey 2251799813685250 --includeCalled --dry-run
 ```
 
 ```expect json
@@ -236,7 +236,7 @@ c8 list incident --all --between 2026-01-01..2026-02-01 --dateField creationTime
 
 `--processDefinitionId`, `--bpmnProcessId` and `--id` all set
 `processDefinitionId`. `--iid` and `--ierrorMessage` narrow the listed
-incidents after the request, as `search incident` does, so they are not in the
+incidents after the request, as it always did for `search incident`, so they are not in the
 body.
 
 ```sh
@@ -287,12 +287,12 @@ exit: 1
 --between is not supported for variables
 ```
 
-### search incident rejects a bare --between
+### list incident rejects a bare --between
 
 A `--between` with no value must fail rather than run unfiltered.
 
 ```sh
-c8 search incident --between --dry-run
+c8 list incident --between --dry-run
 ```
 
 exit: 1

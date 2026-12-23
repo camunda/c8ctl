@@ -56,7 +56,7 @@ Field matching is **case-insensitive**.
 
 ```sh
 c8ctl list pi --fields Key,State,processDefinitionId
-c8ctl search pd --fields Key,processDefinitionId,name | jq .
+c8ctl list pd --fields Key,processDefinitionId,name | jq .
 ```
 
 Use this to reduce context window size when parsing output programmatically.
@@ -87,7 +87,7 @@ c8ctl help list     # returns the list verb level (its resources) as JSON
 ```
 
 Help has levels (root → verb → verb + resource → generated operation), in
-either word order (`search pi --help`, `help pi search`). Every JSON level has
+either word order (`search vars --help`, `help vars search`). Every JSON level has
 `level`, `command`, `usage`, `description`, optional `children`, `flags`
 (each with a `scope`), `examples`, `notes`, and `next`: the exact
 `c8ctl … --help --json` commands for the level below. `--help --json` applies

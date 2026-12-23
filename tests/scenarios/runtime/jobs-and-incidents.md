@@ -55,7 +55,7 @@ amount
 ### Search finds the job of the instance
 
 ```sh
-c8 search jobs --processInstanceKey {{piKey}} --type scenario-runtime-job --json
+c8 list jobs --processInstanceKey {{piKey}} --type scenario-runtime-job --json
 ```
 
 retry: 60s
@@ -69,7 +69,7 @@ retry: 60s
 `--itype` is applied by c8ctl to the results, so this runs against real data.
 
 ```sh
-c8 search jobs --processInstanceKey {{piKey}} --itype "SCENARIO-RUNTIME-*" --json
+c8 list jobs --processInstanceKey {{piKey}} --itype "SCENARIO-RUNTIME-*" --json
 ```
 
 retry: 60s
@@ -81,7 +81,7 @@ retry: 60s
 ### A non-matching type pattern drops the job
 
 ```sh
-c8 search jobs --processInstanceKey {{piKey}} --itype "NO-SUCH-TYPE*" --json
+c8 list jobs --processInstanceKey {{piKey}} --itype "NO-SUCH-TYPE*" --json
 ```
 
 ```expect not-contains
@@ -126,7 +126,7 @@ capture: incidentKey = json:0.Key
 ### Search finds the incident by its error type
 
 ```sh
-c8 search incident --processInstanceKey {{piKey}} --errorType JOB_NO_RETRIES --state ACTIVE --json
+c8 list incident --processInstanceKey {{piKey}} --errorType JOB_NO_RETRIES --state ACTIVE --json
 ```
 
 retry: 60s
@@ -138,7 +138,7 @@ retry: 60s
 ### A case-insensitive error message pattern finds the incident
 
 ```sh
-c8 search incident --processInstanceKey {{piKey}} --ierrorMessage "*SERVICE DOWN*" --iid "SCENARIO-RUNTIME-*" --json
+c8 list incident --processInstanceKey {{piKey}} --ierrorMessage "*SERVICE DOWN*" --iid "SCENARIO-RUNTIME-*" --json
 ```
 
 retry: 60s
@@ -150,7 +150,7 @@ retry: 60s
 ### A non-matching error message pattern drops the incident
 
 ```sh
-c8 search incident --processInstanceKey {{piKey}} --ierrorMessage "*NO SUCH ERROR*" --json
+c8 list incident --processInstanceKey {{piKey}} --ierrorMessage "*NO SUCH ERROR*" --json
 ```
 
 ```expect not-contains
@@ -243,7 +243,7 @@ retry: 60s
 ### The incident is resolved
 
 ```sh
-c8 search incident --processInstanceKey {{piKey}} --state RESOLVED --json
+c8 list incident --processInstanceKey {{piKey}} --state RESOLVED --json
 ```
 
 retry: 60s

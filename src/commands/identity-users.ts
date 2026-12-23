@@ -43,29 +43,6 @@ export const listUsersCommand = defineServiceCommand("list", "user", {
 });
 
 /**
- * Search users with filters
- */
-export const searchIdentityUsersCommand = defineServiceCommand(
-	"search",
-	"user",
-	{
-		toInput: (flags, _args, scope) => ({
-			username: flags.username,
-			name: flags.name,
-			email: flags.email,
-			limit: scope.limit,
-		}),
-		dryRun: { command: "search users", request: searchUsersRequest },
-		service: searchUsers,
-		render: ({ items }) => ({
-			kind: "list",
-			items: items.map(row),
-			emptyMessage: "No users found",
-		}),
-	},
-);
-
-/**
  * Create a new user
  */
 export const createIdentityUserCommand = defineServiceCommand(

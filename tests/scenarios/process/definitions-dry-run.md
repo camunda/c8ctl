@@ -6,73 +6,85 @@ step uses `--dry-run` or fails before any request, so no cluster is needed.
 
 ## Search
 
-### search pd sends the ID, name and key filters
+### list pd sends the ID, name and key filters
 
 `--bpmnProcessId`, `--id` and `--processDefinitionId` are the same filter.
 
 ```sh
-c8 search pd --bpmnProcessId order-process --name "Order*" --key 2251799813685249 --dry-run
+c8 list pd --bpmnProcessId order-process --name "Order*" --key 2251799813685249 --dry-run
 ```
 
 ```expect json
-{"dryRun": true, "command": "search process-definitions", "method": "POST", "url": "http://test-cluster/v2/process-definitions/search", "body": {"filter": {"processDefinitionId": "order-process", "name": {"$like": "Order*"}, "processDefinitionKey": "2251799813685249"}}}
+{"dryRun": true, "command": "list process-definitions", "method": "POST", "url": "http://test-cluster/v2/process-definitions/search", "body": {"filter": {"processDefinitionId": "order-process", "name": {"$like": "Order*"}, "processDefinitionKey": "2251799813685249"}}}
 ```
 
-### search pd --id is the process ID filter
+### list pd --id is the process ID filter
 
 ```sh
-c8 search pd --id order-process --dry-run
+c8 list pd --id order-process --dry-run
 ```
 
 ```expect json
 {"body": {"filter": {"processDefinitionId": "order-process"}}}
 ```
 
-### search pd --processDefinitionId is the process ID filter
+### list pd --processDefinitionId is the process ID filter
 
 ```sh
-c8 search pd --processDefinitionId order-process --dry-run
+c8 list pd --processDefinitionId order-process --dry-run
 ```
 
 ```expect json
 {"body": {"filter": {"processDefinitionId": "order-process"}}}
 ```
 
-### search pd --iid and --iname filter case-insensitively
+### list pd --iid and --iname filter case-insensitively
 
 The case-insensitive filters run on the results, so the request has no
 filter for them; `--sortBy`, `--asc`, `--desc` and `--limit` shape the
 results too.
 
 ```sh
-c8 search pd --iid ORDER-PROCESS --iname "*order*" --sortBy Version --asc --limit 5 --dry-run
+c8 list pd --iid ORDER-PROCESS --iname "*order*" --sortBy Version --asc --limit 5 --dry-run
 ```
 
 ```expect json
-{"command": "search process-definitions", "body": {"filter": {}}}
+{"command": "list process-definitions", "body": {"filter": {}}}
 ```
 
 ```expect not-contains
 ORDER-PROCESS
 ```
 
-### search pd --desc is accepted
+### list pd --newest sorts newest first
+
+Without `--newest`, `list pd` sends no sort and keeps the server's order.
 
 ```sh
-c8 search pd --sortBy Version --desc --dry-run
+c8 list pd --newest --limit 5 --dry-run
 ```
 
 ```expect json
-{"command": "search process-definitions"}
+{"command": "list process-definitions", "body": {"sort": [{"field": "version", "order": "DESC"}, {"field": "processDefinitionKey", "order": "DESC"}]}}
 ```
 
-### search pd rejects --between and --dateField
+### list pd --desc is accepted
+
+```sh
+c8 list pd --sortBy Version --desc --dry-run
+```
+
+```expect json
+{"command": "list process-definitions"}
+```
+
+### list pd rejects --between and --dateField
 
 Process definitions have no date field, so the flags are rejected before any
 request instead of being dropped.
 
 ```sh
-c8 search pd --between 2024-01-01..2024-12-31 --dateField creationTime --dry-run
+c8 list pd --between 2024-01-01..2024-12-31 --dateField creationTime --dry-run
 ```
 
 exit: 1

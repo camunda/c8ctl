@@ -219,42 +219,42 @@ c8 list pi --key 2251799813685249 --processDefinitionKey 2251799813685250 --pare
 {"command": "list process-instances", "body": {"filter": {"tenantId": "<default>", "processDefinitionKey": "2251799813685250", "processInstanceKey": "2251799813685249", "parentProcessInstanceKey": "2251799813685251", "state": "ACTIVE"}}}
 ```
 
-### search pi sends every filter
+### list pi sends every filter
 
 ```sh
-c8 search pi --bpmnProcessId order-process --businessId order-123 --processDefinitionKey 2251799813685250 --state ACTIVE --key 2251799813685249 --parentProcessInstanceKey 2251799813685251 --between 2024-01-01.. --dateField startDate --dry-run
+c8 list pi --bpmnProcessId order-process --businessId order-123 --processDefinitionKey 2251799813685250 --state ACTIVE --key 2251799813685249 --parentProcessInstanceKey 2251799813685251 --between 2024-01-01.. --dateField startDate --dry-run
 ```
 
 ```expect json
-{"command": "search process-instances", "method": "POST", "url": "http://test-cluster/v2/process-instances/search", "body": {"filter": {"processDefinitionId": "order-process", "businessId": "order-123", "processDefinitionKey": "2251799813685250", "state": "ACTIVE", "processInstanceKey": "2251799813685249", "parentProcessInstanceKey": "2251799813685251", "startDate": {"$gte": "2024-01-01T00:00:00.000Z"}}}}
+{"command": "list process-instances", "method": "POST", "url": "http://test-cluster/v2/process-instances/search", "body": {"filter": {"processDefinitionId": "order-process", "businessId": "order-123", "processDefinitionKey": "2251799813685250", "state": "ACTIVE", "processInstanceKey": "2251799813685249", "parentProcessInstanceKey": "2251799813685251", "startDate": {"$gte": "2024-01-01T00:00:00.000Z"}}}}
 ```
 
-### search pi --id, --processDefinitionId and the result options
+### list pi --id, --processDefinitionId and the result options
 
 `--iid` filters the results case-insensitively, so it is not in the request.
 
 ```sh
-c8 search pi --id order-process --iid ORDER-PROCESS --sortBy Key --asc --limit 10 --dry-run
+c8 list pi --all --id order-process --iid ORDER-PROCESS --sortBy Key --asc --limit 10 --dry-run
 ```
 
 ```expect json
 {"body": {"filter": {"processDefinitionId": "order-process"}}}
 ```
 
-### search pi --processDefinitionId with --desc
+### list pi --processDefinitionId with --desc
 
 ```sh
-c8 search pi --processDefinitionId order-process --sortBy Key --desc --dry-run
+c8 list pi --all --processDefinitionId order-process --sortBy Key --desc --dry-run
 ```
 
 ```expect json
 {"body": {"filter": {"processDefinitionId": "order-process"}}}
 ```
 
-### search pi rejects an invalid --between
+### list pi rejects an invalid --between
 
 ```sh
-c8 search pi --between 2024-13-45..soon --dry-run
+c8 list pi --all --between 2024-13-45..soon --dry-run
 ```
 
 exit: 1

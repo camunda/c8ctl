@@ -61,7 +61,6 @@ export {
 export {
 	createIdentityUserCommand,
 	listUsersCommand,
-	searchIdentityUsersCommand,
 } from "./identity-users.ts";
 
 type AssignTargetFlag =

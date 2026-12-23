@@ -297,6 +297,11 @@ export interface CommandContext {
 	profile: string | undefined;
 	/** Whether --yes was set (skip confirmation prompts). */
 	yes: boolean;
+	/**
+	 * Set when a deprecated command runs through its replacement: the
+	 * replacement keeps the deprecated command's output (e.g. plain keys).
+	 */
+	deprecatedAlias?: boolean;
 }
 
 // ─── CommandHandler ──────────────────────────────────────────────────────────
@@ -466,15 +471,25 @@ export function defineCommand<V extends keyof Registry, R extends string>(
 			);
 		}
 	};
-	const handler_ = { verb, resource, execute };
-	Object.defineProperty(handler_, DEFINE_COMMAND_MARKER, {
+	return brandHandler<CommandHandler<V, R>>({ verb, resource, execute });
+}
+
+/**
+ * Stamp the `defineCommand` brand on a handler as a non-enumerable own
+ * property, so it doesn't appear in `Object.keys`, spreads, or JSON output
+ * but is still detectable by `isDefinedCommand` via `Object.hasOwn`.
+ */
+function brandHandler<H extends AnyCommandHandler>(
+	handler: Omit<H, typeof DEFINE_COMMAND_MARKER>,
+): H {
+	Object.defineProperty(handler, DEFINE_COMMAND_MARKER, {
 		value: true,
 		enumerable: false,
 		writable: false,
 		configurable: false,
 	});
 	// biome-ignore lint/plugin: framework-internal assertion — brand stamped via defineProperty above to satisfy CommandHandler's required marker
-	return handler_ as CommandHandler<V, R>;
+	return handler as H;
 }
 
 // ─── deserializeFlags ────────────────────────────────────────────────────────
@@ -852,6 +867,7 @@ export type CommandScope = Pick<
 	| "version"
 	| "resource"
 	| "positionals"
+	| "deprecatedAlias"
 >;
 
 /**
@@ -1028,6 +1044,58 @@ export function operationCommandEntries(): [string, AnyCommandHandler][] {
 				)
 			: [],
 	);
+}
+
+/**
+ * The dispatch entries of the deprecated resources declared in the
+ * registry (`deprecatedResources`): each key runs the handler of its
+ * replacement (`wrap` gets it from the dispatch map) after a deprecation
+ * notice on stderr, never on stdout or in `--json` output.
+ */
+export function deprecatedCommandEntries(): {
+	key: string;
+	replacementKey: string;
+	wrap: (target: AnyCommandHandler) => AnyCommandHandler;
+}[] {
+	return commandRegistryEntries().flatMap(([verb, entry]) =>
+		Object.entries(entry.deprecatedResources ?? {}).map(([resource, def]) => ({
+			key: `${verb}:${resource}`,
+			replacementKey: `${def.replacement.verb}:${def.replacement.resource}`,
+			wrap: (target: AnyCommandHandler): AnyCommandHandler => {
+				const execute: AnyCommandHandler["execute"] = async (
+					ctx,
+					rawValues,
+					rawArgs,
+				) => {
+					ctx.logger.warn(deprecationNotice(verb, resource, def.usage));
+					// Override without spreading: the context's `client` and
+					// `tenantId` are lazy getters, and a spread would call them
+					// (building the SDK client even for --dry-run).
+					const replacementCtx: CommandContext = Object.create(ctx, {
+						deprecatedAlias: { value: true, enumerable: true },
+						...(def.replacement.all
+							? { all: { value: true, enumerable: true } }
+							: {}),
+					});
+					await target.execute(replacementCtx, rawValues, rawArgs);
+				};
+				return brandHandler<AnyCommandHandler>({
+					verb: target.verb,
+					resource: target.resource,
+					execute,
+				});
+			},
+		})),
+	);
+}
+
+/** The notice a deprecated command prints on stderr. */
+export function deprecationNotice(
+	verb: string,
+	resource: string,
+	usage: string,
+): string {
+	return `'c8ctl ${verb} ${resource}' is deprecated and will be removed in the next major version. Use '${usage}' with the same flags instead.`;
 }
 
 function isRegistryVerb(verb: string): verb is keyof Registry {
