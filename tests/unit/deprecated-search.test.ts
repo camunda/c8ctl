@@ -1,5 +1,5 @@
 /**
- * Deprecated `search` forms (#1407): `search pi|pd|ut|inc|jobs|users`
+ * Deprecated `search` forms: `search pi|pd|ut|inc|jobs|users`
  * print one deprecation notice on stderr naming their `list` replacement,
  * and send the same request as that replacement.
  *
@@ -7,8 +7,65 @@
  */
 
 import assert from "node:assert";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { c8 } from "../utils/cli.ts";
+import { asyncSpawn } from "../utils/spawn.ts";
+
+const CLI = resolve(import.meta.dirname, "..", "..", "src", "index.ts");
+
+/** Run the CLI in JSON mode against a server answering every request with `body`. */
+async function c8AgainstServer(body: unknown, ...args: string[]) {
+	const server = createServer((req, res) => {
+		req.resume();
+		req.on("end", () => {
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(JSON.stringify(body));
+		});
+	});
+	await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+	const addr = server.address();
+	const port = addr && typeof addr === "object" ? addr.port : 0;
+	const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-deprecated-search-"));
+	writeFileSync(
+		join(dataDir, "session.json"),
+		JSON.stringify({ outputMode: "json" }),
+	);
+	try {
+		return await asyncSpawn(
+			"node",
+			["--experimental-strip-types", CLI, ...args],
+			{
+				env: {
+					PATH: process.env.PATH,
+					CAMUNDA_BASE_URL: `http://127.0.0.1:${port}/v2`,
+					HOME: "/tmp/c8ctl-test-nonexistent-home",
+					C8CTL_DATA_DIR: dataDir,
+				},
+			},
+		);
+	} finally {
+		rmSync(dataDir, { recursive: true, force: true });
+		await new Promise<void>((done) => server.close(() => done()));
+	}
+}
+
+const INCIDENT_INSTANCE = {
+	items: [
+		{
+			processInstanceKey: "2251799813685249",
+			processDefinitionId: "order",
+			processDefinitionVersion: 1,
+			state: "ACTIVE",
+			hasIncident: true,
+			tenantId: "<default>",
+		},
+	],
+	page: { totalItems: 1 },
+};
 
 /** Each deprecated form, its flags, and the command its notice names. */
 const PAIRS: { search: string[]; list: string[]; notice: string }[] = [
@@ -93,6 +150,22 @@ describe("deprecated search forms", () => {
 		const list = request((await c8("list", "pi", "--dry-run")).stdout);
 		assert.strictEqual(search.body.filter.state, undefined);
 		assert.strictEqual(list.body.filter.state, "ACTIVE");
+	});
+
+	test("search pi keeps the plain key of an instance with an incident", async () => {
+		const search = await c8AgainstServer(INCIDENT_INSTANCE, "search", "pi");
+		assert.strictEqual(search.status, 0, search.stderr);
+		assert.ok(search.stdout.includes('"2251799813685249"'), search.stdout);
+		assert.ok(!search.stdout.includes("⚠"), search.stdout);
+
+		const list = await c8AgainstServer(
+			INCIDENT_INSTANCE,
+			"list",
+			"pi",
+			"--all",
+		);
+		assert.strictEqual(list.status, 0, list.stderr);
+		assert.ok(list.stdout.includes("⚠ 2251799813685249"), list.stdout);
 	});
 
 	test("search for other resources prints no notice", async () => {

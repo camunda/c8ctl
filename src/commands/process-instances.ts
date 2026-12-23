@@ -79,7 +79,12 @@ export const listProcessInstancesCommand = defineServiceCommand(
 		render: ({ items }, input, scope) => ({
 			kind: "list",
 			items: items.map((pi) => ({
-				Key: `${pi.hasIncident ? "⚠ " : ""}${pi.processInstanceKey}`,
+				// The deprecated `search pi` keeps its undecorated key, so
+				// scripts can pass it on to `get` or `cancel`.
+				Key:
+					pi.hasIncident && !scope.deprecatedAlias
+						? `⚠ ${pi.processInstanceKey}`
+						: pi.processInstanceKey,
 				"Business ID": pi.businessId || "-",
 				"Process ID": pi.processDefinitionId,
 				State: pi.state,

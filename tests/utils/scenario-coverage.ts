@@ -59,7 +59,7 @@ export function requiredCoverage(): string[] {
 			// A deprecated resource runs its replacement's handler with the
 			// same flags, so its flags are covered by the replacement's
 			// scenarios; tests/unit/deprecated-search.test.ts pins that both
-			// send the same request (#1407). Only the command itself is required.
+			// send the same request. Only the command itself is required.
 			if (
 				resource !== "" &&
 				Object.hasOwn(def.deprecatedResources ?? {}, resource)

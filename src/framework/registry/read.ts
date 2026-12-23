@@ -44,7 +44,7 @@ import {
 } from "./flags.ts";
 
 /**
- * `search` forms with an exact `list` equivalent (#1407, decided in #1408).
+ * `search` forms with an exact `list` equivalent.
  * They keep working through the `list` implementation, with no default
  * state, and print a deprecation notice naming the `list` command.
  */

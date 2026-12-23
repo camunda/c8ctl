@@ -297,6 +297,11 @@ export interface CommandContext {
 	profile: string | undefined;
 	/** Whether --yes was set (skip confirmation prompts). */
 	yes: boolean;
+	/**
+	 * Set when a deprecated command runs through its replacement: the
+	 * replacement keeps the deprecated command's output (e.g. plain keys).
+	 */
+	deprecatedAlias?: boolean;
 }
 
 // ─── CommandHandler ──────────────────────────────────────────────────────────
@@ -862,6 +867,7 @@ export type CommandScope = Pick<
 	| "version"
 	| "resource"
 	| "positionals"
+	| "deprecatedAlias"
 >;
 
 /**
@@ -1062,11 +1068,16 @@ export function deprecatedCommandEntries(): {
 					rawArgs,
 				) => {
 					ctx.logger.warn(deprecationNotice(verb, resource, def.usage));
-					await target.execute(
-						def.replacement.all ? { ...ctx, all: true } : ctx,
-						rawValues,
-						rawArgs,
-					);
+					// Override without spreading: the context's `client` and
+					// `tenantId` are lazy getters, and a spread would call them
+					// (building the SDK client even for --dry-run).
+					const replacementCtx: CommandContext = Object.create(ctx, {
+						deprecatedAlias: { value: true, enumerable: true },
+						...(def.replacement.all
+							? { all: { value: true, enumerable: true } }
+							: {}),
+					});
+					await target.execute(replacementCtx, rawValues, rawArgs);
 				};
 				return brandHandler<AnyCommandHandler>({
 					verb: target.verb,
