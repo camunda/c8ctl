@@ -59,14 +59,14 @@ c8 search vars --name orderId --dry-run
 deprecated
 ```
 
-### search pd names list pd
+### search pd names list pd --newest
 
 ```sh
 c8 search pd --name "*order*" --dry-run
 ```
 
 ```expect contains stderr
-Use 'c8ctl list pd' with the same flags instead.
+Use 'c8ctl list pd --newest' with the same flags instead.
 ```
 
 ```expect json

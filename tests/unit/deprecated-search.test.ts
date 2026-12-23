@@ -81,8 +81,8 @@ const PAIRS: { search: string[]; list: string[]; notice: string }[] = [
 	},
 	{
 		search: ["search", "pd", "--name=*main*", "--version=3"],
-		list: ["list", "pd", "--name=*main*", "--version=3"],
-		notice: "c8ctl list pd",
+		list: ["list", "pd", "--newest", "--name=*main*", "--version=3"],
+		notice: "c8ctl list pd --newest",
 	},
 	{
 		search: ["search", "ut", "--assignee=john"],
@@ -150,6 +150,33 @@ describe("deprecated search forms", () => {
 		const list = request((await c8("list", "pi", "--dry-run")).stdout);
 		assert.strictEqual(search.body.filter.state, undefined);
 		assert.strictEqual(list.body.filter.state, "ACTIVE");
+	});
+
+	test("list pd sends no sort, search pd and list pd --newest sort newest first", async () => {
+		const newestFirst = [
+			{ field: "version", order: "DESC" },
+			{ field: "processDefinitionKey", order: "DESC" },
+		];
+		for (const extra of [[], ["--limit=5"]]) {
+			const list = request(
+				(await c8("list", "pd", ...extra, "--dry-run")).stdout,
+			);
+			assert.deepStrictEqual(list.body, {
+				filter: { tenantId: "<default>" },
+			});
+			for (const args of [
+				["search", "pd"],
+				["list", "pd", "--newest"],
+			]) {
+				const sorted = request(
+					(await c8(...args, ...extra, "--dry-run")).stdout,
+				);
+				assert.deepStrictEqual(sorted.body, {
+					filter: { tenantId: "<default>" },
+					sort: newestFirst,
+				});
+			}
+		}
 	});
 
 	test("search pi keeps the plain key of an instance with an incident", async () => {

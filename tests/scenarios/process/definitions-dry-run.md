@@ -56,6 +56,18 @@ c8 list pd --iid ORDER-PROCESS --iname "*order*" --sortBy Version --asc --limit 
 ORDER-PROCESS
 ```
 
+### list pd --newest sorts newest first
+
+Without `--newest`, `list pd` sends no sort and keeps the server's order.
+
+```sh
+c8 list pd --newest --limit 5 --dry-run
+```
+
+```expect json
+{"command": "list process-definitions", "body": {"sort": [{"field": "version", "order": "DESC"}, {"field": "processDefinitionKey", "order": "DESC"}]}}
+```
+
 ### list pd --desc is accepted
 
 ```sh

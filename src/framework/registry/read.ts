@@ -55,7 +55,7 @@ const DEPRECATED_SEARCH_RESOURCES = {
 	},
 	"process-definition": {
 		replacement: { verb: "list", resource: "process-definition" },
-		usage: "c8ctl list pd",
+		usage: "c8ctl list pd --newest",
 	},
 	"user-task": {
 		replacement: { verb: "list", resource: "user-task", all: true },

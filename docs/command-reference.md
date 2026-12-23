@@ -82,6 +82,7 @@ List resources
 | `--key` | string |  | Filter by key |
 | `--iid` | string |  | Case-insensitive filter by BPMN process ID |
 | `--iname` | string |  | Case-insensitive filter by name |
+| `--newest` | boolean |  | Newest first (by version, then key), so --limit keeps the newest |
 
 </details>
 
@@ -249,6 +250,7 @@ Search variables, element instances, wait states, message subscriptions and othe
 | `--key` | string |  | Filter by key |
 | `--iid` | string |  | Case-insensitive filter by BPMN process ID |
 | `--iname` | string |  | Case-insensitive filter by name |
+| `--newest` | boolean |  | Newest first (by version, then key), so --limit keeps the newest |
 
 </details>
 

@@ -175,6 +175,11 @@ export const PD_SEARCH_FLAGS = {
 		description: "Case-insensitive filter by BPMN process ID",
 	},
 	iname: { type: "string", description: "Case-insensitive filter by name" },
+	newest: {
+		type: "boolean",
+		description:
+			"Newest first (by version, then key), so --limit keeps the newest",
+	},
 } as const satisfies Record<string, FlagDef>;
 
 export const UT_SEARCH_FLAGS = {

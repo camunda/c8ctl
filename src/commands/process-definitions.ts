@@ -105,6 +105,8 @@ export const listProcessDefinitionsCommand = defineServiceCommand(
 				iid: flags.iid,
 				iname: flags.iname,
 				version: validateVersionFlag(scope.version),
+				// The deprecated `search pd` keeps its newest-first order.
+				newest: flags.newest || scope.deprecatedAlias,
 				limit: scope.limit,
 			};
 		},

@@ -18,23 +18,34 @@ type ProcessDefinition = Awaited<
 
 /**
  * `list process-definition` takes the same filters as `search
- * process-definition`, and lists newest first.
+ * process-definition`. It keeps the server's order (no sort), unless
+ * `newest` is set: then it lists newest first, like `search
+ * process-definition`.
  */
-export type ListProcessDefinitionsInput = SearchProcessDefinitionsInput;
+export interface ListProcessDefinitionsInput
+	extends Omit<SearchProcessDefinitionsInput, "serverOrder"> {
+	/** Newest first (by version, then key), so a limit keeps the newest. */
+	newest?: boolean;
+}
+
+function toSearchInput<T extends ListProcessDefinitionsInput>(input: T) {
+	const { newest, ...rest } = input;
+	return { ...rest, serverOrder: !newest };
+}
 
 /** The search request `listProcessDefinitions` sends. */
 export function listProcessDefinitionsRequest(
 	input: ListProcessDefinitionsInput,
 	tenantId: string | undefined,
 ) {
-	return searchProcessDefinitionsRequest(input, tenantId);
+	return searchProcessDefinitionsRequest(toSearchInput(input), tenantId);
 }
 
 export async function listProcessDefinitions(
 	input: ListProcessDefinitionsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ProcessDefinition[] }> {
-	return searchProcessDefinitions(input, ctx);
+	return searchProcessDefinitions(toSearchInput(input), ctx);
 }
 
 export interface ProcessDefinitionKeyInput {
