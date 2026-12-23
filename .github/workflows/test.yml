@@ -333,7 +333,7 @@ jobs:
       # Not `--test-shard`: it splits by file count, and a few long files made
       # the slowest shard take ~7x the fastest. scripts/run-unit-tests.ts
       # splits by the per-file durations in tests/unit/test-durations.json.
-      # Evidence for CLI children that crash (#1394, #1659); the cause is not
+      # Evidence for CLI children that crash; the cause is not
       # known yet. On Windows, WER writes a minidump of any crashing node.exe
       # to the diagnostics directory. On every OS, tests/utils/cli.ts adds
       # --report-on-fatalerror for CLI children and tests/utils/spawn.ts

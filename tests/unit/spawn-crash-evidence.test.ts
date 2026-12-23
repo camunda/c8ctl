@@ -1,5 +1,5 @@
 /**
- * Evidence for CLI children that crash (#1394, #1659): an abnormal death
+ * Evidence for CLI children that crash: an abnormal death
  * names its signal, exit status and elapsed time next to the full stderr,
  * and every retried start-up crash is recorded.
  */

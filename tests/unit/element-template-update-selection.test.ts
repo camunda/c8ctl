@@ -109,8 +109,7 @@ test("--to <id>@<n> pins a version and refuses a missing one", async () => {
 		`${V1.id}@7`,
 	);
 	// The message names the signal, timeout and full stderr: this assertion
-	// once saw a null status (the child was signalled) with no other evidence
-	// (#1394).
+	// once saw a null status (the child was signalled) with no other evidence.
 	assert.strictEqual(missing.status, 1, describeExit(missing));
 	assert.match(missing.stderr, /has no version 7/);
 });
