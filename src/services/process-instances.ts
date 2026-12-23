@@ -20,18 +20,18 @@ import {
 	clientCall,
 	connect,
 	ElementId,
-	fetchAllPages,
 	ProcessDefinitionId,
 	ProcessDefinitionKey,
 	ProcessInstanceKey,
 	sendClientCall,
 	TenantId,
 } from "../core/index.ts";
-import { betweenFilterEntry, matchesCaseInsensitive } from "../utils/index.ts";
 import { callOperation } from "./operations.ts";
-
-/** Page size when c8ctl filters case-insensitively itself. */
-const CI_PAGE_SIZE = 1000;
+import {
+	type SearchProcessInstancesInput,
+	searchProcessInstances,
+	searchProcessInstancesRequest,
+} from "./search.ts";
 
 type ProcessInstance = Awaited<ReturnType<CamundaClient["getProcessInstance"]>>;
 type Variable = Awaited<
@@ -45,27 +45,23 @@ const CONSISTENCY = { consistency: { waitUpToMs: 0 } };
 
 // ─── list ────────────────────────────────────────────────────────────────────
 
-export interface ListProcessInstancesInput {
-	processDefinitionId?: string;
-	businessId?: string;
-	processDefinitionKey?: string;
-	/** Process instance key. */
-	key?: string;
-	parentProcessInstanceKey?: string;
-	/** Process definition ID, case-insensitive. */
-	iid?: string;
-	/** Process definition version. */
-	version?: number;
+/**
+ * `list process-instance` takes the same filters as `search
+ * process-instance`, plus `all`.
+ */
+export interface ListProcessInstancesInput extends SearchProcessInstancesInput {
 	/** Instance state. Default: `ACTIVE`, unless `all` is set. */
 	state?: string;
 	/** Include instances in every state (no default state filter). */
 	all?: boolean;
-	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
-	between?: string;
-	/** Date field `between` filters on. Default: `startDate`. */
-	dateField?: string;
-	/** Maximum number of process instances. Default: all. */
-	limit?: number;
+}
+
+/** By default, only ACTIVE instances, unless `all` is set. */
+function withDefaultState(
+	input: ListProcessInstancesInput,
+): SearchProcessInstancesInput {
+	const { all, ...rest } = input;
+	return { ...rest, state: input.state || (all ? undefined : "ACTIVE") };
 }
 
 /** The search request `listProcessInstances` sends. */
@@ -73,66 +69,14 @@ export function listProcessInstancesRequest(
 	input: ListProcessInstancesInput,
 	tenantId: string | undefined,
 ) {
-	const filter: Record<string, unknown> = { tenantId };
-	if (input.processDefinitionId) {
-		filter.processDefinitionId = input.processDefinitionId;
-	}
-	if (input.businessId) filter.businessId = input.businessId;
-	if (input.processDefinitionKey) {
-		filter.processDefinitionKey = input.processDefinitionKey;
-	}
-	if (input.key) filter.processInstanceKey = input.key;
-	if (input.parentProcessInstanceKey) {
-		filter.parentProcessInstanceKey = input.parentProcessInstanceKey;
-	}
-	if (input.version !== undefined && !Number.isNaN(input.version)) {
-		filter.processDefinitionVersion = input.version;
-	}
-	if (input.state) {
-		filter.state = input.state;
-	} else if (!input.all) {
-		filter.state = "ACTIVE";
-	}
-	const between = betweenFilterEntry({
-		between: input.between,
-		dateField: input.dateField,
-		defaultField: "startDate",
-	});
-	if (between) filter[between.field] = between.filter;
-	return {
-		operation: "searchProcessInstances" as const,
-		body: { filter },
-	};
+	return searchProcessInstancesRequest(withDefaultState(input), tenantId);
 }
 
 export async function listProcessInstances(
 	input: ListProcessInstancesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ProcessInstance[] }> {
-	const { client, defaultTenantId } = await connect(input.target, ctx);
-	const { body } = listProcessInstancesRequest(
-		input,
-		input.tenantId ?? defaultTenantId,
-	);
-	const caseInsensitive = !!input.iid;
-	const items = await callCluster(
-		(signal) =>
-			fetchAllPages(
-				(filter, options) => client.searchProcessInstances(filter, options),
-				body,
-				caseInsensitive ? CI_PAGE_SIZE : undefined,
-				// If c8ctl filters the items itself, fetch all and limit the matches.
-				caseInsensitive ? undefined : input.limit,
-				signal,
-			),
-		ctx,
-	);
-	if (!input.iid) return { items };
-	const iid = input.iid;
-	const matches = items.filter((pi) =>
-		matchesCaseInsensitive(pi.processDefinitionId, iid),
-	);
-	return { items: matches.slice(0, input.limit) };
+	return searchProcessInstances({ ...input, ...withDefaultState(input) }, ctx);
 }
 
 // ─── get ─────────────────────────────────────────────────────────────────────

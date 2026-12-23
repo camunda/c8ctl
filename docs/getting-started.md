@@ -396,7 +396,7 @@ Pass `--profile` to any command to use a different profile without changing the 
 ```bash
 c8 list pi --profile=staging
 c8 deploy ./process.bpmn --profile=prod
-c8 search ut --assignee=jane --profile=dev
+c8 list ut --all --assignee=jane --profile=dev
 ```
 
 The `--profile` flag works with both CLI profiles and Camunda Modeler profiles (prefixed with `modeler:`):

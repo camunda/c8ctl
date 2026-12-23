@@ -176,6 +176,18 @@ function resourcePurpose(
 	def: CommandDef,
 	resource: string,
 ): string {
+	const deprecated = def.deprecatedResources?.[canonicalOf(resource)];
+	const purpose = resourcePurposeOf(verb, def, resource);
+	return deprecated
+		? `${purpose} (deprecated: use ${deprecated.usage})`
+		: purpose;
+}
+
+function resourcePurposeOf(
+	verb: string,
+	def: CommandDef,
+	resource: string,
+): string {
 	// Only a flagless example describes the resource as a whole.
 	const examples = examplesFor(verb, def, resource).filter(
 		(ex) => !ex.command.split(/\s+/).some((w) => w.startsWith("-")),

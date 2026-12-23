@@ -131,6 +131,7 @@ List resources
 | `--errorMessage` | string |  | Filter by error message |
 | `--ierrorMessage` | string |  | Case-insensitive filter by error message |
 | `--iid` | string |  | Case-insensitive filter by BPMN process ID |
+| `--includeCalled` | boolean |  | Also include incidents of the process and decision instances that --processInstanceKey called (combined with other filters: Camunda 8.9+) |
 
 </details>
 
@@ -217,6 +218,10 @@ List resources
 ```bash
 c8 list pi                                                  # List process instances
 c8 list pd                                                  # List process definitions
+c8 list pd --iname='*order*'                                # List process definitions by name, case-insensitive
+c8 list ut --assignee=john                                  # List the open user tasks assigned to john
+c8 list jobs --type='*service*'                             # List jobs with type containing "service"
+c8 list inc --processInstanceKey=2251799813685249 --includeCalled  # List incidents of a process instance and the instances it called
 c8 list users                                               # List users
 c8 list cluster-variables                                   # List cluster variables
 c8 list secrets                                             # List secret references (names only; Camunda 8.10+)
@@ -226,7 +231,7 @@ c8 list secrets                                             # List secret refere
 
 ### `search`
 
-Search resources with filters (wildcards, date ranges, case-insensitive)
+Search variables, element instances, wait states, message subscriptions and other resources with filters
 
 **Resources:** pi (process-instance), pd (process-definition), ut (user-task), inc (incident), jobs, vars (variable), users (user), roles (role), groups (group), tenants (tenant), auth (authorization), mapping-rules (mapping-rule), ws (wait-state), ei (element-instance), message-subscriptions (message-subscription), cluster-variables (cluster-variable)
 
@@ -447,26 +452,31 @@ Search resources with filters (wildcards, date ranges, case-insensitive)
 **Examples:**
 
 ```bash
-c8 search pi --state=ACTIVE                                 # Search for active process instances
-c8 search pd --bpmnProcessId=myProcess                      # Search process definitions by ID
-c8 search pd --name='*main*'                                # Search process definitions with wildcard
-c8 search ut --assignee=john                                # Search user tasks assigned to john
-c8 search inc --state=ACTIVE                                # Search for active incidents
-c8 search jobs --type=myJobType                             # Search jobs by type
-c8 search jobs --type='*service*'                           # Search jobs with type containing "service"
 c8 search variables --name=myVar                            # Search for variables by name
 c8 search variables --value=foo                             # Search for variables by value
 c8 search variables --processInstanceKey=123 --fullValue    # Search variables with full values
-c8 search pd --iname='*order*'                              # Case-insensitive search by name
-c8 search ut --iassignee=John                               # Case-insensitive search by assignee
 c8 search ws --waitStateType=JOB                            # Search wait states of type JOB
 c8 search ws --elementType=SERVICE_TASK                     # Search wait states on service tasks
 c8 search ei --processInstanceKey=2251799813685249          # Search the element instances of a process instance
 c8 search message-subscriptions --processInstanceKey=2251799813685249  # Search the message subscriptions of a process instance
-c8 search inc --processInstanceKey=2251799813685249 --includeCalled  # Search incidents of a process instance and the instances it called
 c8 search cluster-variables --name='DB_*'                   # Search cluster variables by name
 c8 search auth --own --resourceType=CLUSTER_VARIABLE        # Search your own authorizations on cluster variables
 ```
+
+### Deprecated search forms
+
+`search pi`, `search pd`, `search ut`, `search inc`, `search jobs` and `search users` are deprecated. They still work, with the same results as before, and print a deprecation notice on stderr (never on stdout or in `--json` output). They will be removed in the next major version. Use the `list` command with the same flags:
+
+| Deprecated | Use instead |
+| --- | --- |
+| `c8ctl search pi …` | `c8ctl list pi --all …` |
+| `c8ctl search pd …` | `c8ctl list pd …` |
+| `c8ctl search ut …` | `c8ctl list ut --all …` |
+| `c8ctl search inc …` | `c8ctl list inc …` |
+| `c8ctl search jobs …` | `c8ctl list jobs …` |
+| `c8ctl search users …` | `c8ctl list users …` |
+
+`--all` keeps every state, as `search` did; with `--state`, `list` filters on that state alone.
 
 ---
 

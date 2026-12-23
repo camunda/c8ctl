@@ -208,10 +208,10 @@ retry: 60s
 COMPLETED
 ```
 
-### search pi by process ID and state
+### list pi by process ID and state
 
 ```sh
-c8 search pi --id simple-user-task --state ACTIVE
+c8 list pi --id simple-user-task --state ACTIVE
 ```
 
 retry: 60s
@@ -220,14 +220,10 @@ retry: 60s
 {{piKey}}
 ```
 
-```expect contains
-Found
-```
-
-### search pi by key returns it as JSON
+### list pi by key returns it as JSON
 
 ```sh
-c8 search pi --key {{piKey}} --json
+c8 list pi --all --key {{piKey}} --json
 ```
 
 retry: 60s
@@ -236,10 +232,10 @@ retry: 60s
 [{"Key": "{{piKey}}", "Process ID": "simple-user-task", "State": "ACTIVE"}]
 ```
 
-### search pi by definition key, case-insensitive ID, sorted and limited
+### list pi by definition key, case-insensitive ID, sorted and limited
 
 ```sh
-c8 search pi --processDefinitionKey {{utKey}} --iid SIMPLE-USER-TASK --bpmnProcessId simple-user-task --sortBy Key --desc --limit 1000
+c8 list pi --all --processDefinitionKey {{utKey}} --iid SIMPLE-USER-TASK --bpmnProcessId simple-user-task --sortBy Key --desc --limit 1000
 ```
 
 retry: 60s
@@ -248,10 +244,10 @@ retry: 60s
 {{piKey}}
 ```
 
-### search pi --processDefinitionId with --between and --asc
+### list pi --processDefinitionId with --between and --asc
 
 ```sh
-c8 search pi --processDefinitionId simple-user-task --between 2000-01-01.. --dateField startDate --sortBy Key --asc
+c8 list pi --all --processDefinitionId simple-user-task --between 2000-01-01.. --dateField startDate --sortBy Key --asc
 ```
 
 retry: 60s
@@ -260,14 +256,14 @@ retry: 60s
 {{piKey}}
 ```
 
-### search pi finds no child instances of a process without call activities
+### list pi finds no child instances of a process without call activities
 
 ```sh
-c8 search pi --parentProcessInstanceKey {{piKey}}
+c8 list pi --all --parentProcessInstanceKey {{piKey}}
 ```
 
 ```expect contains
-No process instances found matching the criteria
+No process instances found
 ```
 
 ### get pi --variables includes the variables
@@ -436,7 +432,7 @@ The batch selects its instances with a process-instance search; an instance
 that is not indexed yet is silently left out.
 
 ```sh
-c8 search pi --processDefinitionKey {{sourceKey}} --state ACTIVE --json
+c8 list pi --processDefinitionKey {{sourceKey}} --state ACTIVE --json
 ```
 
 retry: 60s
@@ -591,7 +587,7 @@ The batch selects instances through the search index; user tasks are indexed
 separately.
 
 ```sh
-c8 search ut --processInstanceKey {{batchModKey}} --state CREATED --json
+c8 list ut --processInstanceKey {{batchModKey}} --state CREATED --json
 ```
 
 retry: 60s
@@ -607,7 +603,7 @@ indexed separately from user tasks; an instance that is not indexed yet is
 silently left out.
 
 ```sh
-c8 search pi --processDefinitionKey {{batchDefKey}} --state ACTIVE --json
+c8 list pi --processDefinitionKey {{batchDefKey}} --state ACTIVE --json
 ```
 
 retry: 60s
@@ -649,7 +645,7 @@ retry: 60s
 ### The batch moved the token from Task_A to Task_B
 
 ```sh
-c8 search ut --processInstanceKey {{batchModKey}} --state CREATED --json
+c8 list ut --processInstanceKey {{batchModKey}} --state CREATED --json
 ```
 
 retry: 60s
@@ -672,7 +668,7 @@ On a Camunda 8.9+ cluster:
 c8 create pi --id simple-user-task --businessId order-123
 ```
 
-Then `c8 list pi --businessId order-123` and `c8 search pi --businessId order-123`
+Then `c8 list pi --businessId order-123` and `c8 list pi --all --businessId order-123`
 list the instance with `order-123` in the Business ID column, and
 `c8 await pi --id simple-process --businessId claim-456` completes with
 `"businessId": "claim-456"` in its result.
@@ -686,7 +682,7 @@ at `Task_A`:
 c8 modify pi <key> --move Task_A=Task_B
 ```
 
-The instance then waits at `Task_B` only (`c8 search ut --processInstanceKey <key>`).
+The instance then waits at `Task_B` only (`c8 list ut --all --processInstanceKey <key>`).
 `c8 modify pi <key> --terminate Task_B` on another such instance (after
 `--activate Task_B`) leaves it waiting only at `Task_A`.
 

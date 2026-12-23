@@ -24,7 +24,7 @@ import {
 	type suspendProcessDefinitionsInput,
 	TenantId,
 } from "../services/index.ts";
-import { suspensionRows } from "../utils/index.ts";
+import { suspensionRows, validateVersionFlag } from "../utils/index.ts";
 
 // ─── get pd ──────────────────────────────────────────────────────────────────
 
@@ -104,6 +104,7 @@ export const listProcessDefinitionsCommand = defineServiceCommand(
 				key: flags.key,
 				iid: flags.iid,
 				iname: flags.iname,
+				version: validateVersionFlag(scope.version),
 				limit: scope.limit,
 			};
 		},

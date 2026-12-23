@@ -170,6 +170,14 @@ export interface CommandDef {
 	 * dispatch map gets their handlers from `operationCommandEntries()`.
 	 */
 	resourceOperations?: Record<string, OperationCommandDef>;
+	/**
+	 * Deprecated resources of this verb, by canonical resource name. Each
+	 * still runs, as the command it names in `replacement` (a verb and
+	 * resource with a dispatch handler, e.g. `list process-instance`), and
+	 * prints a deprecation notice on stderr naming `usage`. `all` runs the
+	 * replacement with `--all` set, so no default state filter applies.
+	 */
+	deprecatedResources?: Readonly<Record<string, DeprecatedResourceDef>>;
 	/** Verb aliases that dispatch to this command (e.g. "rm" → remove, "w" → watch). */
 	aliases?: string[];
 	/**
@@ -219,6 +227,14 @@ export interface CommandDef {
 	 * has no place in terminal help (e.g. an exit-code table).
 	 */
 	docsNotes?: readonly string[];
+}
+
+/** A deprecated resource of a verb (see `CommandDef.deprecatedResources`). */
+export interface DeprecatedResourceDef {
+	/** The verb and canonical resource that run instead, e.g. `list process-instance`. */
+	replacement: { verb: string; resource: string; all?: boolean };
+	/** The command the notice names, e.g. `c8ctl list pi --all`. */
+	usage: string;
 }
 
 // ─── Resource Aliases ────────────────────────────────────────────────────────

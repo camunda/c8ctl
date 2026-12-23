@@ -147,7 +147,7 @@ c8ctl-scn-user-b{{*}}c8ctl-scn-user-a
 ### Search users by username
 
 ```sh
-c8 search users --username=c8ctl-scn-user-a --json
+c8 list users --username=c8ctl-scn-user-a --json
 ```
 
 retry: 60s
@@ -163,7 +163,7 @@ c8ctl-scn-user-b
 ### Search users by name and email
 
 ```sh
-c8 search users --name="Scenario User B" --email=scn-b@example.com
+c8 list users --name="Scenario User B" --email=scn-b@example.com
 ```
 
 ```expect contains
@@ -177,7 +177,7 @@ c8ctl-scn-user-a
 ### Search users sorted ascending with a limit
 
 ```sh
-c8 search users --sortBy=Username --asc --limit=10
+c8 list users --sortBy=Username --asc --limit=10
 ```
 
 ```expect contains
@@ -187,7 +187,7 @@ c8ctl-scn-user-a{{*}}c8ctl-scn-user-b
 ### Search with no match says so
 
 ```sh
-c8 search users --username=c8ctl-scn-no-such-user
+c8 list users --username=c8ctl-scn-no-such-user
 ```
 
 ```expect contains
@@ -207,7 +207,7 @@ c8ctl-scn-user-a{{*}}c8ctl-scn-user-b
 ### Search users sorted descending
 
 ```sh
-c8 search users --sortBy="Username" --desc --limit=50
+c8 list users --sortBy="Username" --desc --limit=50
 ```
 
 ```expect contains
