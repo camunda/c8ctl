@@ -51,10 +51,25 @@ const TS_STRIP_DIAGNOSTICS = pathToFileURL(
  * stripping, so it gets no TypeScript preload either: loading one would
  * start the type stripper the `dist` mode exists to avoid.
  */
-const ENTRY_NODE_ARGS =
-	CLI === DIST_CLI
+const ENTRY_NODE_ARGS = [
+	...crashReportNodeArgs(),
+	...(CLI === DIST_CLI
 		? []
-		: ["--experimental-strip-types", "--import", TS_STRIP_DIAGNOSTICS];
+		: ["--experimental-strip-types", "--import", TS_STRIP_DIAGNOSTICS]),
+];
+
+/**
+ * In CI (`C8CTL_CRASH_DIAGNOSTICS_DIR` set), a CLI child that hits a fatal
+ * V8/Node error writes a diagnostic report there, which the workflow uploads
+ * as an artifact. Native crashes on Windows are captured by WER local dumps
+ * that the workflow enables. Evidence only: nothing changes how the CLI runs.
+ */
+function crashReportNodeArgs(): string[] {
+	const dir = process.env.C8CTL_CRASH_DIAGNOSTICS_DIR;
+	return dir === undefined || dir === ""
+		? []
+		: ["--report-on-fatalerror", `--report-directory=${dir}`];
+}
 
 /**
  * A shared temp data dir with outputMode set to "json" so that tests

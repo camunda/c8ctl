@@ -7,6 +7,7 @@ import assert from "node:assert";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { describeExit } from "../utils/spawn.ts";
 import {
 	createUpdateWorkspace,
 	FIXTURE_BPMN,
@@ -107,7 +108,10 @@ test("--to <id>@<n> pins a version and refuses a missing one", async () => {
 		"--to",
 		`${V1.id}@7`,
 	);
-	assert.strictEqual(missing.status, 1);
+	// The message names the signal, timeout and full stderr: this assertion
+	// once saw a null status (the child was signalled) with no other evidence
+	// (#1394).
+	assert.strictEqual(missing.status, 1, describeExit(missing));
 	assert.match(missing.stderr, /has no version 7/);
 });
 
