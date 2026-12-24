@@ -184,13 +184,14 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `extension` - Add, list, update or remove runtime OpenAPI extensions
 - `cluster-api` - Call any Orchestration Cluster API operation (generated from the SDK)
 - `hub` - Call any Camunda Hub Public API operation (generated from the SDK)
+- `console` - Call any Camunda Console API operation (generated from the SDK)
 - `mcp-proxy` - Start a STDIO to remote HTTP MCP proxy server
 - `feedback` - Open the feedback page to report issues or request features
 - `catalog` - Show every command as one catalog (for agents)
 - `help` (alias: `menu`) - Show help
 - `which` - Show active profile or output mode
 
-**Resources**: authorization (auth), catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, cluster-registration, cluster-registrations, cluster-usage-metrics, cluster-variable, element-instance (ei), environments, file, files, folder, form, group, incident (inc), info, job, jobs, mapping-rule (mr), member, members, message (msg), message-subscription, plugin, process-definition (pd), process-instance (pi), profile, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, resource, role, secret, tenant, topology, user, user-task (ut), variable (var, vars), version, versions, wait-state (ws), workspace, workspace-environments, workspaces
+**Resources**: activity-events, activity-events-csv, authorization (auth), backup, backup-schedule, backups, catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, client, clients, cluster, cluster-encryption, cluster-registration, cluster-registrations, cluster-usage-metrics, cluster-variable, clusters, element-instance (ei), environments, external-idp, external-idp-credential, external-idps, failover, file, files, folder, form, from-backup, group, incident (inc), info, ip-allowlist, ip-ranges, ip-whitelist, job, jobs, mapping-rule (mr), member, members, message (msg), message-subscription, monitoring, monitoring-client, monitoring-client-password, monitoring-clients, parameters, plugin, process-definition (pd), process-instance (pi), profile, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, resource, restore-status, role, secret, secure-connectivity, secure-connectivity-status, tenant, topology, user, user-task (ut), variable (var, vars), version, versions, wait-state (ws), workspace, workspace-environments, workspaces
 <!-- verb-resource-list:end -->
 
 **Tip**: Run `c8ctl help <command>` to see detailed help for specific commands with all available flags.

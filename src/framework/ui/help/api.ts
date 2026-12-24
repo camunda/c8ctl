@@ -10,6 +10,7 @@ import {
 	bodyFlagValueHint,
 	type CatalogOrigin,
 	clusterApiCatalog,
+	consoleApiCatalog,
 	describeCatalogOrigin,
 	escapePointer,
 	hubApiCatalog,
@@ -528,6 +529,28 @@ export function showHubHelp(
 				"preference to CAMUNDA_CLIENT_ID/SECRET (with CAMUNDA_HUB_TOKEN_AUDIENCE),",
 				"which cluster commands keep using. CAMUNDA_CONSOLE_BASE_URL is the",
 				"Console API, not Hub. --verbose names the credential set used.",
+			],
+		},
+		options,
+	);
+}
+
+/** Help for `c8ctl console` (see `showApiHelp`). */
+export function showConsoleHelp(
+	logger: Logger,
+	options: { words?: readonly string[]; json?: boolean } = {},
+): void {
+	showApiHelp(
+		logger,
+		consoleApiCatalog,
+		{
+			title: "Call any Camunda Console API operation",
+			notes: [
+				"Console is configured by environment variables only (no profile):",
+				"CAMUNDA_CONSOLE_CLIENT_ID and CAMUNDA_CONSOLE_CLIENT_SECRET, a Console",
+				"API client from Console > Organization > Administration API (token",
+				"audience api.cloud.camunda.io). CAMUNDA_CONSOLE_BASE_URL overrides the",
+				"Console API address (default https://api.cloud.camunda.io).",
 			],
 		},
 		options,

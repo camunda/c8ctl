@@ -13,6 +13,7 @@ import {
 	type ApiCatalog,
 	clusterApiCatalog,
 	clusterApiQueryFlags,
+	consoleApiCatalog,
 	hubApiCatalog,
 } from "../../utils/index.ts";
 import type { FlagDef } from "./common.ts";
@@ -249,6 +250,26 @@ export function apiDocsTable(catalog: ApiCatalog): string[] {
 					`| \`c8ctl ${catalog.namespace} ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/[\\|]/g, "\\$&")} |`,
 			),
 		"",
+	];
+}
+
+/**
+ * Flags of `c8ctl console`: `--body` plus every query parameter and
+ * top-level body field of any generated Console operation.
+ */
+export const CONSOLE_FLAGS: Record<string, FlagDef> =
+	apiCatalogFlags(consoleApiCatalog);
+
+/** The generated console commands as a Markdown table for the docs page. */
+export function consoleDocsNotes(): string[] {
+	return [
+		"Each command is generated from the `@camunda8/console-api` SDK's operation catalogue and spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). Responses print as JSON. `--dry-run` previews the request (it needs no credentials).",
+		"",
+		"Console is configured by environment variables only; there is no profile section for it. Set `CAMUNDA_CONSOLE_CLIENT_ID` and `CAMUNDA_CONSOLE_CLIENT_SECRET` to a Console API client (Console > Organization > Administration API). The token audience is `api.cloud.camunda.io` (`CAMUNDA_CONSOLE_OAUTH_AUDIENCE` overrides it) and the token endpoint is `https://login.cloud.camunda.io/oauth/token` (`CAMUNDA_CONSOLE_OAUTH_URL` or `CAMUNDA_OAUTH_URL`). `CAMUNDA_CONSOLE_BASE_URL` overrides the Console API address (default `https://api.cloud.camunda.io`). A 401 means Console did not accept the credentials; a 403 means the API client lacks the scope.",
+		"",
+		"**Generated commands:**",
+		"",
+		...apiDocsTable(consoleApiCatalog),
 	];
 }
 

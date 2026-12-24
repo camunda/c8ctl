@@ -3,7 +3,7 @@
  *
  * A coverage entry is `verb:resource` (or `verb` for a verb without
  * resources) for a command, and `verb:resource --flag` for each of its
- * flags except the global ones. Generated `cluster-api` and `hub` operations
+ * flags except the global ones. Generated `cluster-api`, `hub` and `console` operations
  * are out of scope (camunda/api-test-generator covers them).
  */
 
@@ -21,6 +21,7 @@ import { parseCommand, type Scenario } from "./scenarios.ts";
 export const GENERATED_VERBS: ReadonlySet<string> = new Set([
 	"cluster-api",
 	"hub",
+	"console",
 ]);
 
 const GLOBAL_FLAG_NAMES = new Set(Object.keys(GLOBAL_FLAGS));

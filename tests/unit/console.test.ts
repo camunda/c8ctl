@@ -1,0 +1,278 @@
+/**
+ * `c8ctl console`: one generated command per Camunda Console API operation,
+ * named by `@camunda8/console-api`'s spec metadata, built by the same
+ * catalogue engine as `cluster-api` and `hub`, and sent through the
+ * generated Console service.
+ *
+ * - Coverage: every Console SDK operation has exactly one command, whose
+ *   client method is the SDK's operation name.
+ * - Requests: the service sends what the preview says, with a Console API
+ *   client token (env-only credentials, audience api.cloud.camunda.io).
+ * - Errors: configuration, 401/403/404 and token failures map to the
+ *   error contract and never carry the response body.
+ */
+
+import assert from "node:assert";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { operations } from "@camunda8/console-api/operations";
+import { specMetadata } from "@camunda8/console-api/spec-metadata";
+import { classifyConsoleError } from "../../src/core/console-client.ts";
+import { isC8ctlError } from "../../src/core/index.ts";
+import {
+	callConsoleOperation,
+	callConsoleOperationByName,
+	callConsoleOperationRequest,
+	isConsoleOperation,
+} from "../../src/services/console-operations.ts";
+import { consoleApiCatalog } from "../../src/utils/command-local/console-api-catalog.ts";
+import { c8WithOptions, parseJson } from "../utils/cli.ts";
+
+const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-console-test-"));
+after(() => rmSync(dataDir, { recursive: true, force: true }));
+
+function c8Console(extraEnv: Record<string, string>, ...args: string[]) {
+	return c8WithOptions(
+		{
+			isolatedEnv: true,
+			env: { HOME: dataDir, C8CTL_DATA_DIR: dataDir, ...extraEnv },
+		},
+		"console",
+		...args,
+	);
+}
+
+const ENV = {
+	CAMUNDA_CONSOLE_CLIENT_ID: "console-id",
+	CAMUNDA_CONSOLE_CLIENT_SECRET: "console-secret",
+	CAMUNDA_CONSOLE_BASE_URL: "https://console.example.com",
+	CAMUNDA_CONSOLE_OAUTH_URL: "https://login.example.com/oauth/token",
+	CAMUNDA_SDK_HTTP_RETRY_MAX_ATTEMPTS: "1",
+};
+
+interface Seen {
+	method: string;
+	url: string;
+	body?: unknown;
+	authorization?: string | null;
+}
+
+/** A fetch that answers the token endpoint and records Console requests. */
+function fakeFetch(
+	respond: (request: Seen) => Response = () => Response.json({ ok: true }),
+) {
+	const seen: Seen[] = [];
+	const tokenBodies: string[] = [];
+	const fetchImpl: typeof fetch = async (input, init) => {
+		const request = new Request(input, init);
+		if (request.url === ENV.CAMUNDA_CONSOLE_OAUTH_URL) {
+			tokenBodies.push(await request.text());
+			return Response.json({
+				access_token: "the-token",
+				token_type: "Bearer",
+				expires_in: 3600,
+			});
+		}
+		const text = await request.text();
+		const entry: Seen = {
+			method: request.method,
+			url: request.url,
+			authorization: request.headers.get("authorization"),
+			...(text ? { body: JSON.parse(text) } : {}),
+		};
+		seen.push(entry);
+		return respond(entry);
+	};
+	return { fetchImpl, seen, tokenBodies };
+}
+
+describe("console catalog", () => {
+	test("every Console SDK operation has exactly one command", () => {
+		const methods = consoleApiCatalog.commands().map((c) => c.clientMethod);
+		assert.deepStrictEqual([...methods].sort(), Object.keys(operations).sort());
+		assert.strictEqual(new Set(methods).size, methods.length);
+		assert.deepStrictEqual(consoleApiCatalog.exclusions(), []);
+	});
+
+	test("commands are named by the SDK's cli block, positionals by its path params", () => {
+		for (const op of specMetadata.operations) {
+			const command = consoleApiCatalog
+				.commands()
+				.find((c) => c.operationId === op.operationId);
+			assert.ok(command, op.operationId);
+			assert.strictEqual(command.clientMethod, op.methodName);
+			assert.deepStrictEqual(command.command, op.cli?.command);
+			assert.deepStrictEqual(command.positionals, op.pathParams);
+			assert.ok(isConsoleOperation(command.clientMethod));
+		}
+	});
+
+	test("no two commands share a path", () => {
+		const paths = consoleApiCatalog
+			.commands()
+			.flatMap((c) => [c.command, ...c.aliases].map((p) => p.join(" ")));
+		assert.strictEqual(new Set(paths).size, paths.length);
+	});
+});
+
+describe("console services", () => {
+	test("the preview needs no credentials and uses the configured address", () => {
+		const preview = callConsoleOperationRequest(
+			{ operation: "getCluster", input: { clusterUuid: "c1" } },
+			undefined,
+			{ env: { CAMUNDA_CONSOLE_BASE_URL: "https://console.example.com/" } },
+		);
+		assert.deepStrictEqual(
+			{ method: preview.method, url: preview.url },
+			{ method: "GET", url: "https://console.example.com/clusters/c1" },
+		);
+		const defaulted = callConsoleOperationRequest({
+			operation: "getClusters",
+			input: {},
+		});
+		assert.strictEqual(defaulted.url, "https://api.cloud.camunda.io/clusters");
+	});
+
+	test("an unknown operation or a dot-segment path parameter is invalid input", () => {
+		for (const call of [
+			() => callConsoleOperationRequest({ operation: "nope", input: {} }),
+			() =>
+				callConsoleOperationRequest({
+					operation: "getCluster",
+					input: { clusterUuid: ".." },
+				}),
+		]) {
+			assert.throws(
+				call,
+				(e: unknown) => isC8ctlError(e) && e.code === "invalid-input",
+			);
+		}
+	});
+
+	test("sends the previewed request with a Console API client token", async () => {
+		const { fetchImpl, seen, tokenBodies } = fakeFetch();
+		const input = {
+			clusterUuid: "c1",
+			clientName: "my-client",
+			permissions: ["Zeebe"],
+		};
+		await callConsoleOperationByName(
+			{ operation: "createClient", input },
+			{ env: ENV, fetch: fetchImpl },
+		);
+		const preview = callConsoleOperationRequest(
+			{ operation: "createClient", input },
+			undefined,
+			{ env: ENV },
+		);
+		assert.strictEqual(seen.length, 1);
+		assert.strictEqual(seen[0].method, preview.method);
+		assert.strictEqual(seen[0].url, preview.url);
+		assert.deepStrictEqual(seen[0].body, preview.body);
+		assert.strictEqual(seen[0].authorization, "Bearer the-token");
+		assert.match(tokenBodies[0] ?? "", /api\.cloud\.camunda\.io/);
+	});
+
+	test("an operation without parameters is called without input", async () => {
+		const { fetchImpl, seen } = fakeFetch(() => Response.json([]));
+		const result = await callConsoleOperation(
+			{ operation: "getClusters" },
+			{ env: ENV, fetch: fetchImpl },
+		);
+		assert.deepStrictEqual(result, []);
+		assert.strictEqual(seen[0].url, "https://console.example.com/clusters");
+	});
+
+	test("missing credentials are an invalid connection", async () => {
+		await assert.rejects(
+			callConsoleOperation({ operation: "getClusters" }, { env: {} }),
+			(e: unknown) =>
+				isC8ctlError(e) &&
+				e.code === "invalid-connection" &&
+				/CAMUNDA_CONSOLE_CLIENT_ID/.test(e.message),
+		);
+	});
+
+	for (const [status, code] of [
+		[401, "unauthorized"],
+		[403, "forbidden"],
+		[404, "not-found"],
+		[400, "request-rejected"],
+	] as const) {
+		test(`HTTP ${status} is ${code} and never carries the response body`, async () => {
+			const { fetchImpl } = fakeFetch(() =>
+				Response.json({ secret: "do-not-print" }, { status }),
+			);
+			await assert.rejects(
+				callConsoleOperation(
+					{ operation: "getCluster", input: { clusterUuid: "c1" } },
+					{ env: ENV, fetch: fetchImpl },
+				),
+				(e: unknown) =>
+					isC8ctlError(e) &&
+					e.code === code &&
+					!JSON.stringify({ ...e.toJSON(), cause: e.cause }).includes(
+						"do-not-print",
+					),
+			);
+		});
+	}
+
+	test("a rejected token request is unauthorized", () => {
+		const error = Object.assign(new Error("token failed"), {
+			name: "AuthSdkError",
+			status: 401,
+		});
+		const classified = classifyConsoleError(error);
+		assert.strictEqual(classified.code, "unauthorized");
+		assert.match(classified.message, /CAMUNDA_CONSOLE_CLIENT_ID/);
+	});
+
+	test("an abort cancels the request", async () => {
+		const controller = new AbortController();
+		controller.abort();
+		await assert.rejects(
+			callConsoleOperation(
+				{ operation: "getClusters" },
+				{ env: ENV, signal: controller.signal },
+			),
+			(e: unknown) => isC8ctlError(e) && e.code === "cancelled",
+		);
+	});
+});
+
+describe("c8ctl console", () => {
+	test("--help lists the generated commands and the env-only configuration", async () => {
+		const r = await c8Console({}, "--help");
+		assert.strictEqual(r.status, 0, r.stderr);
+		assert.match(r.stdout, /cluster get/);
+		assert.match(r.stdout, /CAMUNDA_CONSOLE_CLIENT_ID/);
+	});
+
+	test("--dry-run previews the request without credentials", async () => {
+		const r = await c8Console(
+			{},
+			"cluster",
+			"get",
+			"c1",
+			"--dry-run",
+			"--json",
+		);
+		assert.strictEqual(r.status, 0, r.stderr);
+		const preview = parseJson(r);
+		assert.deepStrictEqual(preview, {
+			dryRun: true,
+			command: "console cluster get",
+			method: "GET",
+			url: "https://api.cloud.camunda.io/clusters/c1",
+		});
+	});
+
+	test("without credentials it names the variables to set", async () => {
+		const r = await c8Console({}, "clusters", "get");
+		assert.notStrictEqual(r.status, 0);
+		assert.match(r.stderr, /CAMUNDA_CONSOLE_CLIENT_SECRET/);
+	});
+});

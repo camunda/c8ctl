@@ -83,6 +83,8 @@ const DYNAMIC_CALL_ALLOW_LIST: AllowList = {
 		"generated cluster services: dispatch any operation by name",
 	"src/services/hub-operations.ts":
 		"generated Hub services: dispatch any operation by name",
+	"src/services/console-operations.ts":
+		"generated Console services: dispatch any operation by name",
 	"src/core/client-call.ts":
 		"generic client call helper behind sendClientCall (wrapped in callCluster)",
 };

@@ -36,6 +36,11 @@ const RESERVED_FLAG_NAMES: ReadonlySet<string> = new Set([
 /** The fields of one spec metadata operation the catalogue reads. */
 export interface ApiSpecOperation {
 	readonly operationId: string;
+	/**
+	 * The SDK client method of the operation, when the SDK names it apart
+	 * from the `operationId` (the Console SDK's `methodName`).
+	 */
+	readonly methodName?: string;
 	readonly path: string;
 	readonly method: string;
 	readonly summary?: string;
@@ -181,7 +186,10 @@ export interface ApiQueryFlag {
 export interface ApiCommand {
 	/** The spec `operationId`. */
 	readonly operationId: string;
-	/** The client method (the operationId with `XML` spelled `Xml`). */
+	/**
+	 * The client method: the operation's `methodName` when the SDK names one,
+	 * else the operationId with `XML` spelled `Xml`.
+	 */
 	readonly clientMethod: string;
 	readonly resource: string;
 	readonly verb: string;
@@ -369,7 +377,7 @@ function toCommand(
 		: undefined;
 	return {
 		operationId: op.operationId,
-		clientMethod: op.operationId.replace(/XML/g, "Xml"),
+		clientMethod: op.methodName ?? op.operationId.replace(/XML/g, "Xml"),
 		resource: cli.resource,
 		verb: cli.verb,
 		command: cli.command,

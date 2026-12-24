@@ -22,6 +22,7 @@ const root = join(import.meta.dirname, "../..");
 const SDK_MAIN_ENTRIES = [
 	"@camunda8/orchestration-cluster-api/index.js",
 	"@camunda8/hub-api/index.js",
+	"@camunda8/console-api/index.js",
 ];
 
 /** The `@camunda8/*` main entries a fresh Node process resolves running `code`. */

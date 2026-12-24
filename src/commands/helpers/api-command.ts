@@ -594,7 +594,7 @@ async function warnNewerFields(
 
 /** The handler of every generated command under one namespace verb. */
 export function defineApiCommand(
-	verb: "cluster-api" | "hub",
+	verb: "cluster-api" | "hub" | "console",
 	descriptor: ApiCommandDescriptor,
 ) {
 	return defineCommand(verb, "", async (ctx, flags) =>

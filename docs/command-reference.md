@@ -2152,6 +2152,129 @@ Hub is configured by the Hub SDK's environment variables: `CAMUNDA_HUB_ADDRESS` 
 
 ---
 
+### `console`
+
+Call any Camunda Console API operation; run 'c8ctl console --help' for the list
+
+**Usage:** `c8 console <command> [args]`
+
+**Resources:** activity-events, activity-events-csv, backup, backup-schedule, backups, client, clients, cluster, cluster-encryption, clusters, external-idp, external-idp-credential, external-idps, failover, from-backup, ip-allowlist, ip-ranges, ip-whitelist, member, members, monitoring, monitoring-client, monitoring-client-password, monitoring-clients, parameters, restore-status, secret, secrets (secret), secure-connectivity, secure-connectivity-status
+
+**Flags:**
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--body` | string |  | Request body as JSON, or @\<file> to read it from a file (operations with a body) |
+| `--schedule` | string |  | Request body field of UpdateSchedule (--body wins on conflict) |
+| `--clientName` | string |  | Request body field of CreateClient, PutExternalIdp, PatchExternalIdp (--body wins on conflict) |
+| `--permissions` | string |  | Request body field of CreateClient (--body wins on conflict) |
+| `--autoUpdate` | string |  | Request body field of CreateCluster (--body wins on conflict) |
+| `--backupRegionId` | string |  | Request body field of CreateCluster (--body wins on conflict) |
+| `--channelId` | string |  | Request body field of CreateCluster (--body wins on conflict) |
+| `--description` | string |  | Request body field of CreateCluster, UpdateCluster (--body wins on conflict) |
+| `--encryption` | string |  | Request body field of CreateCluster (--body wins on conflict) |
+| `--generationId` | string |  | Request body field of CreateCluster (--body wins on conflict) |
+| `--hardwarePackages` | string |  | Request body field of CreateCluster (--body wins on conflict) |
+| `--identityBackendChecksEnabled` | string |  | Request body field of CreateCluster (--body wins on conflict) |
+| `--name` | string |  | Request body field of CreateCluster, UpdateCluster (--body wins on conflict) |
+| `--planTypeId` | string |  | Request body field of CreateCluster (--body wins on conflict) |
+| `--regionId` | string |  | Request body field of CreateCluster (--body wins on conflict) |
+| `--stageLabel` | string |  | Request body field of CreateCluster, UpdateCluster (--body wins on conflict) |
+| `--numberOfAllocatedHwPackages` | string |  | Request body field of UpdateCluster (--body wins on conflict) |
+| `--primaryEncryptionKeyId` | string |  | Request body field of UpdateClusterEncryption (--body wins on conflict) |
+| `--secondaryEncryptionKeyId` | string |  | Request body field of UpdateClusterEncryption (--body wins on conflict) |
+| `--additionalJwkSetUris` | string |  | Request body field of PutExternalIdp, PatchExternalIdp (--body wins on conflict) |
+| `--audiences` | string |  | Request body field of PutExternalIdp, PatchExternalIdp (--body wins on conflict) |
+| `--clientId` | string |  | Request body field of PutExternalIdp, PatchExternalIdp (--body wins on conflict) |
+| `--clientIdClaim` | string |  | Request body field of PutExternalIdp, PatchExternalIdp (--body wins on conflict) |
+| `--credential` | string |  | Request body field of PutExternalIdp (--body wins on conflict) |
+| `--enabled` | string |  | Request body field of PutExternalIdp, PatchExternalIdp (--body wins on conflict) |
+| `--issuerUri` | string |  | Request body field of PutExternalIdp, PatchExternalIdp (--body wins on conflict) |
+| `--preferUsernameClaim` | string |  | Request body field of PutExternalIdp, PatchExternalIdp (--body wins on conflict) |
+| `--protocol` | string |  | Request body field of PutExternalIdp, PatchExternalIdp (--body wins on conflict) |
+| `--scopes` | string |  | Request body field of PutExternalIdp, PatchExternalIdp (--body wins on conflict) |
+| `--usernameClaim` | string |  | Request body field of PutExternalIdp, PatchExternalIdp (--body wins on conflict) |
+| `--clientSecret` | string |  | Request body field of PutExternalIdpCredential (--body wins on conflict) |
+| `--type` | string |  | Request body field of PutExternalIdpCredential (--body wins on conflict) |
+| `--backupIds` | string |  | Request body field of TriggerFailover (--body wins on conflict) |
+| `--restoreBackupId` | string |  | Request body field of TriggerFailover (--body wins on conflict) |
+| `--ipallowlist` | string |  | Request body field of UpdateIpAllowlist (--body wins on conflict) |
+| `--ipwhitelist` | string |  | Request body field of UpdateIpWhitelist (--body wins on conflict) |
+| `--orgRoles` | string |  | Request body field of UpdateMembers (--body wins on conflict) |
+| `--username` | string |  | Request body field of CreateMonitoringClient (--body wins on conflict) |
+| `--secretName` | string |  | Request body field of CreateSecret (--body wins on conflict) |
+| `--secretValue` | string |  | Request body field of CreateSecret, UpdateSecret (--body wins on conflict) |
+| `--allowedPrincipals` | string |  | Request body field of ActivateSecureConnectivity (--body wins on conflict) |
+| `--allowedRegions` | string |  | Request body field of ActivateSecureConnectivity (--body wins on conflict) |
+
+**Examples:**
+
+```bash
+c8 console clusters get                                     # List the clusters of the organization (JSON output)
+CAMUNDA_CONSOLE_CLIENT_ID=<id> CAMUNDA_CONSOLE_CLIENT_SECRET=<secret> c8ctl console cluster get <clusterUuid>  # Call Console with a Console API client
+```
+
+Each command is generated from the `@camunda8/console-api` SDK's operation catalogue and spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). Responses print as JSON. `--dry-run` previews the request (it needs no credentials).
+
+Console is configured by environment variables only; there is no profile section for it. Set `CAMUNDA_CONSOLE_CLIENT_ID` and `CAMUNDA_CONSOLE_CLIENT_SECRET` to a Console API client (Console > Organization > Administration API). The token audience is `api.cloud.camunda.io` (`CAMUNDA_CONSOLE_OAUTH_AUDIENCE` overrides it) and the token endpoint is `https://login.cloud.camunda.io/oauth/token` (`CAMUNDA_CONSOLE_OAUTH_URL` or `CAMUNDA_OAUTH_URL`). `CAMUNDA_CONSOLE_BASE_URL` overrides the Console API address (default `https://api.cloud.camunda.io`). A 401 means Console did not accept the credentials; a 403 means the API client lacks the scope.
+
+**Generated commands:**
+
+| Command | Operation | Summary |
+|---------|-----------|---------|
+| `c8ctl console activity-events get` | `GetJson` |  |
+| `c8ctl console activity-events-csv get` | `GetCsv` |  |
+| `c8ctl console backup create <clusterUuid>` | `CreateBackup` |  |
+| `c8ctl console backup delete <clusterUuid> <backupId>` | `DeleteBackup` |  |
+| `c8ctl console backup-schedule delete <clusterUuid>` | `DeleteSchedule` |  |
+| `c8ctl console backup-schedule get <clusterUuid>` | `GetSchedule` |  |
+| `c8ctl console backup-schedule update <clusterUuid>` | `UpdateSchedule` |  |
+| `c8ctl console backups get <clusterUuid>` | `GetBackups` |  |
+| `c8ctl console client create <clusterUuid>` | `CreateClient` |  |
+| `c8ctl console client delete <clusterUuid> <clientId>` | `DeleteClient` |  |
+| `c8ctl console client get <clusterUuid> <clientId>` | `GetClient` |  |
+| `c8ctl console clients get <clusterUuid>` | `GetClients` |  |
+| `c8ctl console cluster create` | `CreateCluster` |  |
+| `c8ctl console cluster delete <clusterUuid>` | `DeleteCluster` |  |
+| `c8ctl console cluster get <clusterUuid>` | `GetCluster` |  |
+| `c8ctl console cluster update <clusterUuid>` | `UpdateCluster` |  |
+| `c8ctl console cluster upgrade <clusterUuid>` | `UpgradeCluster` |  |
+| `c8ctl console cluster wake <clusterUuid>` | `Wake` |  |
+| `c8ctl console cluster-encryption update <clusterUuid>` | `UpdateClusterEncryption` |  |
+| `c8ctl console clusters get` | `GetClusters` |  |
+| `c8ctl console external-idp delete <clusterUuid> <name>` | `DeleteExternalIdp` |  |
+| `c8ctl console external-idp get <clusterUuid> <name>` | `GetExternalIdp` |  |
+| `c8ctl console external-idp put <clusterUuid> <name>` | `PutExternalIdp` |  |
+| `c8ctl console external-idp update <clusterUuid> <name>` | `PatchExternalIdp` |  |
+| `c8ctl console external-idp-credential put <clusterUuid> <name>` | `PutExternalIdpCredential` |  |
+| `c8ctl console external-idps get <clusterUuid>` | `ListExternalIdps` |  |
+| `c8ctl console failover trigger <clusterUuid>` | `TriggerFailover` |  |
+| `c8ctl console from-backup restore <clusterUuid> <backupId>` | `RestoreFromBackup` |  |
+| `c8ctl console ip-allowlist update <clusterUuid>` | `UpdateIpAllowlist` |  |
+| `c8ctl console ip-ranges get` | `GetMeta` |  |
+| `c8ctl console ip-whitelist update <clusterUuid>` | `UpdateIpWhitelist` |  |
+| `c8ctl console member create <email>` | `UpdateMembers` |  |
+| `c8ctl console member delete <email>` | `DeleteMember` |  |
+| `c8ctl console members get` | `GetMembers` |  |
+| `c8ctl console monitoring activate <clusterUuid>` | `ActivateMonitoring` |  |
+| `c8ctl console monitoring deactivate <clusterUuid>` | `DeactivateMonitoring` |  |
+| `c8ctl console monitoring-client create <clusterUuid>` | `CreateMonitoringClient` |  |
+| `c8ctl console monitoring-client delete <clusterUuid> <clientUuid>` | `DeleteMonitoringClient` |  |
+| `c8ctl console monitoring-client-password rotate <clusterUuid> <clientUuid>` | `RotateMonitoringClientPassword` |  |
+| `c8ctl console monitoring-clients get <clusterUuid>` | `GetMonitoringClients` |  |
+| `c8ctl console parameters get` | `GetParameters` |  |
+| `c8ctl console restore-status get <clusterUuid> <backupId>` | `GetRestore` |  |
+| `c8ctl console secret create <clusterUuid>` | `CreateSecret` |  |
+| `c8ctl console secret delete <clusterUuid> <secretName>` | `DeleteSecret` |  |
+| `c8ctl console secret update <clusterUuid> <secretName>` | `UpdateSecret` |  |
+| `c8ctl console secrets get <clusterUuid>` | `GetSecrets` |  |
+| `c8ctl console secure-connectivity activate <clusterUuid>` | `ActivateSecureConnectivity` |  |
+| `c8ctl console secure-connectivity deactivate <clusterUuid>` | `DeactivateSecureConnectivity` |  |
+| `c8ctl console secure-connectivity-status get <clusterUuid>` | `GetSecureConnectivityStatus` |  |
+
+
+---
+
 ### `mcp-proxy`
 
 Start a STDIO MCP proxy (bridges local MCP clients to remote Camunda 8)

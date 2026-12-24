@@ -73,6 +73,7 @@ describe("COMMAND_REGISTRY completeness", () => {
 		"output",
 		"completion",
 		"hub",
+		"console",
 		"mcp-proxy",
 		"feedback",
 		"help",
