@@ -595,7 +595,8 @@ export async function runApiCommand(
 		);
 	}
 	// Once the request is handed off, Console may already have issued the
-	// secret: Ctrl+C must not exit before it is saved or its loss reported.
+	// secret: Ctrl+C or a termination signal must not end the process before
+	// it is saved or its loss reported.
 	const releaseInterrupt = deferInterrupt(ctx);
 	try {
 		return await sendAndSaveSecret(
@@ -614,28 +615,46 @@ export async function runApiCommand(
 }
 
 /**
- * Hold SIGINT until the returned release is called: an interrupt in
- * between is reported, not acted on, and the exit code says it happened.
+ * The signals held while a secret is in flight, with the exit code each one
+ * gives (128 + its number). Windows has no SIGTERM to handle.
+ */
+const HELD_SIGNALS: ReadonlyMap<NodeJS.Signals, number> = new Map<
+	NodeJS.Signals,
+	number
+>([
+	["SIGINT", 130],
+	["SIGHUP", 129],
+	...(process.platform === "win32"
+		? []
+		: [["SIGTERM", 143] satisfies [NodeJS.Signals, number]]),
+]);
+
+/**
+ * Hold SIGINT, SIGTERM and SIGHUP until the returned release is called: a
+ * signal in between is reported, not acted on, and the exit code names the
+ * first one. fetch's own header and body timeouts still bound the wait.
  */
 function deferInterrupt(ctx: CommandContext): () => void {
-	let interrupted = false;
-	const onInterrupt = () => {
-		if (!interrupted) {
+	let exitCode: number | undefined;
+	const onInterrupt = (signal: NodeJS.Signals) => {
+		if (exitCode === undefined) {
+			exitCode = HELD_SIGNALS.get(signal);
 			ctx.logger.warn(
 				"Interrupt received: waiting for the credential-issuing request to finish so its secret is saved or its loss reported.",
 			);
 		}
-		interrupted = true;
 	};
-	process.on("SIGINT", onInterrupt);
+	for (const signal of HELD_SIGNALS.keys()) process.on(signal, onInterrupt);
 	return () => {
-		process.removeListener("SIGINT", onInterrupt);
-		if (!interrupted) return;
-		process.exitCode = 130;
+		for (const signal of HELD_SIGNALS.keys()) {
+			process.removeListener(signal, onInterrupt);
+		}
+		if (exitCode === undefined) return;
+		process.exitCode = exitCode;
 		// A failed request is rendered by the error handler, which calls
 		// process.exit(1): keep the interrupt status on that path too.
 		process.once("exit", () => {
-			process.exitCode = 130;
+			process.exitCode = exitCode;
 		});
 	};
 }

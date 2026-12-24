@@ -366,6 +366,7 @@ describe("c8ctl console --secret-file", () => {
 	async function interruptedRotation(
 		answer: (res: import("node:http").ServerResponse) => void,
 		path: string,
+		signal: NodeJS.Signals,
 	) {
 		let child: import("node:child_process").ChildProcess | undefined;
 		let pending: import("node:http").ServerResponse | undefined;
@@ -386,7 +387,7 @@ describe("c8ctl console --secret-file", () => {
 		await withConsole(
 			(res) => {
 				pending = res;
-				child?.kill("SIGINT");
+				child?.kill(signal);
 				release();
 			},
 			async (env, requests) => {
@@ -413,34 +414,44 @@ describe("c8ctl console --secret-file", () => {
 		return result;
 	}
 
-	const noChildSigint =
-		process.platform === "win32" && "no SIGINT delivery to a child on Windows";
+	const noChildSignals =
+		process.platform === "win32" && "no signal delivery to a child on Windows";
 
-	test("Ctrl+C while the rotation is in flight still saves the secret", {
-		skip: noChildSigint,
-	}, async () => {
-		const path = join(dir, "interrupted");
-		const r = await interruptedRotation(ok, path);
-		assert.strictEqual(r.requests, 1);
-		assert.strictEqual(readFileSync(path, "utf8"), PASSWORD);
-		assert.match(r.stderr, /Interrupt received/);
-		assert.ok(!r.stderr.includes(PASSWORD));
-		assert.strictEqual(r.code, 130);
-	});
+	for (const [signal, exitCode] of [
+		["SIGINT", 130],
+		["SIGTERM", 143],
+		["SIGHUP", 129],
+	] satisfies [NodeJS.Signals, number][]) {
+		test(`${signal} while the rotation is in flight still saves the secret, exit ${exitCode}`, {
+			skip: noChildSignals,
+		}, async () => {
+			const path = join(dir, `interrupted-${signal}`);
+			const r = await interruptedRotation(ok, path, signal);
+			assert.strictEqual(r.requests, 1);
+			assert.strictEqual(readFileSync(path, "utf8"), PASSWORD);
+			assert.match(r.stderr, /Interrupt received/);
+			assert.ok(!r.stderr.includes(PASSWORD));
+			assert.strictEqual(r.code, exitCode);
+		});
 
-	test("Ctrl+C then a lost answer: the failure is reported, exit stays 130", {
-		skip: noChildSigint,
-	}, async () => {
-		const path = join(dir, "interrupted-lost");
-		const r = await interruptedRotation((res) => {
-			res.statusCode = 504;
-			res.end(JSON.stringify({ title: "gateway timeout" }));
-		}, path);
-		assert.ok(r.requests >= 1);
-		assert.strictEqual(existsSync(path), !cleansUp);
-		assert.match(r.stderr, /may have succeeded/);
-		assert.strictEqual(r.code, 130);
-	});
+		test(`${signal} then a lost answer: the failure is reported, exit stays ${exitCode}`, {
+			skip: noChildSignals,
+		}, async () => {
+			const path = join(dir, `interrupted-lost-${signal}`);
+			const r = await interruptedRotation(
+				(res) => {
+					res.statusCode = 504;
+					res.end(JSON.stringify({ title: "gateway timeout" }));
+				},
+				path,
+				signal,
+			);
+			assert.ok(r.requests >= 1);
+			assert.strictEqual(existsSync(path), !cleansUp);
+			assert.match(r.stderr, /may have succeeded/);
+			assert.strictEqual(r.code, exitCode);
+		});
+	}
 
 	test("a failed request (HTTP 500) leaves no file and says it may have succeeded", async () => {
 		await withConsole(
