@@ -13,7 +13,12 @@
 
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { C8ctlError, isRecord, type Logger } from "../../core/index.ts";
+import {
+	C8ctlError,
+	isRecord,
+	type Logger,
+	redactNamedFields,
+} from "../../core/index.ts";
 import {
 	type CommandContext,
 	type CommandResult,
@@ -580,6 +585,19 @@ export async function runApiCommand(
 		result = await descriptor.send(ctx, command, input, parts);
 	} catch (error) {
 		discardSecretFile(secretFile);
+		// No definite answer (timeout, connection lost after sending): the
+		// secret may have been issued, and it was not saved.
+		if (error instanceof C8ctlError && error.code === "outcome-unknown") {
+			throw new C8ctlError(
+				"outcome-unknown",
+				`${error.message} '${verb} ${command.command.join(" ")}' may have succeeded and issued a new secret, which was NOT saved to ${secretFile.path}: check the credential, or rotate it again.`,
+				{
+					...(error.field !== undefined && { field: error.field }),
+					...(error.problem !== undefined && { problem: error.problem }),
+					...(error.details !== undefined && { details: error.details }),
+				},
+			);
+		}
 		throw error;
 	}
 	return renderResponse(
@@ -666,20 +684,9 @@ function saveSecrets(
 					}),
 		);
 		process.exitCode = 1;
-		return redactSecrets(record, secretFields);
+		return redactNamedFields(record, secretFields);
 	}
-	return { ...redactSecrets(record, secretFields), secretFile: file.path };
-}
-
-function redactSecrets(
-	record: Record<string, unknown>,
-	secretFields: readonly string[],
-): Record<string, unknown> {
-	const copy: Record<string, unknown> = { ...record };
-	for (const field of secretFields) {
-		if (Object.hasOwn(copy, field)) copy[field] = "[REDACTED]";
-	}
-	return copy;
+	return { ...redactNamedFields(record, secretFields), secretFile: file.path };
 }
 
 /**

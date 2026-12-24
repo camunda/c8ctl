@@ -81,6 +81,13 @@ function propertyNames(
 	return names;
 }
 
+/** Whether `text` names `path`, as is or JSON-escaped (Windows backslashes). */
+function mentionsPath(text: string, path: string): boolean {
+	return (
+		text.includes(path) || text.includes(JSON.stringify(path).slice(1, -1))
+	);
+}
+
 describe("console secret operations", () => {
 	test("are derived from the response schemas", () => {
 		assert.deepStrictEqual(consoleSecretCommands(), [
@@ -289,7 +296,7 @@ describe("c8ctl console --secret-file", () => {
 			const t = await rotate(env, "--secret-file", textPath);
 			assert.strictEqual(t.status, 0, t.stderr);
 			assert.ok(!t.stdout.includes(PASSWORD));
-			assert.ok(t.stdout.includes(textPath));
+			assert.ok(mentionsPath(t.stdout, textPath), t.stdout);
 		});
 	});
 
@@ -305,6 +312,24 @@ describe("c8ctl console --secret-file", () => {
 				assert.notStrictEqual(r.status, 0);
 				assert.strictEqual(requests.length, 1);
 				assert.ok(!existsSync(path));
+			},
+		);
+	});
+
+	test("a lost answer says the secret may have been issued", async () => {
+		await withConsole(
+			(res) => {
+				res.statusCode = 504;
+				res.end(JSON.stringify({ title: "gateway timeout" }));
+			},
+			async (env, requests) => {
+				const path = join(dir, "lost");
+				const r = await rotate(env, "--secret-file", path);
+				assert.notStrictEqual(r.status, 0);
+				assert.ok(requests.length >= 1);
+				assert.ok(!existsSync(path));
+				assert.match(r.stderr, /may have succeeded/);
+				assert.match(r.stderr, /rotate it again/);
 			},
 		);
 	});

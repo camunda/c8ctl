@@ -40,6 +40,13 @@ const CONSOLE_ENV = [
 
 const PASSWORD = "pw-in-process-41c2";
 
+/** Whether `text` names `path`, as is or JSON-escaped (Windows backslashes). */
+function mentionsPath(text: string, path: string): boolean {
+	return (
+		text.includes(path) || text.includes(JSON.stringify(path).slice(1, -1))
+	);
+}
+
 describe("console --secret-file in-process", () => {
 	const dir = mkdtempSync(join(tmpdir(), "c8ctl-console-inproc-"));
 	const saved = new Map<string, string | undefined>();
@@ -151,7 +158,7 @@ describe("console --secret-file in-process", () => {
 		assert.strictEqual(readFileSync(path, "utf8"), PASSWORD);
 		assert.deepStrictEqual(errors, []);
 		assert.ok(!out.join("\n").includes(PASSWORD));
-		assert.ok(out.join("\n").includes(path), out.join("\n"));
+		assert.ok(mentionsPath(out.join("\n"), path), out.join("\n"));
 	});
 
 	test("a failed request removes the file", async () => {

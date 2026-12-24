@@ -28,8 +28,8 @@ import {
 export interface SecretFile {
 	readonly path: string;
 	readonly fd: number;
-	readonly dev: number;
-	readonly ino: number;
+	readonly dev: bigint;
+	readonly ino: bigint;
 	/** Whether `fd` was closed (it is closed exactly once). */
 	closed: boolean;
 }
@@ -59,21 +59,58 @@ export function createSecretFile(path: string): SecretFile {
 		constants.O_EXCL |
 		constants.O_WRONLY |
 		(constants.O_NOFOLLOW ?? 0);
+	// Windows has no O_NOFOLLOW, and an exclusive create there goes through
+	// a dangling symlink or junction: refuse any existing entry first.
+	refuseExisting(path);
 	const fd = openSync(path, flags, 0o600);
+	let file: SecretFile;
 	try {
-		const { dev, ino } = fstatSync(fd);
-		return { path, fd, dev, ino, closed: false };
+		const { dev, ino } = fstatSync(fd, { bigint: true });
+		file = { path, fd, dev, ino, closed: false };
 	} catch (error) {
 		closeSync(fd);
 		throw error;
 	}
+	if (!ownsSecretPath(file)) {
+		file.closed = true;
+		closeSync(fd);
+		throw Object.assign(
+			new Error(`EEXIST: ${path} was replaced while c8ctl created it`),
+			{ code: "EEXIST" },
+		);
+	}
+	return file;
+}
+
+function refuseExisting(path: string): void {
+	if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return;
+	throw Object.assign(
+		new Error(`EEXIST: file already exists, open '${path}'`),
+		{
+			code: "EEXIST",
+			path,
+		},
+	);
+}
+
+/**
+ * Whether two stats name the same file. Compared as bigints: Windows file
+ * ids exceed 2^53. A `dev` of 0 (some Windows file systems report no volume
+ * serial) is compared by file id alone.
+ */
+function sameFile(
+	a: { dev: bigint; ino: bigint },
+	b: { dev: bigint; ino: bigint },
+): boolean {
+	if (a.ino !== b.ino) return false;
+	return a.dev === b.dev || a.dev === 0n || b.dev === 0n;
 }
 
 /** Whether `file.path` still names the file c8ctl created. */
 export function ownsSecretPath(file: SecretFile): boolean {
 	try {
-		const stat = lstatSync(file.path);
-		return stat.dev === file.dev && stat.ino === file.ino;
+		const stat = lstatSync(file.path, { bigint: true });
+		return !stat.isSymbolicLink() && stat.isFile() && sameFile(stat, file);
 	} catch {
 		return false;
 	}
