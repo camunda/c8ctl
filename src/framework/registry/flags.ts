@@ -50,7 +50,8 @@ export const PI_SEARCH_FLAGS = {
 	},
 	state: {
 		type: "string",
-		description: "Filter by state (ACTIVE, COMPLETED, etc)",
+		description:
+			"Filter by state (ACTIVE, COMPLETED, etc; list: any for every state)",
 	},
 	key: { type: "string", description: "Filter by key" },
 	parentProcessInstanceKey: {
@@ -183,7 +184,10 @@ export const PD_SEARCH_FLAGS = {
 } as const satisfies Record<string, FlagDef>;
 
 export const UT_SEARCH_FLAGS = {
-	state: { type: "string", description: "Filter by state" },
+	state: {
+		type: "string",
+		description: "Filter by state (list: any for every state)",
+	},
 	assignee: { type: "string", description: "Filter by assignee" },
 	processInstanceKey: {
 		type: "string",
