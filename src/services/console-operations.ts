@@ -69,6 +69,8 @@ export async function createConsoleServiceClient(
 			...(ctx.fetch && { fetch: ctx.fetch }),
 		});
 	} catch (error) {
+		// A setting the SDK flagged already names it in `field`: keep it.
+		if (error instanceof C8ctlError) throw error;
 		throw new C8ctlError(
 			"invalid-connection",
 			`The Console configuration is invalid: ${(error instanceof Error ? error.message : String(error)).replace(/\s*\n\s*/g, "; ")}. ${CONSOLE_CREDENTIALS_HINT}`,

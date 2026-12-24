@@ -29,6 +29,7 @@ import {
 	callConsoleOperation,
 	callConsoleOperationByName,
 	callConsoleOperationRequest,
+	createConsoleServiceClient,
 	isConsoleOperation,
 } from "../../src/services/console-operations.ts";
 import { consoleApiCatalog } from "../../src/utils/command-local/console-api-catalog.ts";
@@ -151,6 +152,22 @@ describe("console services", () => {
 			assert.throws(
 				call,
 				(e: unknown) => isC8ctlError(e) && e.code === "invalid-input",
+			);
+		}
+	});
+
+	test("an invalid base URL names its setting on live calls too", async () => {
+		for (const base of [" ", "not a url"]) {
+			await assert.rejects(
+				createConsoleServiceClient({
+					env: {
+						CAMUNDA_CONSOLE_CLIENT_ID: "id",
+						CAMUNDA_CONSOLE_CLIENT_SECRET: "secret",
+						CAMUNDA_CONSOLE_BASE_URL: base,
+					},
+				}),
+				(e: unknown) =>
+					isC8ctlError(e) && e.field === "CAMUNDA_CONSOLE_BASE_URL",
 			);
 		}
 	});
