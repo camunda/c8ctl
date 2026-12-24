@@ -325,6 +325,21 @@ Plugin Commands:
 
 Plugins without a `metadata` export still work — their commands appear in the help output without descriptions.
 
+### Context-dependent commands
+
+To answer `c8ctl help` and `c8ctl completion <shell>` quickly, c8ctl caches the commands every plugin exported in a plugin command manifest and reuses it until c8ctl, the installed plugins, the profile and tenant names or the `CAMUNDA_*`/`ZEEBE_*` environment variables change. It does not watch a profile's stored settings or the working directory.
+
+If your plugin builds its command set from such context (for example, from a profile's settings or from files in the current directory), declare it in your metadata:
+
+```typescript
+export const metadata = {
+  dynamicCommands: true,
+  commands: { /* ... */ },
+};
+```
+
+Help and completion then load your plugin on every run instead of listing it from the cache; the other plugins stay cached. Keep loading such a plugin fast, as it now runs for every help and completion request.
+
 ## Command precedence
 
 Built-in commands take precedence over plugin commands. If a plugin exports a command with the same name as a built-in command (for example, `list` or `deploy`), the built-in command runs.

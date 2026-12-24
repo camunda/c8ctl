@@ -653,8 +653,8 @@ describe("hub authentication errors", () => {
 
 	for (const status of [400, 401, 403]) {
 		test(`a token endpoint ${status} reports rejected credentials`, async () => {
-			// The SDK sends the request without a token when the token request
-			// fails, so Hub answers 401; the hint names the credentials.
+			// The SDK (0.6+) fails the request when the token request fails,
+			// without sending it to Hub; the hint names the credentials.
 			tokenFailWith = status;
 			failUnauthenticated = true;
 			// Keep the SDK's token retries but shrink their backoff: the test
@@ -669,7 +669,13 @@ describe("hub authentication errors", () => {
 			failUnauthenticated = false;
 			assert.notStrictEqual(result.status, 0);
 			const output = result.stdout + result.stderr;
-			assert.match(output, /HTTP 401.*CAMUNDA_CLIENT_ID/s);
+			assert.match(
+				output,
+				new RegExp(
+					`rejected the API client credentials \\(HTTP ${status}\\).*CAMUNDA_CLIENT_ID`,
+					"s",
+				),
+			);
 			assert.ok(!output.includes("client-secret-must-not-leak"), output);
 		});
 	}
@@ -888,6 +894,36 @@ describe("hub token request failures", () => {
 			assert.strictEqual(error.cause, undefined);
 		});
 	}
+
+	/** The 0.6 shape: an outer error with `status`, wrapping the 0.5 shape. */
+	function nestedTokenFetchFailed(status: number): Error {
+		const inner = tokenFetchFailed(
+			Object.assign(new Error(`HTTP ${status}`), { status }),
+		);
+		Object.assign(inner, { status });
+		const outer = new Error("TOKEN_FETCH_FAILED: wrapped", { cause: inner });
+		Object.assign(outer, { code: "TOKEN_FETCH_FAILED", status });
+		return outer;
+	}
+
+	for (const status of [400, 401, 403]) {
+		test(`a nested token endpoint ${status} is unauthorized with the credentials hint`, () => {
+			const error = classifyHubError(nestedTokenFetchFailed(status));
+			assert.strictEqual(error.code, "unauthorized");
+			assert.match(
+				error.message,
+				new RegExp(`HTTP ${status}.*CAMUNDA_CLIENT_ID`, "s"),
+			);
+			assert.strictEqual(error.cause, undefined);
+		});
+	}
+
+	test("a nested token failure without a status is connection-failed", () => {
+		const inner = tokenFetchFailed(new Error("ECONNREFUSED"));
+		const outer = new Error("TOKEN_FETCH_FAILED: wrapped", { cause: inner });
+		Object.assign(outer, { code: "TOKEN_FETCH_FAILED" });
+		assert.strictEqual(classifyHubError(outer).code, "connection-failed");
+	});
 
 	for (const status of [400, 401, 403]) {
 		test(`callHub reports a token endpoint ${status} as unauthorized`, async () => {

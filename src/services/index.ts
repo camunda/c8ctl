@@ -6,6 +6,7 @@ export * from "./catalogs.ts";
 export * from "./client.ts";
 export * from "./cluster-variables.ts";
 export * from "./console-operations.ts";
+export * from "./cross-search.ts";
 export * from "./deploy.ts";
 export * from "./expressions.ts";
 export * from "./extension-spec.ts";

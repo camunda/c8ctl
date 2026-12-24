@@ -790,10 +790,26 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		if (!options.recursive) {
 			rearmIfReplaced.set(path, () => {
 				if (closed || shuttingDown || current === undefined) return;
-				const identity = fileIdentity();
+				let identity: string | undefined;
+				try {
+					const s = statSync(path, { bigint: true });
+					identity = `${s.dev}:${s.ino}`;
+				} catch (error) {
+					// A missing file is left to the `rename` path. Any other
+					// failure (a symlink loop, no permission) means the path was
+					// replaced by something that cannot be watched: re-arm, so
+					// the failure is reported even if no native `rename` event
+					// arrives (macOS may drop it).
+					const missing =
+						error instanceof Error &&
+						"code" in error &&
+						error.code === "ENOENT";
+					if (!missing) rearm();
+					return;
+				}
 				// Replaced by a save (new inode): the native watch still follows
-				// the old file. A missing file is left to the `rename` path.
-				if (identity !== undefined && identity !== armedOn) rearm();
+				// the old file.
+				if (identity !== armedOn) rearm();
 			});
 		}
 		return {

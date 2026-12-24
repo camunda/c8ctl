@@ -49,6 +49,18 @@ describe("list filters", () => {
 		assert.deepStrictEqual(all.body.filter, { tenantId: "t" });
 	});
 
+	test("--state any removes the default state filter case-insensitively", () => {
+		for (const state of ["any", "ANY"]) {
+			assert.deepStrictEqual(listUserTasksRequest({ state }, "t").body.filter, {
+				tenantId: "t",
+			});
+			assert.deepStrictEqual(
+				listProcessInstancesRequest({ state }, "t").body.filter,
+				{ tenantId: "t" },
+			);
+		}
+	});
+
 	test("list incident sends error and definition filters", () => {
 		const { body } = listIncidentsRequest(
 			{

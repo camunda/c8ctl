@@ -28,6 +28,7 @@ import {
 	analyzePluginFlags,
 	COMMAND_REGISTRY,
 	type CommandContext,
+	clearLoadedPlugins,
 	commandRegistryEntries,
 	createDryRun,
 	describeMisplacedFlags,
@@ -43,6 +44,7 @@ import {
 	globalOptions,
 	isFlagShapedProfileValue,
 	isHostIncompatiblePluginCommand,
+	isKnownResource,
 	isPassthroughPluginCommand,
 	loadInstalledExtensions,
 	loadInstalledPlugins,
@@ -58,6 +60,7 @@ import {
 	readFreshPluginManifest,
 	refreshCompletionsIfStale,
 	rejectUnsupportedDateFilter,
+	resourceFlagBucket,
 	savePluginManifest,
 	showCommandHelp,
 	showHelp,
@@ -572,7 +575,10 @@ async function main() {
 
 	// Every path below may create a client (plugins at import time too):
 	// load the SDK's client factory now so `createClient` stays synchronous.
-	if (!describedPlugins) await loadClusterSdk();
+	// A plugin that opted out of the manifest (#1671) still loads, and may
+	// create a client while it does.
+	if (!describedPlugins || describedPlugins.dynamicPlugins.length > 0)
+		await loadClusterSdk();
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
@@ -588,7 +594,22 @@ async function main() {
 		},
 	});
 	if (describedPlugins) {
-		usePluginManifest(describedPlugins);
+		usePluginManifest(describedPlugins.commands);
+		if (describedPlugins.dynamicPlugins.length > 0) {
+			await loadInstalledPlugins({
+				only: new Set(describedPlugins.dynamicPlugins),
+			});
+			// A dynamic plugin now exporting a command the manifest records
+			// would bypass the collision policy, which needs every plugin in
+			// load order: fall back to a full load (#1671).
+			const cached = new Set(
+				describedPlugins.commands.map((c) => c.commandName),
+			);
+			if (Object.keys(getPluginCommands()).some((n) => cached.has(n))) {
+				clearLoadedPlugins();
+				await loadInstalledPlugins();
+			}
+		}
 	} else if (
 		asksForHelp(argv) ||
 		needsPlugins(stage1.verb, stage1.rest, c8ctl.dryRun ?? false)
@@ -1095,7 +1116,16 @@ async function main() {
 		verb === "complete" &&
 		!resource &&
 		(values.line !== undefined || values.tokens !== undefined);
-	if (!resource && VERB_REQUIRES_RESOURCE.has(verb) && !isCompletionQuery) {
+	// `search --text=<text>` is the cross-resource search (#1674): its text
+	// takes the resource's place.
+	const isTextSearch =
+		verb === "search" && !resource && typeof values.text === "string";
+	if (
+		!resource &&
+		VERB_REQUIRES_RESOURCE.has(verb) &&
+		!isCompletionQuery &&
+		!isTextSearch
+	) {
 		if (values.help) {
 			showVerbResources(verb);
 			return;
@@ -1136,7 +1166,11 @@ async function main() {
 	const commandDef = getCommandDef(verb);
 	if (commandDef) {
 		const effectiveFlags =
-			commandDef.resourceFlags?.[normalizedResource] ?? commandDef.flags;
+			commandDef.resourceFlags?.[normalizedResource] ??
+			(isKnownResource(commandDef, normalizedResource)
+				? undefined
+				: resourceFlagBucket(commandDef, normalizedResource)) ??
+			commandDef.flags;
 		validateFlags(values, effectiveFlags);
 		rejectUnsupportedDateFilter(verb, normalizedResource, values);
 	}
@@ -1163,15 +1197,28 @@ async function main() {
 		: `${verb}:`;
 	// For verbs with enumerated resources, fall back to "verb:" when the
 	// specific resource key isn't found (lets the handler validate/reject).
+	const specificHandler = COMMAND_DISPATCH.get(dispatchKey);
 	const loadHandler =
-		COMMAND_DISPATCH.get(dispatchKey) ??
+		specificHandler ??
 		(useResourceKey ? COMMAND_DISPATCH.get(`${verb}:`) : undefined);
+	// The free-text fallback (`search <text>`, #1674) gets the positional
+	// as typed: a global alias (`msg` → `message`) is not a search resource,
+	// so it must not rewrite the user's text.
+	const freeTextFallback =
+		specificHandler === undefined &&
+		useResourceKey &&
+		commandDef !== undefined &&
+		Object.hasOwn(commandDef.resourceFlags ?? {}, "") &&
+		!isKnownResource(commandDef, normalizedResource);
 	if (loadHandler) {
 		const handler = await loadHandler();
 		const ctx = commandContext({
 			values,
 			logger,
-			resource: useResourceKey ? normalizedResource : resource || "",
+			resource:
+				useResourceKey && !freeTextFallback
+					? normalizedResource
+					: resource || "",
 			args,
 			sortOrder,
 			limit,

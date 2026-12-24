@@ -151,20 +151,30 @@ export function hubCredentialSetName(client: HubClient): string {
 
 /**
  * The HTTP status of a failed OAuth token request, or `undefined` when the
- * token endpoint was not reached. The Hub SDK wraps a token failure as a
- * `CamundaAuthError` with code `TOKEN_FETCH_FAILED` whose cause is either a
- * plain `Error("HTTP <status>")` or the transport error.
+ * token endpoint was not reached. The Hub SDK reports a token failure as an
+ * error with code `TOKEN_FETCH_FAILED`. Up to 0.5 that error's cause was a
+ * plain `Error("HTTP <status>")` or the transport error; from 0.6 it wraps
+ * another `TOKEN_FETCH_FAILED` error and carries a numeric `status`. Walk the
+ * cause chain (bounded) and take the first status found either way.
  */
 function tokenFetchFailure(
 	error: unknown,
 ): { readonly status: number | undefined } | undefined {
 	if (!(error instanceof Error)) return undefined;
-	const code: unknown = Reflect.get(error, "code");
-	if (code !== "TOKEN_FETCH_FAILED") return undefined;
-	const cause: unknown = error.cause;
-	const match =
-		cause instanceof Error ? /^HTTP (\d{3})$/.exec(cause.message) : null;
-	return { status: match ? Number(match[1]) : undefined };
+	if (Reflect.get(error, "code") !== "TOKEN_FETCH_FAILED") return undefined;
+	let current: unknown = error;
+	for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+		const status: unknown = Reflect.get(current, "status");
+		if (typeof status === "number" && Number.isInteger(status)) {
+			return { status };
+		}
+		if (Reflect.get(current, "code") !== "TOKEN_FETCH_FAILED") {
+			const match = /^HTTP (\d{3})$/.exec(current.message);
+			return { status: match ? Number(match[1]) : undefined };
+		}
+		current = current.cause;
+	}
+	return { status: undefined };
 }
 
 /**

@@ -112,6 +112,34 @@ c8 list user-task --all --between 2026-01-01..2026-02-01 --dateField creationDat
 "state"
 ```
 
+### list user-task with --state ANY drops the state filter and keeps the others
+
+```sh
+c8 list ut --state ANY --assignee demo --dry-run
+```
+
+```expect json
+{"command": "list user-tasks", "body": {"filter": {"tenantId": "<default>", "assignee": "demo"}}}
+```
+
+```expect not-contains
+"state"
+```
+
+### list process-instance with --state any drops the state filter and keeps the others
+
+```sh
+c8 list pi --state any --processDefinitionKey 2251799813685249 --dry-run
+```
+
+```expect json
+{"command": "list process-instances", "body": {"filter": {"tenantId": "<default>", "processDefinitionKey": "2251799813685249"}}}
+```
+
+```expect not-contains
+"state"
+```
+
 ### list user-task with an explicit state
 
 ```sh

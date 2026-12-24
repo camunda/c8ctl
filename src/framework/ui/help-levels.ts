@@ -80,8 +80,21 @@ export interface HelpLevelJson {
 	flags?: HelpFlagJson[];
 	examples?: { command: string; description: string }[];
 	notes?: string[];
+	/**
+	 * Other forms of the command, besides `usage`, with the flags each
+	 * takes (e.g. `search <text>` and `search --text=<text>`, #1674).
+	 */
+	forms?: HelpFormJson[];
 	/** The exact commands that show the level below (empty at a leaf). */
 	next: string[];
+}
+
+/** Another form of a command (see `HelpLevelJson.forms`). */
+export interface HelpFormJson {
+	/** e.g. "c8ctl search <text> [flags]". */
+	usage: string;
+	description: string;
+	flags: HelpFlagJson[];
 }
 
 /** A rendered help level: JSON and text with the same content. */
@@ -335,6 +348,7 @@ export function buildVerbHelp(verb: string): HelpLevel | undefined {
 	const flags = hasResources ? undefined : flagsFor(verb, def, undefined);
 	const examples = hasResources ? [] : examplesFor(verb, def, undefined);
 	const notes = def.helpNotes?.length ? [...def.helpNotes] : undefined;
+	const forms = textForms(verb, def);
 	const json: HelpLevelJson = {
 		level: "verb",
 		command: `c8ctl ${verb}`,
@@ -345,10 +359,12 @@ export function buildVerbHelp(verb: string): HelpLevel | undefined {
 		...(flags ? { flags } : {}),
 		...(examples.length ? { examples } : {}),
 		...(notes ? { notes } : {}),
+		...(forms.length ? { forms } : {}),
 		next: children ? children.map((c) => c.help) : [],
 	};
 
 	const lines = [`c8ctl ${verb} - ${description}`, "", `Usage: ${usage}`];
+	for (const form of forms) lines.push(`       ${form.usage}`);
 	if (def.aliases?.length) lines.push("", `Alias: ${def.aliases.join(", ")}`);
 	if (children) {
 		const width = Math.max(
@@ -367,9 +383,40 @@ export function buildVerbHelp(verb: string): HelpLevel | undefined {
 		);
 	}
 	if (flags) lines.push(...flagsText(flags));
+	if (forms.length > 0) {
+		const textForm = forms[0];
+		lines.push(
+			"",
+			`${textForm.description}:`,
+			...forms.map((f) => `  ${f.usage}`),
+			"",
+			"Flags of the text search:",
+			...textForm.flags.map(formatFlagLine),
+		);
+	}
 	lines.push(...examplesText(examples));
 	if (notes) lines.push("", ...notes);
 	return { json, text: lines.join("\n") };
+}
+
+/** Flags the free-text form rejects (it filters no resource on dates). */
+const TEXT_FORM_UNSUPPORTED_FLAGS = new Set(["between", "dateField"]);
+
+/**
+ * The free-text forms of a verb with a free-text bucket (`resourceFlags[""]`,
+ * `search <text>` and `search --text=<text>`, #1674), with their flags.
+ */
+function textForms(verb: string, def: CommandDef): HelpFormJson[] {
+	if (!Object.hasOwn(def.resourceFlags ?? {}, "")) return [];
+	const flags = flagsFor(verb, def, "").filter(
+		(f) => !TEXT_FORM_UNSUPPORTED_FLAGS.has(f.name.replace(/^--/, "")),
+	);
+	const description =
+		"Search several resources at once for one text (business ID, variable value or key)";
+	return [
+		{ usage: `c8ctl ${verb} <text> [flags]`, description, flags },
+		{ usage: `c8ctl ${verb} --text=<text> [flags]`, description, flags },
+	];
 }
 
 /** "process-instance (pi)" for "pi"; the word itself when it has no alias. */

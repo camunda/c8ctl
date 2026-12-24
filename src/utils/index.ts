@@ -10,6 +10,7 @@ export * from "./command-local/catalog-cache.ts";
 export * from "./command-local/cluster-api-catalog.ts";
 export * from "./command-local/console-api-catalog.ts";
 export * from "./command-local/console-secrets.ts";
+export * from "./command-local/cross-search-helpers.ts";
 export * from "./command-local/deploy-version.ts";
 export * from "./command-local/hub-api-catalog.ts";
 export * from "./command-local/mcp-install-helpers.ts";

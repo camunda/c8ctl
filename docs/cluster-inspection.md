@@ -34,6 +34,32 @@ c8 list ut --all --assignee=jane --profile=staging
 
 :::
 
+## Find something by text
+
+`c8ctl search <text>` looks for one text in several resources at once, when you
+have an order number or a key and don't know where it lives:
+
+```bash
+c8ctl search order-4711         # process instances by Business ID, variables by value
+c8ctl search 2251799813685249   # a key: also user tasks, incidents, jobs,
+                                # process definitions and element instances by key
+c8ctl search --text=pi          # a text that equals a resource name
+c8ctl search order-4711 --json  # one object keyed by resource, plus "errors"
+```
+
+- A resource name or alias (`pi`, `vars`, `jobs`, …) always selects that
+  resource's search, as before; use `--text` to search for such a word.
+- Every filter is an exact match: a variable matches when its value is the text
+  as a JSON string (or, for a key, the number).
+- Each resource shows at most 10 matches (`--limit` changes it); when there are
+  more, c8ctl says so and names the `list`/`search` command to narrow it down.
+- When one of the searches fails (for example, no permission to read variables),
+  the others are still shown and a warning names the one that failed. Searching
+  by Business ID needs Camunda 8.9 or later; on an older cluster it is skipped
+  with a warning.
+- A text that looks like a mistyped resource name gets a hint
+  (`Did you mean 'c8ctl search incident'?`).
+
 ## Topology
 
 Retrieve cluster topology information:

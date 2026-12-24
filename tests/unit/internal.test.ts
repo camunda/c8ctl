@@ -499,6 +499,7 @@ describe("@camunda8/cli/internal", () => {
 			"searchProcessInstances",
 			"searchRoles",
 			"searchTenants",
+			"searchText",
 			"searchUserTasks",
 			"searchUsers",
 			"searchVariables",

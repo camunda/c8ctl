@@ -50,7 +50,8 @@ export const PI_SEARCH_FLAGS = {
 	},
 	state: {
 		type: "string",
-		description: "Filter by state (ACTIVE, COMPLETED, etc)",
+		description:
+			"Filter by state (ACTIVE, COMPLETED, etc; list: any for every state)",
 	},
 	key: { type: "string", description: "Filter by key" },
 	parentProcessInstanceKey: {
@@ -183,7 +184,10 @@ export const PD_SEARCH_FLAGS = {
 } as const satisfies Record<string, FlagDef>;
 
 export const UT_SEARCH_FLAGS = {
-	state: { type: "string", description: "Filter by state" },
+	state: {
+		type: "string",
+		description: "Filter by state (list: any for every state)",
+	},
 	assignee: { type: "string", description: "Filter by assignee" },
 	processInstanceKey: {
 		type: "string",
@@ -265,6 +269,19 @@ export const JOB_SEARCH_FLAGS = {
 	itype: {
 		type: "string",
 		description: "Case-insensitive filter by job type",
+	},
+} as const satisfies Record<string, FlagDef>;
+
+/**
+ * Flags of the cross-resource search, `search <text>` / `search --text=<text>`
+ * (#1674). Declared as the `search` verb's `""` resource bucket: a positional
+ * that is not a search resource is the search text.
+ */
+export const TEXT_SEARCH_FLAGS = {
+	text: {
+		type: "string",
+		description:
+			"Search several resources for this text: business ID, variable value, or key (use for a text that equals a resource name)",
 	},
 } as const satisfies Record<string, FlagDef>;
 
