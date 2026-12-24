@@ -19,6 +19,27 @@ import {
 import { consoleApiCatalog } from "../utils/index.ts";
 import { defineApiCommand } from "./helpers/api-command.ts";
 
+/** Body fields whose values are secrets, masked in the CLI's preview. */
+const SECRET_BODY_FIELDS = ["secretValue"];
+
+/**
+ * The preview with secret body values masked. Only the CLI's rendering:
+ * the request built for hosts and sent to Console is unchanged.
+ */
+export function maskSecretValues<T extends { body?: unknown }>(preview: T): T {
+	const { body } = preview;
+	if (!body || typeof body !== "object" || Array.isArray(body)) return preview;
+	const masked: Record<string, unknown> = { ...body };
+	let changed = false;
+	for (const field of SECRET_BODY_FIELDS) {
+		if (Object.hasOwn(masked, field)) {
+			masked[field] = "***";
+			changed = true;
+		}
+	}
+	return changed ? { ...preview, body: masked } : preview;
+}
+
 let client: ConsoleClient | undefined;
 
 /** The Console client of this invocation, created on first use. */
@@ -32,10 +53,12 @@ export const consoleCommand = defineApiCommand("console", {
 	showHelp: showConsoleHelp,
 	// Needs no credentials: a dry run previews without them.
 	preview: (_ctx, command, input) =>
-		callConsoleOperationRequest(
-			{ operation: command.clientMethod, input },
-			undefined,
-			{ env: process.env },
+		maskSecretValues(
+			callConsoleOperationRequest(
+				{ operation: command.clientMethod, input },
+				undefined,
+				{ env: process.env },
+			),
 		),
 	send: async (_ctx, command, input) =>
 		callConsoleOperationByName(

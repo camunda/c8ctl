@@ -220,6 +220,67 @@ describe("console services", () => {
 		});
 	}
 
+	test("an HTTP error keeps only its status, never the response detail", () => {
+		const error = Object.assign(new Error("HTTP 400: plain-dummy-value"), {
+			name: "HttpSdkError",
+			status: 400,
+			title: "Bad plain-dummy-value",
+			detail: "secret plain-dummy-value is invalid",
+		});
+		const classified = classifyConsoleError(error);
+		assert.strictEqual(classified.code, "request-rejected");
+		assert.deepStrictEqual(classified.problem, { status: 400 });
+		assert.ok(
+			!JSON.stringify({
+				...classified.toJSON(),
+				m: classified.message,
+			}).includes("plain-dummy-value"),
+		);
+	});
+
+	for (const status of [404, 429]) {
+		test(`a token endpoint HTTP ${status} is not a credentials rejection`, () => {
+			const error = Object.assign(new Error("token failed"), {
+				name: "AuthSdkError",
+				status,
+			});
+			assert.strictEqual(classifyConsoleError(error).code, "connection-failed");
+		});
+	}
+
+	test("an unexpected response shape is not invalid input", () => {
+		const response = Object.assign(new Error("bad shape"), {
+			name: "ValidationSdkError",
+			side: "response",
+		});
+		const classified = classifyConsoleError(response);
+		assert.strictEqual(classified.code, "unknown");
+		assert.match(classified.message, /before retrying/);
+		const request = Object.assign(new Error("bad input"), {
+			name: "ValidationSdkError",
+			side: "request",
+		});
+		assert.strictEqual(classifyConsoleError(request).code, "invalid-input");
+	});
+
+	test("an abort after dispatch awaits the actual result", async () => {
+		const controller = new AbortController();
+		const { fetchImpl, seen } = fakeFetch();
+		const slowToken: typeof fetch = async (input, init) => {
+			if (new Request(input, init).url === ENV.CAMUNDA_CONSOLE_OAUTH_URL) {
+				controller.abort();
+				await new Promise((r) => setTimeout(r, 10));
+			}
+			return fetchImpl(input, init);
+		};
+		const result = await callConsoleOperation(
+			{ operation: "getClusters" },
+			{ env: ENV, fetch: slowToken, signal: controller.signal },
+		);
+		assert.deepStrictEqual(result, { ok: true });
+		assert.strictEqual(seen.length, 1);
+	});
+
 	test("a rejected token request is unauthorized", () => {
 		const error = Object.assign(new Error("token failed"), {
 			name: "AuthSdkError",
@@ -268,6 +329,29 @@ describe("c8ctl console", () => {
 			method: "GET",
 			url: "https://api.cloud.camunda.io/clusters/c1",
 		});
+	});
+
+	test("--dry-run masks secret values, from flags and --body", async () => {
+		for (const args of [
+			["--secretName", "n", "--secretValue", "plain-dummy-value"],
+			["--body", '{"secretName":"n","secretValue":"plain-dummy-value"}'],
+		]) {
+			const r = await c8Console(
+				{},
+				"secret",
+				"create",
+				"c1",
+				...args,
+				"--dry-run",
+				"--json",
+			);
+			assert.strictEqual(r.status, 0, r.stderr);
+			assert.ok(!r.stdout.includes("plain-dummy-value"), r.stdout);
+			assert.deepStrictEqual(parseJson(r).body, {
+				secretName: "n",
+				secretValue: "***",
+			});
+		}
 	});
 
 	test("without credentials it names the variables to set", async () => {

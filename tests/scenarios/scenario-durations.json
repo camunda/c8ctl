@@ -1,6 +1,7 @@
 {
 	"tests/scenarios/api/cluster-api-cluster.md": 4.9,
 	"tests/scenarios/api/cluster-api.md": 17.2,
+	"tests/scenarios/api/console.md": 3.0,
 	"tests/scenarios/api/hub.md": 5.3,
 	"tests/scenarios/api/mcp-proxy.md": 2.6,
 	"tests/scenarios/cluster-variable/global.md": 15.8,

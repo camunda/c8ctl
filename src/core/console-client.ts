@@ -19,10 +19,10 @@ import type {
 	createConsoleClient as createConsoleClientFn,
 } from "@camunda8/console-api";
 import { C8ctlError, isC8ctlError } from "./c8ctl-error.ts";
-import { type SdkLogLevel, withAbort } from "./client.ts";
+import type { SdkLogLevel } from "./client.ts";
 import { type C8ctlContext, cancelledError } from "./context.ts";
 import { isRecord } from "./logger.ts";
-import { redactProblem, redactText } from "./redact.ts";
+import { redactText } from "./redact.ts";
 
 export type { ConsoleClient };
 
@@ -129,18 +129,14 @@ function statusOf(error: unknown): number | undefined {
 	return typeof error.status === "number" ? error.status : undefined;
 }
 
-/** The problem detail fields of an SDK HTTP error, never its body. */
+/**
+ * The problem of an SDK HTTP error: its status only. The response's
+ * `title`/`detail` can echo a plain connector secret that pattern-based
+ * redaction cannot recognise, so none of the response text is kept.
+ */
 function problemFields(error: unknown) {
-	if (!isRecord(error)) return undefined;
 	const status = statusOf(error);
-	if (status === undefined) return undefined;
-	return redactProblem({
-		status,
-		...(typeof error.type === "string" ? { type: error.type } : {}),
-		...(typeof error.title === "string" ? { title: error.title } : {}),
-		...(typeof error.detail === "string" ? { detail: error.detail } : {}),
-		...(typeof error.instance === "string" ? { instance: error.instance } : {}),
-	});
+	return status === undefined ? undefined : { status };
 }
 
 /**
@@ -154,7 +150,7 @@ export function classifyConsoleError(error: unknown): C8ctlError {
 	switch (sdkErrorName(error)) {
 		case "AuthSdkError": {
 			const status = statusOf(error);
-			if (status === undefined || status >= 500) {
+			if (status !== 400 && status !== 401 && status !== 403) {
 				return new C8ctlError(
 					"connection-failed",
 					status === undefined
@@ -174,6 +170,13 @@ export function classifyConsoleError(error: unknown): C8ctlError {
 				`Cannot reach the Console API: ${message}. Check CAMUNDA_CONSOLE_BASE_URL.`,
 			);
 		case "ValidationSdkError":
+			if (isRecord(error) && error.side === "response") {
+				// The request may have been applied: never report invalid input.
+				return new C8ctlError(
+					"unknown",
+					"Console returned a response of an unexpected shape. The request may have been applied: check its result before retrying.",
+				);
+			}
 			return new C8ctlError("invalid-input", message, {
 				...(isRecord(error) && error.issues !== undefined
 					? { details: { issues: error.issues } }
@@ -197,16 +200,19 @@ export function classifyConsoleError(error: unknown): C8ctlError {
 					"Console denied the request (HTTP 403). The API client is authenticated but lacks the scope: grant it the needed scope in Console, then try again.",
 				);
 			}
+			// Locally generated text only: the SDK's message can carry the
+			// response's detail.
+			const text = `Console ${status !== undefined && status >= 500 ? "failed" : "rejected the request"} (HTTP ${status ?? "unknown"}).`;
 			if (status === 404) {
-				return new C8ctlError("not-found", message, withProblem);
+				return new C8ctlError("not-found", text, withProblem);
 			}
 			if (status === 413) {
-				return new C8ctlError("payload-too-large", message, withProblem);
+				return new C8ctlError("payload-too-large", text, withProblem);
 			}
 			if (status !== undefined && status >= 500) {
-				return new C8ctlError("unknown", message, withProblem);
+				return new C8ctlError("unknown", text, withProblem);
 			}
-			return new C8ctlError("request-rejected", message, withProblem);
+			return new C8ctlError("request-rejected", text, withProblem);
 		}
 		default:
 			return new C8ctlError("unknown", message);
@@ -215,17 +221,20 @@ export function classifyConsoleError(error: unknown): C8ctlError {
 
 /**
  * Run a Console request; a failure becomes a `C8ctlError` (see
- * `classifyConsoleError`) and `ctx.signal` cancels it.
+ * `classifyConsoleError`). `ctx.signal` is honoured only before dispatch:
+ * the Console SDK takes no per-call signal, so once the request is handed
+ * to it (it may still be fetching a token) the actual outcome is awaited,
+ * never reported as `cancelled` while a write could still be sent.
  */
 export async function callConsole<T>(
 	request: (signal: AbortSignal | undefined) => Promise<T>,
 	ctx: Pick<C8ctlContext, "signal">,
 ): Promise<T> {
 	const { signal } = ctx;
+	if (signal?.aborted) throw cancelledError(signal.reason);
 	try {
-		return await withAbort(() => request(signal), signal);
+		return await request(signal);
 	} catch (error) {
-		if (signal?.aborted) throw cancelledError(signal.reason);
 		throw classifyConsoleError(error);
 	}
 }
