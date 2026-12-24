@@ -41,6 +41,7 @@ import { c8ctl, getPluginsDir, getUserDataDir } from "../../core/index.ts";
 import {
 	findDefaultPluginsDir,
 	getDynamicPluginNames,
+	getPluginCollisions,
 	getPluginCommandsInfo,
 	type PluginCommandInfo,
 	pluginLoadFailures,
@@ -207,6 +208,21 @@ export function readFreshPluginManifest(): FreshPluginManifest | undefined {
 }
 
 /**
+ * True when a dynamic plugin won a command name from another plugin (a
+ * silent takeover from a host-incompatible plugin, #523). Neither
+ * declaration is cached then, so when the dynamic plugin later stops
+ * exporting the name the warm path could not bring back the other plugin's
+ * command: such a load records no manifest and every run loads in full.
+ */
+function dynamicPluginWonCommand(): boolean {
+	const dynamic = new Set(getDynamicPluginNames());
+	if (dynamic.size === 0) return false;
+	return getPluginCollisions().some(
+		(c) => c.kind === "command-name" && dynamic.has(c.winner),
+	);
+}
+
+/**
  * Record the loaded plugins' commands in the manifest, after
  * `loadInstalledPlugins()`. `fingerprint` is the one taken before the
  * plugins loaded; when the plugins changed since (an install or upgrade
@@ -220,6 +236,7 @@ export function savePluginManifest(fingerprint: string | undefined): void {
 	if (
 		pluginLoadWarnings() > 0 ||
 		pluginLoadFailures() > 0 ||
+		dynamicPluginWonCommand() ||
 		pluginFingerprint() !== fingerprint
 	) {
 		// An incomplete, noisy or raced load must not leave an earlier manifest in
