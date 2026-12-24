@@ -29,6 +29,7 @@ import {
 	type ApiCatalog,
 	type ApiCommand,
 	createSecretFile,
+	type DiscardOutcome,
 	discardSecretFile,
 	isRefreshableApiCatalog,
 	isVersionNewer,
@@ -653,13 +654,13 @@ async function sendAndSaveSecret(
 	try {
 		result = await descriptor.send(ctx, command, input, parts);
 	} catch (error) {
-		discardSecretFile(secretFile);
+		const kept = keptNotice(discardSecretFile(secretFile), secretFile, false);
 		// No definite answer (timeout, connection lost after sending): the
 		// secret may have been issued, and it was not saved.
 		if (error instanceof C8ctlError && error.code === "outcome-unknown") {
 			throw new C8ctlError(
 				"outcome-unknown",
-				`${error.message} '${verb} ${command.command.join(" ")}' may have succeeded and issued a new secret, which was NOT saved to ${secretFile.path}: ${lostSecretRecovery(command, true)}`,
+				`${error.message} '${verb} ${command.command.join(" ")}' may have succeeded and issued a new secret, which was NOT saved to ${secretFile.path}: ${lostSecretRecovery(command, true)}${kept}`,
 				{
 					...(error.field !== undefined && { field: error.field }),
 					...(error.problem !== undefined && { problem: error.problem }),
@@ -667,6 +668,7 @@ async function sendAndSaveSecret(
 				},
 			);
 		}
+		if (kept !== "" && error instanceof Error) error.message += kept;
 		throw error;
 	}
 	return renderResponse(
@@ -676,6 +678,19 @@ async function sendAndSaveSecret(
 }
 
 const SECRET_FILE_FLAG = "secret-file";
+
+/**
+ * The note for a secret file c8ctl left in place: its directory lets other
+ * users replace entries, so removing it by path could delete their file.
+ */
+function keptNotice(
+	outcome: DiscardOutcome,
+	file: SecretFile,
+	mayHoldSecret: boolean,
+): string {
+	if (outcome !== "kept") return "";
+	return ` c8ctl did not remove ${file.path}, because other users can change its directory; delete it yourself${mayHoldSecret ? " (it may hold part of the secret)" : ""}.`;
+}
 
 /**
  * What to do about a secret that was (or may have been) issued but not
@@ -757,8 +772,8 @@ function saveSecrets(
 		}
 		writeSecretFile(file, values.join("\n"));
 	} catch (error) {
-		discardSecretFile(file);
-		const message = `'${verb} ${command.command.join(" ")}' succeeded and the secret was issued, but it was NOT saved to ${file.path}: ${error instanceof Error ? error.message : String(error)}. It cannot be shown again: ${lostSecretRecovery(command, false)}`;
+		const kept = keptNotice(discardSecretFile(file), file, true);
+		const message = `'${verb} ${command.command.join(" ")}' succeeded and the secret was issued, but it was NOT saved to ${file.path}: ${error instanceof Error ? error.message : String(error)}. It cannot be shown again: ${lostSecretRecovery(command, false)}${kept}`;
 		// JSON output carries the stable code and field; text output says it once.
 		ctx.logger.error(
 			message,

@@ -9,6 +9,13 @@
  * path still names that file. A path replaced while the request was pending
  * is never removed.
  *
+ * Node cannot unlink relative to an open file, so the identity check and
+ * the removal are two steps. c8ctl removes a file automatically only where
+ * no other user can swap the entry in between: a directory owned by the
+ * user (or root) that is not group- or world-writable, or a sticky one
+ * (e.g. /tmp), where only the file's owner can rename or remove it. In any
+ * other directory the file is left in place and the caller tells the user.
+ *
  * On Windows the mode does not apply: the file's permissions come from its
  * directory.
  */
@@ -21,9 +28,11 @@ import {
 	fsyncSync,
 	lstatSync,
 	openSync,
+	statSync,
 	unlinkSync,
 	writeSync,
 } from "node:fs";
+import { dirname } from "node:path";
 
 /** An open, empty secret file. */
 export interface SecretFile {
@@ -86,13 +95,8 @@ export function createSecretFile(path: string): SecretFile {
 		closeSync(fd);
 		// Remove the empty file only when the path still names the file
 		// c8ctl created: never delete an entry whose ownership is unknown.
-		if (identity && ownsSecretPath({ path, fd, ...identity, closed: true })) {
-			try {
-				unlinkSync(path);
-			} catch {
-				// Removing the empty file is best effort; nothing was written.
-			}
-		}
+		// The file is empty: when it cannot be removed safely it is left.
+		if (identity) removeOwned({ path, fd, ...identity, closed: true });
 		throw error;
 	}
 	if (!ownsSecretPath(file)) {
@@ -176,10 +180,48 @@ export function writeSecretFile(
 }
 
 /**
- * Close the file and remove it, e.g. after a failed request. The path is
- * removed only while it still names the file c8ctl created.
+ * Whether no other user can replace an entry of the directory holding
+ * `path` (see the module comment). On Windows the ACLs are not inspected:
+ * the directory is taken as protected (a stated limit).
  */
-export function discardSecretFile(file: SecretFile): void {
+export function isProtectedDirectory(path: string): boolean {
+	if (process.platform === "win32") return true;
+	try {
+		const stat = statSync(dirname(path));
+		const uid = process.getuid?.();
+		if (!stat.isDirectory()) return false;
+		if (stat.mode & 0o1000) return true;
+		const owner = stat.uid === 0 || stat.uid === uid;
+		return owner && (stat.mode & 0o022) === 0;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * What became of the path: `removed`, `not-owned` (it no longer names the
+ * file c8ctl created, and was left untouched) or `kept` (c8ctl's file,
+ * left in place because its directory is not protected).
+ */
+export type DiscardOutcome = "removed" | "not-owned" | "kept";
+
+function removeOwned(file: SecretFile): DiscardOutcome {
+	if (!ownsSecretPath(file)) return "not-owned";
+	if (!isProtectedDirectory(file.path)) return "kept";
+	try {
+		unlinkSync(file.path);
+		return "removed";
+	} catch {
+		return ownsSecretPath(file) ? "kept" : "removed";
+	}
+}
+
+/**
+ * Close the file and remove it, e.g. after a failed request. The path is
+ * removed only while it still names the file c8ctl created, and only in a
+ * protected directory; otherwise it is `kept` and the caller tells the user.
+ */
+export function discardSecretFile(file: SecretFile): DiscardOutcome {
 	if (!file.closed) {
 		file.closed = true;
 		try {
@@ -188,10 +230,5 @@ export function discardSecretFile(file: SecretFile): void {
 			// Nothing was written: a failed close loses nothing.
 		}
 	}
-	if (!ownsSecretPath(file)) return;
-	try {
-		unlinkSync(file.path);
-	} catch {
-		// Already gone: nothing to clean up.
-	}
+	return removeOwned(file);
 }

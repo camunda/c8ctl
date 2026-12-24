@@ -8,6 +8,7 @@
 
 import assert from "node:assert";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -31,6 +32,7 @@ import {
 import {
 	createSecretFile,
 	discardSecretFile,
+	isProtectedDirectory,
 	ownsSecretPath,
 	writeSecretFile,
 } from "../../src/utils/command-local/secret-file.ts";
@@ -174,6 +176,31 @@ describe("secret file", () => {
 			assert.ok(file.closed);
 			if (failing === "fsync") assert.strictEqual(closes, 1);
 			discardSecretFile(file);
+		}
+	});
+
+	test("is removed only from a directory other users cannot change", () => {
+		const removed = createSecretFile(join(dir, "unit-protected"));
+		if (isProtectedDirectory(removed.path)) {
+			assert.strictEqual(discardSecretFile(removed), "removed");
+			assert.ok(!existsSync(removed.path));
+		} else {
+			discardSecretFile(removed);
+		}
+		if (process.platform === "win32") return;
+		const shared = mkdtempSync(join(dir, "shared-"));
+		chmodSync(shared, 0o777);
+		try {
+			const file = createSecretFile(join(shared, "secret"));
+			assert.ok(!isProtectedDirectory(file.path));
+			assert.strictEqual(discardSecretFile(file), "kept");
+			assert.ok(existsSync(file.path));
+			chmodSync(shared, 0o1777);
+			assert.ok(isProtectedDirectory(file.path));
+			assert.strictEqual(discardSecretFile(file), "removed");
+			assert.ok(!existsSync(file.path));
+		} finally {
+			chmodSync(shared, 0o700);
 		}
 	});
 
