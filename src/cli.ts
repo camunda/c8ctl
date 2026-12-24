@@ -571,7 +571,10 @@ async function main() {
 
 	// Every path below may create a client (plugins at import time too):
 	// load the SDK's client factory now so `createClient` stays synchronous.
-	if (!describedPlugins) await loadClusterSdk();
+	// A plugin that opted out of the manifest (#1671) still loads, and may
+	// create a client while it does.
+	if (!describedPlugins || describedPlugins.dynamicPlugins.length > 0)
+		await loadClusterSdk();
 
 	// Load installed plugins, then the runtime extensions (from their cache;
 	// a built-in or plugin command always wins over an extension name).
@@ -587,7 +590,12 @@ async function main() {
 		},
 	});
 	if (describedPlugins) {
-		usePluginManifest(describedPlugins);
+		usePluginManifest(describedPlugins.commands);
+		if (describedPlugins.dynamicPlugins.length > 0) {
+			await loadInstalledPlugins({
+				only: new Set(describedPlugins.dynamicPlugins),
+			});
+		}
 	} else if (
 		asksForHelp(argv) ||
 		needsPlugins(stage1.verb, stage1.rest, c8ctl.dryRun ?? false)

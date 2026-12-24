@@ -312,4 +312,33 @@ describe("help and completion fast paths (#1660)", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("a plugin with dynamicCommands loads on the fast path; the others stay cached (#1671)", () => {
+		const dir = join(dataDir, "plugins", "node_modules", "fake-fakedyn");
+		installFakePlugin(dataDir, "fakedyn");
+		writeFileSync(
+			join(dir, "c8ctl-plugin.js"),
+			`const name = "dyn-" + (process.env.FAKE_DYN ?? "a");\nexport const metadata = { dynamicCommands: true, commands: { [name]: { description: "dyn" } } };\nexport const commands = { [name]: async () => {} };\n`,
+		);
+		try {
+			const first = traceCli(["help", "--json"], dataDir);
+			assert.match(first.stdout, /dyn-a/);
+			const second = traceCli(["help", "--json"], dataDir, { FAKE_DYN: "b" });
+			assert.match(second.stdout, /dyn-b/);
+			assert.doesNotMatch(second.stdout, /dyn-a/);
+			assert.match(second.stdout, /fakealpha/);
+			const evaluated = evaluatedPlugins(second.loaded);
+			assert.ok(
+				evaluated.length === 1 && evaluated[0].includes("fake-fakedyn"),
+				evaluated.join(", "),
+			);
+			const completion = traceCli(["completion", "bash"], dataDir, {
+				FAKE_DYN: "c",
+			});
+			assert.match(completion.stdout, /dyn-c/);
+			assert.match(completion.stdout, /fakealpha/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

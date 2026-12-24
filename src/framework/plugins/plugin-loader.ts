@@ -203,6 +203,14 @@ export interface PluginMetadata {
 	commands?: {
 		[commandName: string]: PluginCommandMeta;
 	};
+	/**
+	 * Set to `true` when the plugin's command set depends on its context
+	 * (a profile's stored settings, the working directory, ...). Help and
+	 * shell completion then load this plugin on every run instead of
+	 * listing it from the plugin command manifest (#1671); the other
+	 * plugins stay cached.
+	 */
+	dynamicCommands?: boolean;
 }
 
 /**
@@ -319,7 +327,22 @@ export function usePluginManifest(
 
 /** The manifest's commands, when the plugins are described, not loaded. */
 function manifestOnly(): readonly PluginCommandInfo[] | undefined {
-	return loadedPlugins.size === 0 ? manifestCommands : undefined;
+	return manifestCommands;
+}
+
+/**
+ * Whether a loaded plugin opted out of the plugin command manifest
+ * (`metadata.dynamicCommands: true`, #1671).
+ */
+function hasDynamicCommands(plugin: LoadedPlugin): boolean {
+	return plugin.metadata?.dynamicCommands === true;
+}
+
+/** The loaded plugins that opted out of the plugin command manifest (#1671). */
+export function getDynamicPluginNames(): string[] {
+	return [...loadedPlugins.values()]
+		.filter(hasDynamicCommands)
+		.map((plugin) => plugin.name);
 }
 
 /**
@@ -724,7 +747,7 @@ export function findDefaultPluginsDir(): string | null {
 /**
  * Load default plugins bundled with c8ctl
  */
-async function loadDefaultPlugins(): Promise<void> {
+async function loadDefaultPlugins(only?: ReadonlySet<string>): Promise<void> {
 	const logger = getLogger();
 
 	try {
@@ -775,6 +798,7 @@ async function loadDefaultPlugins(): Promise<void> {
 				// so a duplicate-name plugin's module code never runs (the
 				// import has top-level side effects we don't want to execute
 				// only to throw the result away).
+				if (only && !only.has(pluginName)) continue;
 				if (isDuplicatePluginName(pluginName)) {
 					continue;
 				}
@@ -824,8 +848,17 @@ async function loadDefaultPlugins(): Promise<void> {
  * reports the unpublished development version, which by design skips the check.
  */
 export async function loadInstalledPlugins(
-	options: { hostVersion?: string } = {},
+	options: {
+		hostVersion?: string;
+		/**
+		 * Load only the plugins with these names (the ones that opted out of
+		 * the manifest, #1671); the others stay described by the manifest.
+		 * Without it every plugin loads and the manifest is no longer used.
+		 */
+		only?: ReadonlySet<string>;
+	} = {},
 ): Promise<void> {
+	if (!options.only) manifestCommands = undefined;
 	const before = getLogger().diagnostics;
 	try {
 		await loadAllPlugins(options);
@@ -836,8 +869,10 @@ export async function loadInstalledPlugins(
 
 async function loadAllPlugins({
 	hostVersion = c8ctl.version,
+	only,
 }: {
 	hostVersion?: string;
+	only?: ReadonlySet<string>;
 }): Promise<void> {
 	const logger = getLogger();
 
@@ -846,7 +881,7 @@ async function loadAllPlugins({
 	globalThis.c8ctl = c8ctl;
 
 	// Load default plugins first
-	await loadDefaultPlugins();
+	await loadDefaultPlugins(only);
 
 	// Then load user-installed plugins
 	// Read-only: do not create the plugins directory just to look into it, so
@@ -959,6 +994,7 @@ async function loadAllPlugins({
 				// so a duplicate-name plugin's module code never runs (the
 				// import has top-level side effects we don't want to execute
 				// only to throw the result away).
+				if (only && !only.has(pluginName)) continue;
 				if (isDuplicatePluginName(pluginName)) {
 					continue;
 				}
@@ -1077,7 +1113,7 @@ export function getPluginVersionForCommand(
  */
 export function isPluginCommand(commandName: string): boolean {
 	const described = manifestOnly();
-	if (described) return described.some((c) => c.commandName === commandName);
+	if (described?.some((c) => c.commandName === commandName)) return true;
 	const commands = getPluginCommands();
 	return Object.hasOwn(commands, commandName);
 }
@@ -1087,8 +1123,10 @@ export function isPluginCommand(commandName: string): boolean {
  */
 export function getPluginCommandNames(): string[] {
 	const described = manifestOnly();
-	if (described) return described.map((c) => c.commandName);
-	return Object.keys(getPluginCommands());
+	const loaded = Object.keys(getPluginCommands());
+	if (!described) return loaded;
+	const names = described.map((c) => c.commandName);
+	return [...names, ...loaded.filter((name) => !names.includes(name))];
 }
 
 /**
@@ -1156,13 +1194,20 @@ export function getPluginFlagCollisions(): PluginFlagCollision[] {
 	return out;
 }
 
-export function getPluginCommandsInfo(): PluginCommandInfo[] {
+export function getPluginCommandsInfo(
+	options: { cacheableOnly?: boolean } = {},
+): PluginCommandInfo[] {
 	const described = manifestOnly();
-	if (described) return described.map((c) => ({ ...c }));
-	const infos: PluginCommandInfo[] = [];
+	const infos: PluginCommandInfo[] = described
+		? described.map((c) => ({ ...c }))
+		: [];
+	const seen = new Set(infos.map((c) => c.commandName));
 
 	for (const plugin of loadedPlugins.values()) {
+		// A plugin that opted out of the manifest is never recorded in it.
+		if (options.cacheableOnly && hasDynamicCommands(plugin)) continue;
 		for (const commandName of Object.keys(plugin.commands)) {
+			if (seen.has(commandName)) continue;
 			const meta = plugin.metadata?.commands?.[commandName];
 			const cmd = plugin.commands[commandName];
 			const flags = typeof cmd !== "function" ? cmd.flags : undefined;
@@ -1223,6 +1268,7 @@ export function isHostIncompatiblePluginCommand(commandName: string): boolean {
  */
 export function clearLoadedPlugins(): void {
 	loadedPlugins.clear();
+	manifestCommands = undefined;
 	pluginCollisions.length = 0;
 	pluginIncompatibilities.length = 0;
 }
