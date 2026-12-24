@@ -29,8 +29,8 @@ import {
 	type TextSearchResource,
 } from "../services/index.ts";
 import {
+	moreResultsCommands,
 	resolveSearchText,
-	shellQuote,
 	suggestResourceName,
 	TEXT_SEARCH_DEFAULT_LIMIT,
 } from "../utils/index.ts";
@@ -129,24 +129,6 @@ function rowsOf(
 	});
 }
 
-/**
- * The command that lists every match of a resource whose page was full.
- * Only the business ID and value searches can match more than one item.
- */
-export function moreResultsCommand(
-	resource: TextSearchResource,
-	text: string,
-): string | undefined {
-	switch (resource) {
-		case "processInstances":
-			return `c8ctl list pi --all --businessId=${shellQuote(text)}`;
-		case "variables":
-			return `c8ctl search vars --value=${shellQuote(JSON.stringify(text))}`;
-		default:
-			return undefined;
-	}
-}
-
 /** Every name and alias of a `search` resource, for "did you mean". */
 function searchResourceNames(): string[] {
 	const def = getCommandDef("search");
@@ -165,9 +147,9 @@ function printNotices(
 	limit: number,
 ): void {
 	for (const resource of result.more) {
-		const command = moreResultsCommand(resource, text);
+		const commands = moreResultsCommands(resource, text);
 		logger.info(
-			`More ${GROUP_TITLES[resource].toLowerCase()} match than the ${limit} shown${command ? `. List them all: ${command}` : ""}`,
+			`More ${GROUP_TITLES[resource].toLowerCase()} match than the ${limit} shown${commands.length > 0 ? `. List them all: ${commands.join(" and ")}` : ""}`,
 			{ stream: "stderr" },
 		);
 	}

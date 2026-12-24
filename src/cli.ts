@@ -1177,15 +1177,28 @@ async function main() {
 		: `${verb}:`;
 	// For verbs with enumerated resources, fall back to "verb:" when the
 	// specific resource key isn't found (lets the handler validate/reject).
+	const specificHandler = COMMAND_DISPATCH.get(dispatchKey);
 	const loadHandler =
-		COMMAND_DISPATCH.get(dispatchKey) ??
+		specificHandler ??
 		(useResourceKey ? COMMAND_DISPATCH.get(`${verb}:`) : undefined);
+	// The free-text fallback (`search <text>`, #1674) gets the positional
+	// as typed: a global alias (`msg` → `message`) is not a search resource,
+	// so it must not rewrite the user's text.
+	const freeTextFallback =
+		specificHandler === undefined &&
+		useResourceKey &&
+		commandDef !== undefined &&
+		Object.hasOwn(commandDef.resourceFlags ?? {}, "") &&
+		!isKnownResource(commandDef, normalizedResource);
 	if (loadHandler) {
 		const handler = await loadHandler();
 		const ctx = commandContext({
 			values,
 			logger,
-			resource: useResourceKey ? normalizedResource : resource || "",
+			resource:
+				useResourceKey && !freeTextFallback
+					? normalizedResource
+					: resource || "",
 			args,
 			sortOrder,
 			limit,

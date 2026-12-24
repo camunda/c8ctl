@@ -19,10 +19,13 @@ import {
 } from "../../src/services/index.ts";
 import {
 	isKeyText,
+	moreResultsCommands,
 	resolveSearchText,
 	shellQuote,
 	suggestResourceName,
+	TEXT_SEARCH_MAX_LIMIT,
 } from "../../src/utils/index.ts";
+import { c8 } from "../utils/cli.ts";
 import { makeMockClient } from "../utils/mocks.ts";
 
 const searchDef = getCommandDef("search");
@@ -326,5 +329,97 @@ describe("searchText", () => {
 			),
 			{ code: "cancelled" },
 		);
+	});
+});
+
+describe("search <text>: review fixes", () => {
+	test("follow-up commands cover every branch a key-like text matched", () => {
+		assert.deepStrictEqual(moreResultsCommands("variables", "42"), [
+			`c8ctl search vars --value='"42"'`,
+			"c8ctl search vars --value=42",
+		]);
+		assert.deepStrictEqual(moreResultsCommands("processInstances", "42"), [
+			"c8ctl list pi --all --businessId=42",
+			"c8ctl get pi 42",
+		]);
+		assert.deepStrictEqual(moreResultsCommands("variables", "order"), [
+			`c8ctl search vars --value='"order"'`,
+		]);
+		assert.deepStrictEqual(moreResultsCommands("jobs", "42"), []);
+	});
+
+	test("a limit above the API page maximum is rejected before sending", async () => {
+		const over = TEXT_SEARCH_MAX_LIMIT + 1;
+		assert.throws(
+			() => searchTextRequests({ text: "x", limit: over }, undefined),
+			{
+				code: "invalid-input",
+				field: "limit",
+			},
+		);
+		const client = makeMockClient({});
+		await assert.rejects(
+			searchText({ text: "x", limit: over, target: { client } }, {}),
+			{ code: "invalid-input", field: "limit" },
+		);
+		// The largest allowed limit asks for a page the API accepts.
+		const sizes: unknown[] = [];
+		const ok = makeMockClient({
+			getTopology: async () => ({ gatewayVersion: "8.10.0" }),
+			searchProcessInstances: async (f: { page?: { limit?: number } }) => {
+				sizes.push(f.page?.limit);
+				return { items: [], page: { totalItems: 0 } };
+			},
+			searchVariables: page([]),
+		});
+		await searchText(
+			{ text: "x", limit: TEXT_SEARCH_MAX_LIMIT, target: { client: ok } },
+			{},
+		);
+		assert.deepStrictEqual(sizes, [10000]);
+	});
+
+	test("process instances overflowing only once merged are flagged as more", async () => {
+		const client = makeMockClient({
+			getTopology: async () => ({ gatewayVersion: "8.10.0" }),
+			searchProcessInstances: async (f: {
+				filter?: Record<string, unknown>;
+			}) =>
+				f.filter && "businessId" in f.filter
+					? { items: [{ processInstanceKey: "100" }], page: { totalItems: 1 } }
+					: { items: [{ processInstanceKey: "42" }], page: { totalItems: 1 } },
+			searchVariables: page([]),
+			searchUserTasks: page([]),
+			searchIncidents: page([]),
+			searchJobs: page([]),
+			searchProcessDefinitions: page([]),
+			searchElementInstances: page([]),
+		});
+		const result = await searchText(
+			{ text: "42", limit: 1, target: { client } },
+			{},
+		);
+		assert.strictEqual(result.results.processInstances?.length, 1);
+		assert.deepStrictEqual(result.more, ["processInstances"]);
+	});
+
+	test("an alias is searched as typed, not as its resource name", async () => {
+		for (const text of ["msg", "profiles", "plugins"]) {
+			const r = await c8("search", text, "--dry-run");
+			assert.strictEqual(r.status, 0, r.stderr);
+			const preview = JSON.parse(r.stdout);
+			assert.deepStrictEqual(preview.requests[0].body.filter.businessId, text);
+		}
+	});
+
+	test("date filters are rejected for the free-text form", async () => {
+		for (const args of [
+			["search", "order-4711", "--between=2024-01-01..2024-01-02"],
+			["search", "--text", "x", "--dateField=startDate"],
+		]) {
+			const r = await c8(...args, "--dry-run");
+			assert.strictEqual(r.status, 1);
+			assert.match(r.stderr, /is not supported for 'search <text>'/);
+		}
 	});
 });

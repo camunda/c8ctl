@@ -36,6 +36,7 @@ import {
 	isKeyText,
 	isVersionNewer,
 	TEXT_SEARCH_DEFAULT_LIMIT,
+	TEXT_SEARCH_MAX_LIMIT,
 } from "../utils/index.ts";
 
 /**
@@ -131,6 +132,7 @@ export function searchTextRequests(
 	tenantId: string | undefined,
 	options: { businessId?: boolean } = {},
 ): TextSearchRequest[] {
+	limitOf(input);
 	const { text } = input;
 	const isKey = isKeyText(text);
 	const withTenant = (filter: Filter): Filter =>
@@ -203,13 +205,23 @@ export function searchTextRequests(
 	return requests;
 }
 
-/** The limit of a search: a positive integer, 10 when not given. */
+/**
+ * The limit of a search: a positive integer of at most
+ * `TEXT_SEARCH_MAX_LIMIT`, 10 when not given.
+ */
 function limitOf(input: SearchTextInput): number {
 	const { limit = TEXT_SEARCH_DEFAULT_LIMIT } = input;
 	if (!Number.isInteger(limit) || limit < 1) {
 		throw new C8ctlError(
 			"invalid-input",
 			"--limit must be a positive integer.",
+			{ field: "limit" },
+		);
+	}
+	if (limit > TEXT_SEARCH_MAX_LIMIT) {
+		throw new C8ctlError(
+			"invalid-input",
+			`--limit must be at most ${TEXT_SEARCH_MAX_LIMIT} for a search across resources.`,
 			{ field: "limit" },
 		);
 	}
@@ -427,6 +439,9 @@ export async function searchText(
 
 	const results: Partial<TextSearchItems> = {};
 	const more = new Set<TextSearchResource>();
+	// A process instance can be found by business ID and by key: count the
+	// distinct ones across both searches to tell whether there are more.
+	const processInstanceKeys = new Set<string>();
 	settled.forEach((outcome, index) => {
 		const request = requests[index];
 		if (outcome.status === "rejected") {
@@ -446,6 +461,10 @@ export async function searchText(
 		if (page.items.length > limit) more.add(page.resource);
 		switch (page.resource) {
 			case "processInstances":
+				for (const pi of page.items) {
+					processInstanceKeys.add(String(pi.processInstanceKey));
+				}
+				if (processInstanceKeys.size > limit) more.add("processInstances");
 				// Found by business ID and by key: list it once.
 				results.processInstances = appendUpTo(
 					results.processInstances,

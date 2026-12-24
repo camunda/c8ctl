@@ -9,6 +9,12 @@
 export const TEXT_SEARCH_DEFAULT_LIMIT = 10;
 
 /**
+ * The largest `--limit`: each search asks for `limit + 1` items, and the
+ * API returns at most 10,000 in one page.
+ */
+export const TEXT_SEARCH_MAX_LIMIT = 9999;
+
+/**
  * Read the search text of `search <text>` / `search --text=<text>`.
  * `positional` is the token in the resource slot (empty when absent),
  * `extra` the positionals after it.
@@ -89,4 +95,28 @@ export function suggestResourceName(
 export function shellQuote(value: string): string {
 	if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
 	return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * The commands that list every match of a resource whose page was full.
+ * Only the business ID and value searches can match more than one item;
+ * a key-like text also matches a process instance by key and a variable
+ * stored as a number, so those get a command of their own.
+ */
+export function moreResultsCommands(resource: string, text: string): string[] {
+	const isKey = isKeyText(text);
+	switch (resource) {
+		case "processInstances":
+			return [
+				`c8ctl list pi --all --businessId=${shellQuote(text)}`,
+				...(isKey ? [`c8ctl get pi ${text}`] : []),
+			];
+		case "variables":
+			return [
+				`c8ctl search vars --value=${shellQuote(JSON.stringify(text))}`,
+				...(isKey ? [`c8ctl search vars --value=${text}`] : []),
+			];
+		default:
+			return [];
+	}
 }

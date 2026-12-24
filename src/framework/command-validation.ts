@@ -14,6 +14,7 @@ import {
 	type FlagDef,
 	GLOBAL_FLAGS,
 	getCommandDef,
+	isKnownResource,
 	resourceFlagBucket,
 } from "./command-registry.ts";
 
@@ -386,6 +387,24 @@ export function rejectUnsupportedDateFilter(
 		}
 	}
 	if (verb !== "list" && verb !== "search") return;
+	// The free-text form (`search <text>`, #1674) searches several
+	// resources and filters none of them on dates.
+	const def = getCommandDef(verb);
+	if (
+		def !== undefined &&
+		Object.hasOwn(def.resourceFlags ?? {}, "") &&
+		!isKnownResource(def, resource)
+	) {
+		for (const flag of ["between", "dateField"]) {
+			const raw = values[flag];
+			if (raw === undefined || raw === false) continue;
+			getLogger().error(
+				`--${flag} is not supported for '${verb} <text>': the search across resources does not filter on dates`,
+			);
+			process.exit(1);
+		}
+		return;
+	}
 	const singular = resource.replace(/s$/, "");
 	if (
 		!NO_DATE_FIELD_RESOURCES.has(resource) &&
