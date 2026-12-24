@@ -34,7 +34,7 @@ import {
 	ownsSecretPath,
 	writeSecretFile,
 } from "../../src/utils/command-local/secret-file.ts";
-import { c8WithOptions, parseJson } from "../utils/cli.ts";
+import { c8Child, c8WithOptions, parseJson } from "../utils/cli.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "c8ctl-console-secret-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -312,6 +312,38 @@ describe("c8ctl console --secret-file", () => {
 			assert.ok(!t.stdout.includes(PASSWORD));
 			assert.ok(mentionsPath(t.stdout, textPath), t.stdout);
 		});
+	});
+
+	test("Ctrl+C while the rotation is in flight still saves the secret", {
+		skip:
+			process.platform === "win32" &&
+			"no SIGINT delivery to a child on Windows",
+	}, async () => {
+		let child: import("node:child_process").ChildProcess | undefined;
+		await withConsole(
+			(res) => {
+				// Hold the answer until the CLI has been interrupted.
+				child?.kill("SIGINT");
+				setTimeout(() => ok(res), 300);
+			},
+			async (env, requests) => {
+				const path = join(dir, "interrupted");
+				child = c8Child(env, "console", ...ROTATE, "--secret-file", path);
+				let stderr = "";
+				child.stderr?.on("data", (d) => {
+					stderr += d;
+				});
+				child.stdout?.resume();
+				const code = await new Promise<number | null>((r) =>
+					child?.on("close", (c) => r(c)),
+				);
+				assert.strictEqual(requests.length, 1);
+				assert.strictEqual(readFileSync(path, "utf8"), PASSWORD);
+				assert.match(stderr, /Interrupt received/);
+				assert.ok(!stderr.includes(PASSWORD));
+				assert.strictEqual(code, 130);
+			},
+		);
 	});
 
 	test("a failed request leaves no file", async () => {

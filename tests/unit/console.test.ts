@@ -237,6 +237,20 @@ describe("console services", () => {
 			}),
 		],
 		[
+			"HTTP 503",
+			Object.assign(new Error("HTTP 503"), {
+				name: "HttpSdkError",
+				status: 503,
+			}),
+		],
+		[
+			"a response the SDK rejects",
+			Object.assign(new Error("bad shape"), {
+				name: "ValidationSdkError",
+				side: "response",
+			}),
+		],
+		[
 			"HTTP 504",
 			Object.assign(new Error("HTTP 504"), {
 				name: "HttpSdkError",

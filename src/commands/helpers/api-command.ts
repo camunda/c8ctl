@@ -138,7 +138,7 @@ function parseExactJson(text: string, field: string): unknown {
 		return JSON.parse(text, reviver);
 	} catch (error) {
 		if (error instanceof UnsafeIntegerError) {
-			throw invalid(unsafeIntegerMessage(`--${field}`, error.source), field);
+			throw invalid(unsafeIntegerMessage(`--${field}`), field);
 		}
 		// The parser's message quotes the input, which can carry a secret:
 		// report the syntax error without it.
@@ -178,13 +178,17 @@ function losesIntegerPrecision(source: string, value: number): boolean {
 class UnsafeIntegerError extends Error {
 	readonly source: string;
 	constructor(source: string, key: string) {
-		super(`unsafe integer ${source} at ${key}`);
+		super(`unsafe integer at ${key}`);
 		this.source = source;
 	}
 }
 
-function unsafeIntegerMessage(where: string, digits: string): string {
-	return `${where}: ${digits} is not finite or is outside the range c8ctl can send exactly (beyond ±${Number.MAX_SAFE_INTEGER} only with at most 15 significant digits)`;
+/**
+ * The literal itself is never quoted: an unquoted digits-only secret in
+ * `--body` or a flag would otherwise reach stderr.
+ */
+function unsafeIntegerMessage(where: string): string {
+	return `${where}: a number is not finite or is outside the range c8ctl can send exactly (beyond ±${Number.MAX_SAFE_INTEGER} only with at most 15 significant digits)`;
 }
 
 /** Parse `--body`: inline JSON, or `@<path>` to read JSON from a file. */
@@ -283,7 +287,7 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 			throw invalid(`--${f.flag} must be a ${f.type}`, f.flag);
 		}
 		if (losesIntegerPrecision(raw, n)) {
-			throw invalid(unsafeIntegerMessage(`--${f.flag}`, raw.trim()), f.flag);
+			throw invalid(unsafeIntegerMessage(`--${f.flag}`), f.flag);
 		}
 		return n;
 	}
@@ -580,6 +584,56 @@ export async function runApiCommand(
 			await descriptor.send(ctx, command, input, parts),
 		);
 	}
+	// Once the request is handed off, Console may already have issued the
+	// secret: Ctrl+C must not exit before it is saved or its loss reported.
+	const releaseInterrupt = deferInterrupt(ctx);
+	try {
+		return await sendAndSaveSecret(
+			ctx,
+			verb,
+			command,
+			descriptor,
+			input,
+			parts,
+			secretFields,
+			secretFile,
+		);
+	} finally {
+		releaseInterrupt();
+	}
+}
+
+/**
+ * Hold SIGINT until the returned release is called: an interrupt in
+ * between is reported, not acted on, and the exit code says it happened.
+ */
+function deferInterrupt(ctx: CommandContext): () => void {
+	let interrupted = false;
+	const onInterrupt = () => {
+		if (!interrupted) {
+			ctx.logger.warn(
+				"Interrupt received: waiting for the credential-issuing request to finish so its secret is saved or its loss reported.",
+			);
+		}
+		interrupted = true;
+	};
+	process.on("SIGINT", onInterrupt);
+	return () => {
+		process.removeListener("SIGINT", onInterrupt);
+		if (interrupted) process.exitCode = 130;
+	};
+}
+
+async function sendAndSaveSecret(
+	ctx: CommandContext,
+	verb: string,
+	command: ApiCommand,
+	descriptor: ApiCommandDescriptor,
+	input: Parameters<ApiCommandDescriptor["send"]>[2],
+	parts: Parameters<ApiCommandDescriptor["send"]>[3],
+	secretFields: Parameters<typeof openSecretFileFlag>[2],
+	secretFile: SecretFile,
+): Promise<CommandResult | undefined> {
 	let result: unknown;
 	try {
 		result = await descriptor.send(ctx, command, input, parts);

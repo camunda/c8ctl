@@ -307,3 +307,17 @@ export function parseJson(
 		);
 	}
 }
+
+/**
+ * Start the CLI with an isolated environment and return the child, for a
+ * test that must signal it while it runs. The caller waits for `close`.
+ */
+export function c8Child(
+	env: NodeJS.ProcessEnv,
+	...args: string[]
+): import("node:child_process").ChildProcess {
+	return spawn(process.execPath, [...ENTRY_NODE_ARGS, CLI, ...args], {
+		env: { ...isolatedBaseEnv(), ...env },
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+}
