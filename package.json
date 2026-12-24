@@ -87,7 +87,7 @@
     "default-plugins/element-template"
   ],
   "dependencies": {
-    "@camunda8/hub-api": "0.5.0",
+    "@camunda8/hub-api": "0.6.0",
     "@camunda8/orchestration-cluster-api": "11.0.0-alpha.71",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "camunda-schema-bundler": "^2.8.0",
