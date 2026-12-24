@@ -442,7 +442,7 @@ describe("c8ctl console --secret-file", () => {
 		assert.strictEqual(r.code, 130);
 	});
 
-	test("a failed request leaves no file", async () => {
+	test("a failed request (HTTP 500) leaves no file and says it may have succeeded", async () => {
 		await withConsole(
 			(res) => {
 				res.statusCode = 500;
@@ -454,6 +454,9 @@ describe("c8ctl console --secret-file", () => {
 				assert.notStrictEqual(r.status, 0);
 				assert.strictEqual(requests.length, 1);
 				assert.strictEqual(existsSync(path), !cleansUp);
+				// Console can answer 500 after applying a rotation.
+				assert.match(r.stderr, /may have succeeded/);
+				assert.match(r.stderr, /rotate it again/);
 			},
 		);
 	});

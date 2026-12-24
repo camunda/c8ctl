@@ -111,7 +111,8 @@ clusters as JSON.
 
 With the Console credentials set, create a disposable API client (or rotate
 the secret of one) with a credential-issuing command, e.g.
-`c8 console client create <clusterUuid> --body '{"name":"disposable"}'`.
+`c8 console client create <clusterUuid> --body '{"clientName":"disposable","permissions":["Zeebe"]}'`
+(give a narrow permission: omitting `permissions` grants all of them).
 Run it first without `--secret-file`: it exits 1, sends nothing, and the
 error names the missing `--secret-file` flag. Run it again with `--secret-file ./new-secret`:
 the file is created with mode 0600 and holds the issued secret, and neither

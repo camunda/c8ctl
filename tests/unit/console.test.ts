@@ -254,6 +254,13 @@ describe("console services", () => {
 			}),
 		],
 		[
+			"HTTP 500",
+			Object.assign(new Error("HTTP 500"), {
+				name: "HttpSdkError",
+				status: 500,
+			}),
+		],
+		[
 			"HTTP 503",
 			Object.assign(new Error("HTTP 503"), {
 				name: "HttpSdkError",

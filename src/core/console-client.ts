@@ -202,7 +202,8 @@ export function classifyConsoleError(
 	method?: string,
 ): C8ctlError {
 	if (isC8ctlError(error)) return error;
-	// A write whose answer was lost (dropped connection, 502/503/504) or
+	// A write whose answer was lost (dropped connection, 500/502/503/504:
+	// Console can fail with 500 after applying a rotation) or
 	// could not be read (a response the SDK rejects) may have
 	// been applied: never report it as a connection failure.
 	const isWrite = method !== undefined && method.toUpperCase() !== "GET";
@@ -211,7 +212,10 @@ export function classifyConsoleError(
 		isWrite &&
 		(sdkErrorName(error) === "NetworkSdkError" ||
 			(sdkErrorName(error) === "HttpSdkError" &&
-				(lostStatus === 502 || lostStatus === 503 || lostStatus === 504)) ||
+				(lostStatus === 500 ||
+					lostStatus === 502 ||
+					lostStatus === 503 ||
+					lostStatus === 504)) ||
 			(sdkErrorName(error) === "ValidationSdkError" &&
 				isRecord(error) &&
 				error.side === "response"))
