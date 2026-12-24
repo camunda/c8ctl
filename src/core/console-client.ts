@@ -135,6 +135,27 @@ export function consoleBaseUrl(
 			{ field: "CAMUNDA_CONSOLE_BASE_URL" },
 		);
 	}
+	// The SDK appends the operation path before parsing the URL, so an
+	// address without a scheme or host would let part of that path become
+	// the host and receive the bearer token. Require an absolute HTTP(S) URL.
+	let parsed: URL | undefined;
+	try {
+		parsed = new URL(normalized);
+	} catch {
+		parsed = undefined;
+	}
+	if (
+		!parsed ||
+		(parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+		!parsed.hostname ||
+		!/^https?:\/\/[^/?#]/i.test(normalized)
+	) {
+		throw new C8ctlError(
+			"invalid-connection",
+			"CAMUNDA_CONSOLE_BASE_URL must be an absolute http(s) URL with a host, e.g. https://api.cloud.camunda.io.",
+			{ field: "CAMUNDA_CONSOLE_BASE_URL" },
+		);
+	}
 	return normalized;
 }
 

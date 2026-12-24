@@ -283,7 +283,17 @@ describe("console services", () => {
 			}),
 			"https://x.example.com/proxy",
 		);
-		for (const value of ["   ", "/", " // "]) {
+		for (const value of [
+			"   ",
+			"/",
+			" // ",
+			"https:",
+			"https:/",
+			"http:///api",
+			"api.example.com",
+			"/relative/path",
+			"ftp://console.example.com",
+		]) {
 			assert.throws(
 				() => consoleBaseUrl({ CAMUNDA_CONSOLE_BASE_URL: value }),
 				(e: unknown) => isC8ctlError(e) && e.code === "invalid-connection",
