@@ -144,17 +144,25 @@ function send<T>(
 	return callConsole(
 		() => Promise.resolve(Reflect.apply(client[operation], client, args)),
 		ctx,
+		operations[operation].method,
 	);
 }
 
-export interface CallConsoleOperationInput<Op extends ConsoleOperation> {
+/**
+ * `input` is required for an operation that takes path, query or body
+ * fields, and absent for one that takes none (e.g. `getClusters`).
+ */
+export type CallConsoleOperationInput<Op extends ConsoleOperation> = {
 	/** The operation, e.g. `getClusters`. */
 	operation: Op;
-	/** Path parameters, query parameters and body fields in one object. */
-	input?: ConsoleOperationInput<Op>;
 	/** A Console client to reuse. Default: one created from `ctx`. */
 	client?: ConsoleClient;
-}
+} & (TakesInput<Op> extends true
+	? {
+			/** Path parameters, query parameters and body fields in one object. */
+			input: ConsoleOperationInput<Op>;
+		}
+	: { input?: undefined });
 
 /**
  * Call any Console operation.

@@ -14,12 +14,16 @@
 
 import assert from "node:assert";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { operations } from "@camunda8/console-api/operations";
 import { specMetadata } from "@camunda8/console-api/spec-metadata";
-import { classifyConsoleError } from "../../src/core/console-client.ts";
+import {
+	classifyConsoleError,
+	consoleBaseUrl,
+} from "../../src/core/console-client.ts";
 import { isC8ctlError } from "../../src/core/index.ts";
 import {
 	callConsoleOperation,
@@ -220,6 +224,96 @@ describe("console services", () => {
 		});
 	}
 
+	for (const [name, error] of [
+		[
+			"a dropped connection",
+			Object.assign(new Error("fetch failed"), { name: "NetworkSdkError" }),
+		],
+		[
+			"HTTP 502",
+			Object.assign(new Error("HTTP 502"), {
+				name: "HttpSdkError",
+				status: 502,
+			}),
+		],
+		[
+			"HTTP 504",
+			Object.assign(new Error("HTTP 504"), {
+				name: "HttpSdkError",
+				status: 504,
+			}),
+		],
+	] as const) {
+		test(`${name} on a write is outcome-unknown, on a read is not`, () => {
+			assert.strictEqual(
+				classifyConsoleError(error, "POST").code,
+				"outcome-unknown",
+			);
+			assert.strictEqual(
+				classifyConsoleError(error, "DELETE").code,
+				"outcome-unknown",
+			);
+			assert.notStrictEqual(
+				classifyConsoleError(error, "GET").code,
+				"outcome-unknown",
+			);
+		});
+	}
+
+	test("a token failure on a write is never outcome-unknown", () => {
+		const error = Object.assign(new Error("token"), {
+			name: "AuthSdkError",
+			status: 502,
+		});
+		assert.strictEqual(
+			classifyConsoleError(error, "POST").code,
+			"connection-failed",
+		);
+	});
+
+	test("the base URL resolver: trimmed, no trailing slash, empty is invalid", () => {
+		assert.strictEqual(consoleBaseUrl({}), "https://api.cloud.camunda.io");
+		assert.strictEqual(
+			consoleBaseUrl({ CAMUNDA_CONSOLE_BASE_URL: "" }),
+			"https://api.cloud.camunda.io",
+		);
+		assert.strictEqual(
+			consoleBaseUrl({
+				CAMUNDA_CONSOLE_BASE_URL: " https://x.example.com/proxy/ ",
+			}),
+			"https://x.example.com/proxy",
+		);
+		for (const value of ["   ", "/", " // "]) {
+			assert.throws(
+				() => consoleBaseUrl({ CAMUNDA_CONSOLE_BASE_URL: value }),
+				(e: unknown) => isC8ctlError(e) && e.code === "invalid-connection",
+			);
+		}
+	});
+
+	test("the live request goes where the preview says, even with padding", async () => {
+		const { fetchImpl, seen } = fakeFetch();
+		const env = {
+			...ENV,
+			CAMUNDA_CONSOLE_BASE_URL: " https://console.example.com/proxy/ ",
+		};
+		const input = { clusterUuid: "c1" };
+		await callConsoleOperation(
+			{ operation: "getCluster", input },
+			{ env, fetch: fetchImpl },
+		);
+		const preview = callConsoleOperationRequest(
+			{ operation: "getCluster", input },
+			undefined,
+			{ env },
+		);
+		assert.strictEqual(seen[0].url, preview.url);
+		assert.strictEqual(
+			seen[0].url,
+			"https://console.example.com/proxy/clusters/c1",
+		);
+	});
+
 	test("an HTTP error keeps only its status, never the response detail", () => {
 		const error = Object.assign(new Error("HTTP 400: plain-dummy-value"), {
 			name: "HttpSdkError",
@@ -351,6 +445,76 @@ describe("c8ctl console", () => {
 				secretName: "n",
 				secretValue: "***",
 			});
+		}
+	});
+
+	test("an authenticated CLI request matches its dry-run preview", async () => {
+		const seen: {
+			method?: string;
+			url?: string;
+			body?: unknown;
+			auth?: string;
+		}[] = [];
+		const server = createServer((req, res) => {
+			let text = "";
+			req.on("data", (c) => {
+				text += c;
+			});
+			req.on("end", () => {
+				res.setHeader("content-type", "application/json");
+				if (req.url === "/oauth/token") {
+					res.end(
+						JSON.stringify({
+							access_token: "the-token",
+							token_type: "Bearer",
+							expires_in: 3600,
+						}),
+					);
+					return;
+				}
+				seen.push({
+					method: req.method,
+					url: req.url,
+					auth: req.headers.authorization,
+					...(text ? { body: JSON.parse(text) } : {}),
+				});
+				res.end(JSON.stringify({ name: "s" }));
+			});
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		try {
+			const address = server.address();
+			assert.ok(address && typeof address === "object");
+			const base = `http://127.0.0.1:${address.port}`;
+			const env = {
+				...ENV,
+				CAMUNDA_CONSOLE_BASE_URL: base,
+				CAMUNDA_CONSOLE_OAUTH_URL: `${base}/oauth/token`,
+			};
+			const args = [
+				"secret",
+				"create",
+				"c1",
+				"--secretName",
+				"n",
+				"--secretValue",
+				"v",
+			];
+			const dry = await c8Console(env, ...args, "--dry-run", "--json");
+			assert.strictEqual(dry.status, 0, dry.stderr);
+			const preview = parseJson(dry);
+			const live = await c8Console(env, ...args, "--json");
+			assert.strictEqual(live.status, 0, live.stderr);
+			assert.strictEqual(seen.length, 1);
+			assert.strictEqual(seen[0].method, preview.method);
+			assert.strictEqual(`${base}${seen[0].url}`, preview.url);
+			assert.deepStrictEqual(seen[0].body, {
+				secretName: "n",
+				secretValue: "v",
+			});
+			assert.strictEqual(seen[0].auth, "Bearer the-token");
+		} finally {
+			server.close();
 		}
 	});
 

@@ -60,7 +60,9 @@ export interface ConsoleClientOptions {
 }
 
 /** SDK diagnostics go to stderr so they never corrupt `--json` stdout. */
-function stderrLogger(level: string) {
+function stderrLogger(rawLevel: string) {
+	// The SDK accepts any case (e.g. `Silent`); normalise before filtering.
+	const level = rawLevel.trim().toLowerCase();
 	const log =
 		(name: string) =>
 		(message: string): void => {
@@ -93,9 +95,11 @@ export function createConsoleApiClient({
 			"The Console SDK is not loaded: await loadConsoleSdk() first",
 		);
 	}
-	const effectiveEnv = logLevel
+	const effectiveEnv: Record<string, string | undefined> = logLevel
 		? { ...env, CAMUNDA_SDK_LOG_LEVEL: logLevel }
 		: { ...env };
+	// One resolver for the preview and the live request.
+	effectiveEnv.CAMUNDA_CONSOLE_BASE_URL = consoleBaseUrl(env);
 	return consoleClientFactory({
 		env: effectiveEnv,
 		logger: stderrLogger(effectiveEnv.CAMUNDA_SDK_LOG_LEVEL ?? "error"),
@@ -105,14 +109,29 @@ export function createConsoleApiClient({
 
 /**
  * The Console API address requests go to: `CAMUNDA_CONSOLE_BASE_URL`
- * without trailing slashes, else the SaaS Console API. Needs no
+ * trimmed and without trailing slashes, else (unset or empty) the SaaS
+ * Console API. Both the preview and the live client use it. Needs no
  * credentials, so `--dry-run` previews without them.
+ *
+ * @throws {C8ctlError} `invalid-connection` for an override that is only
+ *   whitespace or slashes.
  */
 export function consoleBaseUrl(
 	env: Readonly<Record<string, string | undefined>>,
 ): string {
-	const configured = env.CAMUNDA_CONSOLE_BASE_URL?.trim();
-	return (configured || DEFAULT_CONSOLE_BASE_URL).replace(/\/+$/, "");
+	const configured = env.CAMUNDA_CONSOLE_BASE_URL;
+	if (configured === undefined || configured === "") {
+		return DEFAULT_CONSOLE_BASE_URL;
+	}
+	const normalized = configured.trim().replace(/\/+$/, "");
+	if (!normalized) {
+		throw new C8ctlError(
+			"invalid-connection",
+			"CAMUNDA_CONSOLE_BASE_URL is set but empty: unset it to use the SaaS Console API, or set it to the Console API address.",
+			{ field: "CAMUNDA_CONSOLE_BASE_URL" },
+		);
+	}
+	return normalized;
 }
 
 /** What to set so Console gets an API client token. */
@@ -144,8 +163,27 @@ function problemFields(error: unknown) {
  * error, the response body or the request: a Console response can carry
  * secret values.
  */
-export function classifyConsoleError(error: unknown): C8ctlError {
+export function classifyConsoleError(
+	error: unknown,
+	method?: string,
+): C8ctlError {
 	if (isC8ctlError(error)) return error;
+	// A write whose answer was lost (dropped connection, 502/504) may have
+	// been applied: never report it as a connection failure.
+	const isWrite = method !== undefined && method.toUpperCase() !== "GET";
+	const lostStatus = statusOf(error);
+	if (
+		isWrite &&
+		(sdkErrorName(error) === "NetworkSdkError" ||
+			(sdkErrorName(error) === "HttpSdkError" &&
+				(lostStatus === 502 || lostStatus === 504)))
+	) {
+		return new C8ctlError(
+			"outcome-unknown",
+			`The Console request was sent but its answer was lost${lostStatus === undefined ? "" : ` (HTTP ${lostStatus})`}: it may have been applied. Check its result before retrying.`,
+			lostStatus === undefined ? {} : { problem: { status: lostStatus } },
+		);
+	}
 	const message = error instanceof Error ? error.message : String(error);
 	switch (sdkErrorName(error)) {
 		case "AuthSdkError": {
@@ -229,12 +267,13 @@ export function classifyConsoleError(error: unknown): C8ctlError {
 export async function callConsole<T>(
 	request: (signal: AbortSignal | undefined) => Promise<T>,
 	ctx: Pick<C8ctlContext, "signal">,
+	method?: string,
 ): Promise<T> {
 	const { signal } = ctx;
 	if (signal?.aborted) throw cancelledError(signal.reason);
 	try {
 		return await request(signal);
 	} catch (error) {
-		throw classifyConsoleError(error);
+		throw classifyConsoleError(error, method);
 	}
 }
