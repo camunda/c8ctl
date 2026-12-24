@@ -232,7 +232,7 @@ c8 list secrets                                             # List secret refere
 
 ### `search`
 
-Search variables, element instances, wait states, message subscriptions and other resources with filters
+Search variables, element instances, wait states, message subscriptions and other resources with filters, or search several resources at once for one text (business ID, variable value or key)
 
 **Resources:** pi (process-instance), pd (process-definition), ut (user-task), inc (incident), jobs, vars (variable), users (user), roles (role), groups (group), tenants (tenant), auth (authorization), mapping-rules (mapping-rule), ws (wait-state), ei (element-instance), message-subscriptions (message-subscription), cluster-variables (cluster-variable)
 
@@ -451,9 +451,21 @@ Search variables, element instances, wait states, message subscriptions and othe
 
 </details>
 
+<details>
+<summary><code></code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--text` | string |  | Search several resources for this text: business ID, variable value, or key (use for a text that equals a resource name) |
+
+</details>
+
 **Examples:**
 
 ```bash
+c8 search order-4711                                        # Find process instances with this business ID and variables with this value
+c8 search 2251799813685249                                  # Find whatever has this key, in every resource
+c8 search --text=pi --json                                  # Search for a text that equals a resource name, grouped by resource
 c8 search variables --name=myVar                            # Search for variables by name
 c8 search variables --value=foo                             # Search for variables by value
 c8 search variables --processInstanceKey=123 --fullValue    # Search variables with full values

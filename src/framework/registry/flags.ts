@@ -272,6 +272,19 @@ export const JOB_SEARCH_FLAGS = {
 	},
 } as const satisfies Record<string, FlagDef>;
 
+/**
+ * Flags of the cross-resource search, `search <text>` / `search --text=<text>`
+ * (#1674). Declared as the `search` verb's `""` resource bucket: a positional
+ * that is not a search resource is the search text.
+ */
+export const TEXT_SEARCH_FLAGS = {
+	text: {
+		type: "string",
+		description:
+			"Search several resources for this text: business ID, variable value, or key (use for a text that equals a resource name)",
+	},
+} as const satisfies Record<string, FlagDef>;
+
 export const VAR_SEARCH_FLAGS = {
 	name: { type: "string", description: "Filter by variable name" },
 	value: { type: "string", description: "Filter by value" },

@@ -44,6 +44,7 @@ import {
 	globalOptions,
 	isFlagShapedProfileValue,
 	isHostIncompatiblePluginCommand,
+	isKnownResource,
 	isPassthroughPluginCommand,
 	loadInstalledExtensions,
 	loadInstalledPlugins,
@@ -59,6 +60,7 @@ import {
 	readFreshPluginManifest,
 	refreshCompletionsIfStale,
 	rejectUnsupportedDateFilter,
+	resourceFlagBucket,
 	savePluginManifest,
 	showCommandHelp,
 	showHelp,
@@ -1113,7 +1115,16 @@ async function main() {
 		verb === "complete" &&
 		!resource &&
 		(values.line !== undefined || values.tokens !== undefined);
-	if (!resource && VERB_REQUIRES_RESOURCE.has(verb) && !isCompletionQuery) {
+	// `search --text=<text>` is the cross-resource search (#1674): its text
+	// takes the resource's place.
+	const isTextSearch =
+		verb === "search" && !resource && typeof values.text === "string";
+	if (
+		!resource &&
+		VERB_REQUIRES_RESOURCE.has(verb) &&
+		!isCompletionQuery &&
+		!isTextSearch
+	) {
 		if (values.help) {
 			showVerbResources(verb);
 			return;
@@ -1154,7 +1165,11 @@ async function main() {
 	const commandDef = getCommandDef(verb);
 	if (commandDef) {
 		const effectiveFlags =
-			commandDef.resourceFlags?.[normalizedResource] ?? commandDef.flags;
+			commandDef.resourceFlags?.[normalizedResource] ??
+			(isKnownResource(commandDef, normalizedResource)
+				? undefined
+				: resourceFlagBucket(commandDef, normalizedResource)) ??
+			commandDef.flags;
 		validateFlags(values, effectiveFlags);
 		rejectUnsupportedDateFilter(verb, normalizedResource, values);
 	}
@@ -1181,15 +1196,28 @@ async function main() {
 		: `${verb}:`;
 	// For verbs with enumerated resources, fall back to "verb:" when the
 	// specific resource key isn't found (lets the handler validate/reject).
+	const specificHandler = COMMAND_DISPATCH.get(dispatchKey);
 	const loadHandler =
-		COMMAND_DISPATCH.get(dispatchKey) ??
+		specificHandler ??
 		(useResourceKey ? COMMAND_DISPATCH.get(`${verb}:`) : undefined);
+	// The free-text fallback (`search <text>`, #1674) gets the positional
+	// as typed: a global alias (`msg` → `message`) is not a search resource,
+	// so it must not rewrite the user's text.
+	const freeTextFallback =
+		specificHandler === undefined &&
+		useResourceKey &&
+		commandDef !== undefined &&
+		Object.hasOwn(commandDef.resourceFlags ?? {}, "") &&
+		!isKnownResource(commandDef, normalizedResource);
 	if (loadHandler) {
 		const handler = await loadHandler();
 		const ctx = commandContext({
 			values,
 			logger,
-			resource: useResourceKey ? normalizedResource : resource || "",
+			resource:
+				useResourceKey && !freeTextFallback
+					? normalizedResource
+					: resource || "",
 			args,
 			sortOrder,
 			limit,

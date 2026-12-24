@@ -164,6 +164,53 @@ export function resolveAlias(resource: string): string {
 }
 
 /**
+ * Whether `resource` (as typed or canonical) names a resource of `def`:
+ * a declared resource or alias, a flag bucket, or a deprecated resource.
+ * The `""` free-text bucket never counts.
+ */
+export function isKnownResource(def: CommandDef, resource: string): boolean {
+	if (!resource) return false;
+	const known = new Set<string>();
+	for (const r of def.resources ?? []) {
+		known.add(r);
+		known.add(resolveAlias(r));
+	}
+	for (const r of Object.keys(def.resourceFlags ?? {})) known.add(r);
+	for (const r of Object.keys(def.deprecatedResources ?? {})) known.add(r);
+	for (const r of Object.keys(def.resourceOperations ?? {})) known.add(r);
+	known.delete("");
+	const canonical = resolveAlias(resource);
+	return (
+		known.has(resource) ||
+		known.has(canonical) ||
+		known.has(canonical.replace(/s$/, ""))
+	);
+}
+
+/**
+ * The flag bucket of `resource` for `def`: `resourceFlags[resource]`
+ * (or its singular form). A verb with a `""` bucket (the free-text form,
+ * `search <text>`) uses that bucket for no resource or for a positional
+ * that is not one of its resources (#1674).
+ */
+export function resourceFlagBucket(
+	def: CommandDef,
+	resource: string,
+): Record<string, FlagDef> | undefined {
+	const buckets = def.resourceFlags;
+	if (!buckets) return undefined;
+	if (resource) {
+		const bucket =
+			buckets[resource] ?? buckets[resource.replace(/s$/, "")] ?? undefined;
+		if (bucket) return bucket;
+	}
+	if (Object.hasOwn(buckets, "") && !isKnownResource(def, resource)) {
+		return buckets[""];
+	}
+	return undefined;
+}
+
+/**
  * Look up a command definition by verb (resolves verb aliases).
  * For alias verbs that map to multiple commands (e.g. "rm" → remove + unload),
  * returns the first match. Use VERB_ALIASES directly for multi-target aliases.

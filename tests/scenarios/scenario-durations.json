@@ -52,6 +52,8 @@
 	"tests/scenarios/runtime/signals-and-decisions.md": 7.7,
 	"tests/scenarios/runtime/user-tasks.md": 10.5,
 	"tests/scenarios/runtime/variables.md": 9.8,
+	"tests/scenarios/search/text-search-dry-run.md": 4.0,
+	"tests/scenarios/search/text-search.md": 12.0,
 	"tests/scenarios/session/cluster-profiles.md": 2.9,
 	"tests/scenarios/session/completion.md": 8.9,
 	"tests/scenarios/session/feedback.md": 0.7,

@@ -37,6 +37,7 @@ import {
 	PI_SEARCH_FLAGS,
 	ROLE_SEARCH_FLAGS,
 	TENANT_SEARCH_FLAGS,
+	TEXT_SEARCH_FLAGS,
 	USER_SEARCH_FLAGS,
 	UT_SEARCH_FLAGS,
 	VAR_SEARCH_FLAGS,
@@ -170,12 +171,26 @@ export const READ_COMMANDS = {
 	search: {
 		description: "Search resources with filters",
 		helpDescription:
-			"Search variables, element instances, wait states, message subscriptions and other resources with filters",
+			"Search variables, element instances, wait states, message subscriptions and other resources with filters, or search several resources at once for one text (business ID, variable value or key)",
 		hasDetailedHelp: true,
 		helpFooterLabel: "Show all search resources and their flags",
 		mutating: false,
 		requiresResource: true,
 		helpExamples: [
+			{
+				command: "c8ctl search order-4711",
+				description:
+					"Find process instances with this business ID and variables with this value",
+			},
+			{
+				command: "c8ctl search 2251799813685249",
+				description: "Find whatever has this key, in every resource",
+			},
+			{
+				command: "c8ctl search --text=pi --json",
+				description:
+					"Search for a text that equals a resource name, grouped by resource",
+			},
 			{
 				command: "c8ctl search variables --name=myVar",
 				description: "Search for variables by name",
@@ -276,6 +291,9 @@ export const READ_COMMANDS = {
 			"element-instance": ELEMENT_INSTANCE_SEARCH_FLAGS,
 			"message-subscription": MESSAGE_SUBSCRIPTION_SEARCH_FLAGS,
 			"cluster-variable": CLUSTER_VARIABLE_SEARCH_FLAGS,
+			// The cross-resource search: `search <text>`, where <text> is
+			// not a search resource, or `search --text=<text>` (#1674).
+			"": TEXT_SEARCH_FLAGS,
 		},
 	},
 
