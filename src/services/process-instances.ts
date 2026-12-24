@@ -50,7 +50,7 @@ const CONSISTENCY = { consistency: { waitUpToMs: 0 } };
  * process-instance`, plus `all`.
  */
 export interface ListProcessInstancesInput extends SearchProcessInstancesInput {
-	/** Instance state. Default: `ACTIVE`, unless `all` is set. */
+	/** Instance state. Default: `ACTIVE`, unless `all` is set; `any` removes the state filter. */
 	state?: string;
 	/** Include instances in every state (no default state filter). */
 	all?: boolean;
@@ -61,6 +61,8 @@ function withDefaultState(
 	input: ListProcessInstancesInput,
 ): SearchProcessInstancesInput {
 	const { all, ...rest } = input;
+	if (input.state?.toLowerCase() === "any")
+		return { ...rest, state: undefined };
 	return { ...rest, state: input.state || (all ? undefined : "ACTIVE") };
 }
 

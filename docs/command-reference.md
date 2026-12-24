@@ -96,7 +96,7 @@ List resources
 | `--id` | string |  | Filter by BPMN process ID (alias) |
 | `--processDefinitionId` | string |  | Filter by process definition ID |
 | `--processDefinitionKey` | string |  | Filter by process definition key |
-| `--state` | string |  | Filter by state (ACTIVE, COMPLETED, etc) |
+| `--state` | string |  | Filter by state (ACTIVE, COMPLETED, etc; list: any for every state) |
 | `--key` | string |  | Filter by key |
 | `--parentProcessInstanceKey` | string |  | Filter by parent process instance key |
 | `--iid` | string |  | Case-insensitive filter by BPMN process ID |
@@ -108,7 +108,7 @@ List resources
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--state` | string |  | Filter by state |
+| `--state` | string |  | Filter by state (list: any for every state) |
 | `--assignee` | string |  | Filter by assignee |
 | `--processInstanceKey` | string |  | Filter by process instance key |
 | `--processDefinitionKey` | string |  | Filter by process definition key |
@@ -264,7 +264,7 @@ Search variables, element instances, wait states, message subscriptions and othe
 | `--id` | string |  | Filter by BPMN process ID (alias) |
 | `--processDefinitionId` | string |  | Filter by process definition ID |
 | `--processDefinitionKey` | string |  | Filter by process definition key |
-| `--state` | string |  | Filter by state (ACTIVE, COMPLETED, etc) |
+| `--state` | string |  | Filter by state (ACTIVE, COMPLETED, etc; list: any for every state) |
 | `--key` | string |  | Filter by key |
 | `--parentProcessInstanceKey` | string |  | Filter by parent process instance key |
 | `--iid` | string |  | Case-insensitive filter by BPMN process ID |
@@ -276,7 +276,7 @@ Search variables, element instances, wait states, message subscriptions and othe
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--state` | string |  | Filter by state |
+| `--state` | string |  | Filter by state (list: any for every state) |
 | `--assignee` | string |  | Filter by assignee |
 | `--processInstanceKey` | string |  | Filter by process instance key |
 | `--processDefinitionKey` | string |  | Filter by process definition key |
