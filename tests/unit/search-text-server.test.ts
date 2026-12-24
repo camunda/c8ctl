@@ -85,7 +85,11 @@ beforeEach(() => {
 
 function run(...args: string[]) {
 	return c8WithEnv(
-		{ CAMUNDA_BASE_URL: baseUrl, CAMUNDA_AUTH_STRATEGY: "NONE" },
+		{
+			CAMUNDA_BASE_URL: baseUrl,
+			CAMUNDA_AUTH_STRATEGY: "NONE",
+			C8CTL_OUTPUT_MODE: "text",
+		},
 		"search",
 		"order-4711",
 		...args,
@@ -133,6 +137,7 @@ describe("search <text> against a server", () => {
 
 		assert.strictEqual(result.status, 1);
 		assert.match(result.stderr, /Every search for 'order-4711' failed/);
+		assert.doesNotMatch(result.stdout, /Every search for/);
 	});
 });
 
