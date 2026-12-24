@@ -65,11 +65,14 @@ export function createSecretFile(path: string): SecretFile {
 	refuseExisting(path);
 	const fd = openSync(path, flags, 0o600);
 	let file: SecretFile;
+	let identity: { dev: bigint; ino: bigint } | undefined;
 	try {
+		const { dev, ino } = fstatSync(fd, { bigint: true });
+		identity = { dev, ino };
 		// The create mode is masked by the umask: set 0600 explicitly and
 		// verify it, so the owner can always read the only copy.
 		if (process.platform !== "win32") fchmodSync(fd, 0o600);
-		const { dev, ino, mode } = fstatSync(fd, { bigint: true });
+		const { mode } = fstatSync(fd, { bigint: true });
 		if (process.platform !== "win32" && (mode & 0o777n) !== 0o600n) {
 			throw Object.assign(
 				new Error(
@@ -81,10 +84,14 @@ export function createSecretFile(path: string): SecretFile {
 		file = { path, fd, dev, ino, closed: false };
 	} catch (error) {
 		closeSync(fd);
-		try {
-			unlinkSync(path);
-		} catch {
-			// Removing the empty file is best effort; nothing was written.
+		// Remove the empty file only when the path still names the file
+		// c8ctl created: never delete an entry whose ownership is unknown.
+		if (identity && ownsSecretPath({ path, fd, ...identity, closed: true })) {
+			try {
+				unlinkSync(path);
+			} catch {
+				// Removing the empty file is best effort; nothing was written.
+			}
 		}
 		throw error;
 	}

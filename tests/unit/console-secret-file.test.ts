@@ -139,18 +139,17 @@ describe("secret file", () => {
 		assert.ok(!existsSync(join(dir, "unit-target")));
 	});
 
-	test("is 0600 even when the umask masks owner read", {
-		skip: process.platform === "win32",
-	}, () => {
-		const previous = process.umask(0o477);
+	test("is 0600 even when the umask masks owner read", () => {
+		const posix = process.platform !== "win32";
+		const previous = posix ? process.umask(0o477) : 0;
 		try {
 			const path = join(dir, "unit-umask");
 			const file = createSecretFile(path);
 			writeSecretFile(file, "s");
-			assert.strictEqual(statSync(path).mode & 0o777, 0o600);
+			if (posix) assert.strictEqual(statSync(path).mode & 0o777, 0o600);
 			assert.strictEqual(readFileSync(path, "utf8"), "s");
 		} finally {
-			process.umask(previous);
+			if (posix) process.umask(previous);
 		}
 	});
 
