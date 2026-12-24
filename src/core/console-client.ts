@@ -123,7 +123,11 @@ export function consoleBaseUrl(
 	if (configured === undefined || configured === "") {
 		return DEFAULT_CONSOLE_BASE_URL;
 	}
-	const normalized = configured.trim().replace(/\/+$/, "");
+	// A linear scan, not /\/+$/: that regex is polynomial on long slash runs.
+	let normalized = configured.trim();
+	let end = normalized.length;
+	while (end > 0 && normalized[end - 1] === "/") end--;
+	normalized = normalized.slice(0, end);
 	if (!normalized) {
 		throw new C8ctlError(
 			"invalid-connection",

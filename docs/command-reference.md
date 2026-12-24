@@ -2206,6 +2206,7 @@ Call any Camunda Console API operation; run 'c8ctl console --help' for the list
 | `--secretValue` | string |  | Request body field of CreateSecret, UpdateSecret (--body wins on conflict) |
 | `--allowedPrincipals` | string |  | Request body field of ActivateSecureConnectivity (--body wins on conflict) |
 | `--allowedRegions` | string |  | Request body field of ActivateSecureConnectivity (--body wins on conflict) |
+| `--secret-file` | string |  | New file (mode 0600) that receives the one-time secret of console client create, console monitoring-client create, console monitoring-client-password rotate; required there, never overwritten |
 
 **Examples:**
 
@@ -2215,6 +2216,8 @@ CAMUNDA_CONSOLE_CLIENT_ID=<id> CAMUNDA_CONSOLE_CLIENT_SECRET=<secret> c8ctl cons
 ```
 
 Each command is generated from the `@camunda8/console-api` SDK's operation catalogue and spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). Responses print as JSON. `--dry-run` previews the request (it needs no credentials).
+
+Operations whose response carries a one-time secret (console client create, console monitoring-client create, console monitoring-client-password rotate) require `--secret-file <path>`: c8ctl creates the file before it sends the request (it refuses an existing file or a symlink, and sends nothing then), writes the secret to it with mode 0600, and prints the response with the secret redacted and the file named in `secretFile`. The secret is never printed. If the request fails the file is removed; if the secret cannot be written, c8ctl says so and exits non-zero: rotate the secret again or delete the client. On Windows the mode does not apply and the file's permissions come from its directory. `--dry-run` needs no `--secret-file`.
 
 Console is configured by environment variables only; there is no profile section for it. Set `CAMUNDA_CONSOLE_CLIENT_ID` and `CAMUNDA_CONSOLE_CLIENT_SECRET` to a Console API client (Console > Organization > Administration API). The token audience is `api.cloud.camunda.io` (`CAMUNDA_CONSOLE_OAUTH_AUDIENCE` overrides it) and the token endpoint is `https://login.cloud.camunda.io/oauth/token` (`CAMUNDA_CONSOLE_OAUTH_URL` or `CAMUNDA_OAUTH_URL`). `CAMUNDA_CONSOLE_BASE_URL` overrides the Console API address (default `https://api.cloud.camunda.io`). A 401 means Console did not accept the credentials; a 403 means the API client lacks the scope.
 

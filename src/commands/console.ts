@@ -16,7 +16,7 @@ import {
 	callConsoleOperationRequest,
 	createConsoleServiceClient,
 } from "../services/index.ts";
-import { consoleApiCatalog } from "../utils/index.ts";
+import { consoleApiCatalog, consoleSecretFields } from "../utils/index.ts";
 import { defineApiCommand } from "./helpers/api-command.ts";
 
 /** Body fields whose values are secrets, masked in the CLI's preview. */
@@ -60,6 +60,8 @@ export const consoleCommand = defineApiCommand("console", {
 				{ env: process.env },
 			),
 		),
+	// A one-time secret in the response is saved to --secret-file, never printed.
+	secretFields: (command) => consoleSecretFields(command.clientMethod),
 	send: async (_ctx, command, input) =>
 		callConsoleOperationByName(
 			{

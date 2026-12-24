@@ -23,10 +23,14 @@ import {
 	type ApiBodyFlag,
 	type ApiCatalog,
 	type ApiCommand,
+	createSecretFile,
+	discardSecretFile,
 	isRefreshableApiCatalog,
 	isVersionNewer,
+	type SecretFile,
 	sanitizeTerminalText,
 	versionedInputs,
+	writeSecretFile,
 } from "../../utils/index.ts";
 
 /** A request as `--dry-run` shows it. */
@@ -72,6 +76,12 @@ export interface ApiCommandDescriptor {
 	 * `undefined` (or a failure) skips the warning.
 	 */
 	serverVersion?(ctx: CommandContext): Promise<string | undefined>;
+	/**
+	 * The response fields of `command` that carry a one-time secret. A
+	 * command with such fields requires `--secret-file <path>`: the secret is
+	 * saved there (mode 0600) and redacted from the output.
+	 */
+	secretFields?(command: ApiCommand): readonly string[];
 	/** Send the request; failures become `C8ctlError`s. */
 	send(
 		ctx: CommandContext,
@@ -557,11 +567,113 @@ export async function runApiCommand(
 			},
 		};
 	}
+	const secretFields = descriptor.secretFields?.(command) ?? [];
+	const secretFile = openSecretFileFlag(verb, command, secretFields, flags);
 	await warnNewerFields(descriptor, ctx, command, parts);
+	if (!secretFile) {
+		return renderResponse(
+			command,
+			await descriptor.send(ctx, command, input, parts),
+		);
+	}
+	let result: unknown;
+	try {
+		result = await descriptor.send(ctx, command, input, parts);
+	} catch (error) {
+		discardSecretFile(secretFile);
+		throw error;
+	}
 	return renderResponse(
 		command,
-		await descriptor.send(ctx, command, input, parts),
+		saveSecrets(ctx, verb, command, secretFields, secretFile, result),
 	);
+}
+
+const SECRET_FILE_FLAG = "secret-file";
+
+/**
+ * Create the `--secret-file` of a command whose response carries a secret,
+ * before anything is sent: without the flag, or when the file exists or
+ * cannot be created, the command is refused and no request is sent.
+ */
+function openSecretFileFlag(
+	verb: string,
+	command: ApiCommand,
+	secretFields: readonly string[],
+	flags: Readonly<Record<string, unknown>>,
+): SecretFile | undefined {
+	const name = `${verb} ${command.command.join(" ")}`;
+	const value = own(flags, SECRET_FILE_FLAG);
+	if (secretFields.length === 0) {
+		if (value !== undefined) {
+			throw invalid(
+				`'${name}' does not take --${SECRET_FILE_FLAG}: its response carries no secret`,
+				SECRET_FILE_FLAG,
+			);
+		}
+		return undefined;
+	}
+	if (typeof value !== "string" || value === "") {
+		throw invalid(
+			`'${name}' returns a secret (${secretFields.join(", ")}) that is shown only once and is never printed. Pass --${SECRET_FILE_FLAG} <path> to save it to a new file; nothing was sent.`,
+			SECRET_FILE_FLAG,
+		);
+	}
+	try {
+		return createSecretFile(value);
+	} catch (error) {
+		const code = isRecord(error) ? error.code : undefined;
+		throw invalid(
+			code === "EEXIST" || code === "ELOOP"
+				? `--${SECRET_FILE_FLAG} ${value} already exists; c8ctl never overwrites a secret file. Name a new file; nothing was sent.`
+				: `Cannot create --${SECRET_FILE_FLAG} ${value}: ${error instanceof Error ? error.message : String(error)}. Nothing was sent.`,
+			SECRET_FILE_FLAG,
+		);
+	}
+}
+
+/**
+ * Write the secret of `result` to `file`, and return `result` with the
+ * secret redacted and the file named (`secretFile`). A failed write is
+ * reported without the secret: it was issued but not saved.
+ */
+function saveSecrets(
+	ctx: CommandContext,
+	verb: string,
+	command: ApiCommand,
+	secretFields: readonly string[],
+	file: SecretFile,
+	result: unknown,
+): unknown {
+	const record = isRecord(result) ? result : {};
+	const values = secretFields
+		.map((field) => own(record, field))
+		.filter((v): v is string => typeof v === "string");
+	try {
+		if (values.length === 0) {
+			throw new Error("the response carries no secret");
+		}
+		writeSecretFile(file, values.join("\n"));
+	} catch (error) {
+		discardSecretFile(file);
+		ctx.logger.error(
+			`'${verb} ${command.command.join(" ")}' succeeded and the secret was issued, but it was NOT saved to ${file.path}: ${error instanceof Error ? error.message : String(error)}. It cannot be shown again: rotate it again or delete the client.`,
+		);
+		process.exitCode = 1;
+		return redactSecrets(record, secretFields);
+	}
+	return { ...redactSecrets(record, secretFields), secretFile: file.path };
+}
+
+function redactSecrets(
+	record: Record<string, unknown>,
+	secretFields: readonly string[],
+): Record<string, unknown> {
+	const copy: Record<string, unknown> = { ...record };
+	for (const field of secretFields) {
+		if (Object.hasOwn(copy, field)) copy[field] = "[REDACTED]";
+	}
+	return copy;
 }
 
 /**
