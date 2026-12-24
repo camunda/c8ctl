@@ -15,6 +15,13 @@
  * changes it, and so does upgrading c8ctl. A manifest is only written when
  * loading the plugins printed no warning and no plugin failed to load, so a run whose help would carry
  * plugin load diagnostics keeps loading the plugins and shows them.
+ *
+ * A plugin whose command set depends on its context (a profile's stored
+ * settings, the working directory) declares `metadata.dynamicCommands: true`
+ * (#1671). Its commands are not recorded; the manifest lists its name, and a
+ * run answering from the manifest loads that plugin alone. The fingerprint
+ * deliberately does not cover profile contents or the working directory,
+ * which would make the manifest miss for everyone.
  */
 
 import { createHash } from "node:crypto";
@@ -33,6 +40,8 @@ import { join } from "node:path";
 import { c8ctl, getPluginsDir, getUserDataDir } from "../../core/index.ts";
 import {
 	findDefaultPluginsDir,
+	getDynamicPluginNames,
+	getPluginCollisions,
 	getPluginCommandsInfo,
 	type PluginCommandInfo,
 	pluginLoadFailures,
@@ -42,12 +51,22 @@ import {
 /** The manifest's file name, in the user data directory. */
 export const PLUGIN_MANIFEST_FILE = "plugin-manifest.json";
 
-const MANIFEST_VERSION = 1;
+const MANIFEST_VERSION = 2;
 
 interface PluginManifest {
 	manifestVersion: number;
 	fingerprint: string;
 	commands: PluginCommandInfo[];
+	/** Plugins that opted out of the manifest; a run loads them (#1671). */
+	dynamicPlugins: string[];
+}
+
+/** What a fresh manifest describes. */
+export interface FreshPluginManifest {
+	/** The cached commands of every plugin that did not opt out. */
+	commands: PluginCommandInfo[];
+	/** The plugins to load because they opted out (#1671). */
+	dynamicPlugins: string[];
 }
 
 function manifestPath(): string {
@@ -153,7 +172,11 @@ function isPluginManifest(value: unknown): value is PluginManifest {
 		value !== null &&
 		Reflect.get(value, "manifestVersion") === MANIFEST_VERSION &&
 		typeof Reflect.get(value, "fingerprint") === "string" &&
-		Array.isArray(Reflect.get(value, "commands"))
+		Array.isArray(Reflect.get(value, "commands")) &&
+		Array.isArray(Reflect.get(value, "dynamicPlugins")) &&
+		Reflect.get(value, "dynamicPlugins").every(
+			(name: unknown) => typeof name === "string",
+		)
 	);
 }
 
@@ -171,14 +194,32 @@ function readManifest(): PluginManifest | undefined {
  * The plugin commands from the manifest, when it matches the installed
  * plugins; `undefined` when there is none or it is stale.
  */
-export function readFreshPluginManifest(): PluginCommandInfo[] | undefined {
+export function readFreshPluginManifest(): FreshPluginManifest | undefined {
 	const fingerprint = pluginFingerprint();
 	if (fingerprint === undefined) return undefined;
 	const manifest = readManifest();
 	if (!manifest || manifest.fingerprint !== fingerprint) {
 		return undefined;
 	}
-	return manifest.commands;
+	return {
+		commands: manifest.commands,
+		dynamicPlugins: manifest.dynamicPlugins,
+	};
+}
+
+/**
+ * True when a dynamic plugin won a command name from another plugin (a
+ * silent takeover from a host-incompatible plugin, #523). Neither
+ * declaration is cached then, so when the dynamic plugin later stops
+ * exporting the name the warm path could not bring back the other plugin's
+ * command: such a load records no manifest and every run loads in full.
+ */
+function dynamicPluginWonCommand(): boolean {
+	const dynamic = new Set(getDynamicPluginNames());
+	if (dynamic.size === 0) return false;
+	return getPluginCollisions().some(
+		(c) => c.kind === "command-name" && dynamic.has(c.winner),
+	);
 }
 
 /**
@@ -195,6 +236,7 @@ export function savePluginManifest(fingerprint: string | undefined): void {
 	if (
 		pluginLoadWarnings() > 0 ||
 		pluginLoadFailures() > 0 ||
+		dynamicPluginWonCommand() ||
 		pluginFingerprint() !== fingerprint
 	) {
 		// An incomplete, noisy or raced load must not leave an earlier manifest in
@@ -211,7 +253,8 @@ export function savePluginManifest(fingerprint: string | undefined): void {
 		const manifest: PluginManifest = {
 			manifestVersion: MANIFEST_VERSION,
 			fingerprint,
-			commands: getPluginCommandsInfo(),
+			commands: getPluginCommandsInfo({ cacheableOnly: true }),
+			dynamicPlugins: getDynamicPluginNames(),
 		};
 		const content = `${JSON.stringify(manifest, null, 2)}\n`;
 		const path = manifestPath();
