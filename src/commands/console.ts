@@ -9,7 +9,7 @@
  * `CAMUNDA_CONSOLE_BASE_URL`. There is no profile section for Console.
  */
 
-import type { ConsoleClient } from "../core/index.ts";
+import { type ConsoleClient, redactAllValues } from "../core/index.ts";
 import { showConsoleHelp } from "../framework/index.ts";
 import {
 	callConsoleOperationByName,
@@ -18,6 +18,12 @@ import {
 } from "../services/index.ts";
 import { consoleApiCatalog, consoleSecretFields } from "../utils/index.ts";
 import { defineApiCommand } from "./helpers/api-command.ts";
+
+/**
+ * Operations whose response maps user-named secrets to their values: the
+ * names are printed, the values never.
+ */
+const SECRET_MAP_OPERATIONS = new Set(["getSecrets"]);
 
 /** Body fields whose values are secrets, masked in the CLI's preview. */
 const SECRET_BODY_FIELDS = ["secretValue"];
@@ -62,6 +68,11 @@ export const consoleCommand = defineApiCommand("console", {
 		),
 	// A one-time secret in the response is saved to --secret-file, never printed.
 	secretFields: (command) => consoleSecretFields(command.clientMethod),
+	// Secret-map values are never printed; their names are.
+	redactResponse: (command, result) =>
+		SECRET_MAP_OPERATIONS.has(command.clientMethod) && result != null
+			? redactAllValues(result)
+			: result,
 	send: async (_ctx, command, input) =>
 		callConsoleOperationByName(
 			{

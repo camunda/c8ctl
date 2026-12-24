@@ -87,6 +87,12 @@ export interface ApiCommandDescriptor {
 	 * saved there (mode 0600) and redacted from the output.
 	 */
 	secretFields?(command: ApiCommand): readonly string[];
+	/**
+	 * The response as the CLI renders it, with secret values the response
+	 * carries under names it does not fix (e.g. user-named secrets) redacted.
+	 * Only the rendering: the service result is unchanged.
+	 */
+	redactResponse?(command: ApiCommand, result: unknown): unknown;
 	/** Send the request; failures become `C8ctlError`s. */
 	send(
 		ctx: CommandContext,
@@ -579,9 +585,12 @@ export async function runApiCommand(
 	const secretFile = openSecretFileFlag(verb, command, secretFields, flags);
 	await warnNewerFields(descriptor, ctx, command, parts);
 	if (!secretFile) {
+		const result = await descriptor.send(ctx, command, input, parts);
 		return renderResponse(
 			command,
-			await descriptor.send(ctx, command, input, parts),
+			descriptor.redactResponse
+				? descriptor.redactResponse(command, result)
+				: result,
 		);
 	}
 	// Once the request is handed off, Console may already have issued the

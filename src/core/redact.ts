@@ -1593,6 +1593,20 @@ export function redactNamedFields(
 }
 
 /**
+ * A copy of `record` with every top-level value replaced by `"[REDACTED]"`
+ * and its keys kept, e.g. a map of user-named secrets to their values.
+ * Anything that is not a plain record becomes `"[REDACTED]"` as a whole.
+ */
+export function redactAllValues(record: unknown): unknown {
+	if (!record || typeof record !== "object" || Array.isArray(record)) {
+		return "[REDACTED]";
+	}
+	return Object.fromEntries(
+		Object.keys(record).map((key) => [key, "[REDACTED]"]),
+	);
+}
+
+/**
  * JSON-like data (a log event) with every string redacted by `redactField`.
  * Plain objects and arrays are copied, `Error`s (also nested) are copied by
  * `redactError` so their message, stack and cause survive, other values

@@ -149,6 +149,30 @@ describe("console --secret-file in-process", () => {
 		]);
 	}
 
+	test("secrets get prints the secret names, never their values", async () => {
+		const value = "connector-value-9f3e";
+		respond = (res) => res.end(JSON.stringify({ MY_TOKEN: value }));
+		const out: string[] = [];
+		const errors: unknown[][] = [];
+		const load = COMMAND_DISPATCH.get("console:");
+		assert.ok(load);
+		const command = await load();
+		await command.execute(
+			{
+				...context(out, errors),
+				resource: "secrets",
+				positionals: ["get", "c1"],
+			},
+			{},
+			["secrets", "get", "c1"],
+		);
+		assert.strictEqual(requests, 1);
+		assert.deepStrictEqual(errors, []);
+		const text = out.join("\n");
+		assert.ok(!text.includes(value), text);
+		assert.ok(text.includes("MY_TOKEN"), text);
+	});
+
 	test("saves the secret and prints it redacted with the file", async () => {
 		const out: string[] = [];
 		const errors: unknown[][] = [];
