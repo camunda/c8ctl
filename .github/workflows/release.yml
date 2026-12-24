@@ -80,9 +80,12 @@ jobs:
       contents: read
       security-events: read
       id-token: write # Vault login in the gate's read-only collect job
-    uses: camunda/sdk-infra/.github/workflows/sdk-security-gate.yml@v2.7.0
+    uses: camunda/sdk-infra/.github/workflows/sdk-security-gate.yml@v2.16.0
     with:
-      sdk-infra-ref: v2.7.0
+      sdk-infra-ref: v2.16.0
+      # The docs site is not in the npm package, so its lockfile's alerts do
+      # not block. The root package-lock.json must keep blocking.
+      dependabot-ignore-manifests: site/package-lock.json
       override-reason: ${{ vars.SECURITY_GATE_OVERRIDE_REASON }}
       override-expires: ${{ vars.SECURITY_GATE_OVERRIDE_EXPIRES }}
     secrets:

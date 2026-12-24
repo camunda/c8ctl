@@ -341,6 +341,7 @@ Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's sec
 - Do not weaken the gate in the workflow (`mode: report`, a lower bar, an `if:` that skips it). `tests/unit/release-security-gate.test.ts` guards this.
 - Fix an alert, or dismiss a false positive or tolerable risk in the Security tab with a reason.
 - The `SECURITY_GATE_OVERRIDE_*` repository variables are for hotfixes only, and only a maintainer sets them.
+- `dependabot-ignore-manifests` excludes Dependabot alerts from manifests whose dependencies are not in the npm package. Today that is only `site/package-lock.json` (the docs site). Never add the root `package-lock.json` or any manifest whose dependencies ship with the CLI.
 
 #### Local checks
 
