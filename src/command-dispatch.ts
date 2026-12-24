@@ -541,6 +541,10 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, CommandLoader> = new Map<
 	],
 	["hub:", () => import("./commands/hub.ts").then((m) => m.hubCommand)],
 	[
+		"console:",
+		() => import("./commands/console.ts").then((m) => m.consoleCommand),
+	],
+	[
 		"extension:add",
 		() => import("./commands/extension.ts").then((m) => m.extensionAddCommand),
 	],

@@ -10,6 +10,7 @@ export * from "./client.ts";
 export * from "./client-call.ts";
 export * from "./cluster-errors.ts";
 export * from "./config.ts";
+export * from "./console-client.ts";
 export * from "./context.ts";
 export * from "./env-address.ts";
 export * from "./environment.ts";

@@ -2407,6 +2407,8 @@ describe("extension lifecycle through the CLI", () => {
 			);
 			assert.strictEqual(rejected.status, 1, args.join(" "));
 			assert.match(rejected.stderr, /outside the range c8ctl can send exactly/);
+			// The literal is never echoed: it may be an unquoted secret.
+			assert.ok(!rejected.stderr.includes("9007199254740993"), args.join(" "));
 			assert.match(
 				rejected.stderr,
 				/beyond ±9007199254740991 only with at most 15 significant digits/,

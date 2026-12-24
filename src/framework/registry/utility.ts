@@ -6,11 +6,14 @@
 import {
 	clusterApiOperationWords,
 	clusterApiResources,
+	consoleApiCatalog,
 	hubApiCatalog,
 } from "../../utils/index.ts";
 import {
 	CLUSTER_API_FLAGS,
+	CONSOLE_FLAGS,
 	clusterApiDocsNotes,
+	consoleDocsNotes,
 	HUB_FLAGS,
 	hubDocsNotes,
 } from "./api-catalog.ts";
@@ -277,6 +280,43 @@ export const UTILITY_COMMANDS = {
 			"falls back to CAMUNDA_CLIENT_ID/SECRET and CAMUNDA_HUB_TOKEN_AUDIENCE.",
 		],
 		docsNotes: hubDocsNotes(),
+	},
+
+	console: {
+		description:
+			"Call any Camunda Console API operation (generated from the SDK)",
+		helpResource: "<command> [args]",
+		errorsNameResource: false,
+		helpDescription:
+			"Call any Camunda Console API operation; run 'c8ctl console --help' for the list",
+		hasDetailedHelp: true,
+		helpFooterLabel: "List every Camunda Console API command",
+		mutating: true,
+		requiresResource: false,
+		helpExamples: [
+			{
+				command: "c8ctl console clusters get",
+				description: "List the clusters of the organization (JSON output)",
+			},
+			{
+				command:
+					"CAMUNDA_CONSOLE_CLIENT_ID=<id> CAMUNDA_CONSOLE_CLIENT_SECRET=<secret> c8ctl console cluster get <clusterUuid>",
+				description: "Call Console with a Console API client",
+			},
+		],
+		resources: consoleApiCatalog.resources(),
+		resourceWords: consoleApiCatalog.operationWords(),
+		flags: CONSOLE_FLAGS,
+		helpNotes: [
+			"Run 'c8ctl console --help' for every generated command,",
+			"'c8ctl console <resource> <verb> --help' for one command, and",
+			"'c8ctl console catalog' for the catalog as JSON.",
+			"Configure Console with environment variables only (no profile):",
+			"CAMUNDA_CONSOLE_CLIENT_ID and CAMUNDA_CONSOLE_CLIENT_SECRET, a Console",
+			"API client (token audience api.cloud.camunda.io). CAMUNDA_CONSOLE_BASE_URL",
+			"overrides the Console API address.",
+		],
+		docsNotes: consoleDocsNotes(),
 	},
 
 	"mcp-proxy": {

@@ -2,23 +2,24 @@
 id: cluster-api-and-hub
 title: "Generated API commands"
 sidebar_label: "Generated API commands"
-description: "Use the c8ctl cluster-api and hub commands to call any Camunda 8 Orchestration Cluster API or Camunda Hub Public API operation from the terminal."
+description: "Use the c8ctl cluster-api, hub and console commands to call any Camunda 8 Orchestration Cluster API, Camunda Hub Public API or Camunda Console API operation from the terminal."
 ---
 
 <!-- This page is maintained in the c8ctl repository (https://github.com/camunda/c8ctl, in docs/) and
      is synced to camunda-docs automatically. Do not edit it in camunda-docs — changes will be
      overwritten. Edit the source in the c8ctl repo instead. -->
 
-Besides the curated commands such as `c8 list process-instances`, `c8ctl` generates one command for every operation of two REST APIs:
+Besides the curated commands such as `c8 list process-instances`, `c8ctl` generates one command for every operation of three REST APIs:
 
 | Command | API | Generated from | Connection |
 | --- | --- | --- | --- |
 | `c8ctl cluster-api` | Orchestration Cluster API | `specMetadata` of [`@camunda8/orchestration-cluster-api`](https://www.npmjs.com/package/@camunda8/orchestration-cluster-api) | Active profile, session, and `CAMUNDA_*` environment (as for every cluster command) |
 | `c8ctl hub` | Camunda Hub Public API | `specMetadata` of [`@camunda8/hub-api`](https://www.npmjs.com/package/@camunda8/hub-api) | `CAMUNDA_HUB_ADDRESS` and API client credentials from the environment |
+| `c8ctl console` | Camunda Console API (SaaS administration) | the operation catalogue and `specMetadata` of [`@camunda8/console-api`](https://www.npmjs.com/package/@camunda8/console-api) | `CAMUNDA_CONSOLE_CLIENT_ID` and `CAMUNDA_CONSOLE_CLIENT_SECRET` from the environment |
 
 The commands are built at runtime from the SDK catalogues, so an SDK upgrade adds new operations without a `c8ctl` code change. `hub-api` is the name of the SDK package; the command is `c8ctl hub`.
 
-Use a curated command when one exists: it has friendlier flags, output tables, and validation. Use `cluster-api` or `hub` for everything else.
+Use a curated command when one exists: it has friendlier flags, output tables, and validation. Use `cluster-api`, `hub` or `console` for everything else.
 
 ## Command shape
 
@@ -203,6 +204,25 @@ The Hub SDK chooses the credential set as a whole: with both `CAMUNDA_CONSOLE_CL
 `CAMUNDA_CONSOLE_BASE_URL` is the Console API and is never used as the Hub address: when it is set and `CAMUNDA_HUB_ADDRESS` is not, `hub` fails and says so.
 
 A `401` response means Hub did not accept the credentials; on SaaS, a cluster API client does not work for Hub. A `403` means the API client lacks access.
+
+### `console`
+
+`console` does not use profiles or the session, and profiles have no Console section. It reads a Console API client from the environment. Create one in Console under Organization > Administration API:
+
+```bash
+export CAMUNDA_CONSOLE_CLIENT_ID=<client id>
+export CAMUNDA_CONSOLE_CLIENT_SECRET=<client secret>
+c8ctl console clusters get
+```
+
+| Variable | Purpose |
+| --- | --- |
+| `CAMUNDA_CONSOLE_CLIENT_ID`, `CAMUNDA_CONSOLE_CLIENT_SECRET` | Console API client. Required. |
+| `CAMUNDA_CONSOLE_OAUTH_AUDIENCE` | Token audience. Defaults to `api.cloud.camunda.io`. |
+| `CAMUNDA_CONSOLE_OAUTH_URL` (or `CAMUNDA_OAUTH_URL`) | Token endpoint. Defaults to `https://login.cloud.camunda.io/oauth/token`. |
+| `CAMUNDA_CONSOLE_BASE_URL` | Console API address. Defaults to `https://api.cloud.camunda.io`. |
+
+`--dry-run` previews the request without credentials. A `401` response means Console did not accept the credentials; a `403` means the API client lacks the scope for the operation.
 
 ## Errors
 

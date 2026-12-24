@@ -44,6 +44,10 @@ describe("lazy SDK loading", () => {
 			!loaded.includes("@camunda8/hub-api/index.js"),
 			`loaded: ${loaded.join(", ")}`,
 		);
+		assert.ok(
+			!loaded.includes("@camunda8/console-api/index.js"),
+			`loaded: ${loaded.join(", ")}`,
+		);
 	});
 
 	test("loadClusterSdk loads the factory createClient uses", () => {
@@ -139,6 +143,7 @@ describe("--version through the entry point", () => {
 				"src/services/index.ts",
 				"@camunda8/orchestration-cluster-api/index.js",
 				"@camunda8/hub-api/index.js",
+				"@camunda8/console-api/index.js",
 			]) {
 				assert.ok(!loaded.includes(forbidden), `loaded ${forbidden}`);
 			}

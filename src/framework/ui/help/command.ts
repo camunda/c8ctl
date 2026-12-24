@@ -18,7 +18,12 @@ import {
 	jsonHelpCommand,
 	resolveHelpVerb,
 } from "../help-levels.ts";
-import { showClusterApiHelp, showExtensionHelp, showHubHelp } from "./api.ts";
+import {
+	showClusterApiHelp,
+	showConsoleHelp,
+	showExtensionHelp,
+	showHubHelp,
+} from "./api.ts";
 import {
 	flagEntries,
 	formatFlag,
@@ -390,6 +395,10 @@ export async function showCommandHelp(
 	}
 	if (command === "hub") {
 		showHubHelp(logger, { words });
+		return;
+	}
+	if (command === "console") {
+		showConsoleHelp(logger, { words });
 		return;
 	}
 	// An explicit `c8ctl help <topic>` names a topic page, even when a plugin

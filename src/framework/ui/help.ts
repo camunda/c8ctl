@@ -14,6 +14,7 @@ export {
 	reachableExtensions,
 	showApiHelp,
 	showClusterApiHelp,
+	showConsoleHelp,
 	showExtensionHelp,
 	showHubHelp,
 } from "./help/api.ts";

@@ -22,6 +22,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { inspect } from "node:util";
 import {
+	redactAllValues,
 	redactError,
 	redactJson,
 	redactRequestUrl,
@@ -880,3 +881,14 @@ function serialize(value: unknown): unknown {
 	}
 	return value;
 }
+
+describe("redaction corpus: secret maps", () => {
+	test("redactAllValues keeps the names and masks every value", () => {
+		assert.deepStrictEqual(redactAllValues({ A: "v1", B: { x: 1 } }), {
+			A: "[REDACTED]",
+			B: "[REDACTED]",
+		});
+		assert.strictEqual(redactAllValues(["v1"]), "[REDACTED]");
+		assert.strictEqual(redactAllValues("v1"), "[REDACTED]");
+	});
+});

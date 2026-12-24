@@ -13,7 +13,12 @@
 
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { C8ctlError, isRecord, type Logger } from "../../core/index.ts";
+import {
+	C8ctlError,
+	isRecord,
+	type Logger,
+	redactNamedFields,
+} from "../../core/index.ts";
 import {
 	type CommandContext,
 	type CommandResult,
@@ -23,10 +28,15 @@ import {
 	type ApiBodyFlag,
 	type ApiCatalog,
 	type ApiCommand,
+	createSecretFile,
+	type DiscardOutcome,
+	discardSecretFile,
 	isRefreshableApiCatalog,
 	isVersionNewer,
+	type SecretFile,
 	sanitizeTerminalText,
 	versionedInputs,
+	writeSecretFile,
 } from "../../utils/index.ts";
 
 /** A request as `--dry-run` shows it. */
@@ -72,6 +82,18 @@ export interface ApiCommandDescriptor {
 	 * `undefined` (or a failure) skips the warning.
 	 */
 	serverVersion?(ctx: CommandContext): Promise<string | undefined>;
+	/**
+	 * The response fields of `command` that carry a one-time secret. A
+	 * command with such fields requires `--secret-file <path>`: the secret is
+	 * saved there (mode 0600) and redacted from the output.
+	 */
+	secretFields?(command: ApiCommand): readonly string[];
+	/**
+	 * The response as the CLI renders it, with secret values the response
+	 * carries under names it does not fix (e.g. user-named secrets) redacted.
+	 * Only the rendering: the service result is unchanged.
+	 */
+	redactResponse?(command: ApiCommand, result: unknown): unknown;
 	/** Send the request; failures become `C8ctlError`s. */
 	send(
 		ctx: CommandContext,
@@ -123,12 +145,11 @@ function parseExactJson(text: string, field: string): unknown {
 		return JSON.parse(text, reviver);
 	} catch (error) {
 		if (error instanceof UnsafeIntegerError) {
-			throw invalid(unsafeIntegerMessage(`--${field}`, error.source), field);
+			throw invalid(unsafeIntegerMessage(`--${field}`), field);
 		}
-		throw invalid(
-			`--${field} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-			field,
-		);
+		// The parser's message quotes the input, which can carry a secret:
+		// report the syntax error without it.
+		throw invalid(`--${field} is not valid JSON`, field);
 	}
 }
 
@@ -164,13 +185,17 @@ function losesIntegerPrecision(source: string, value: number): boolean {
 class UnsafeIntegerError extends Error {
 	readonly source: string;
 	constructor(source: string, key: string) {
-		super(`unsafe integer ${source} at ${key}`);
+		super(`unsafe integer at ${key}`);
 		this.source = source;
 	}
 }
 
-function unsafeIntegerMessage(where: string, digits: string): string {
-	return `${where}: ${digits} is not finite or is outside the range c8ctl can send exactly (beyond ±${Number.MAX_SAFE_INTEGER} only with at most 15 significant digits)`;
+/**
+ * The literal itself is never quoted: an unquoted digits-only secret in
+ * `--body` or a flag would otherwise reach stderr.
+ */
+function unsafeIntegerMessage(where: string): string {
+	return `${where}: a number is not finite or is outside the range c8ctl can send exactly (beyond ±${Number.MAX_SAFE_INTEGER} only with at most 15 significant digits)`;
 }
 
 /** Parse `--body`: inline JSON, or `@<path>` to read JSON from a file. */
@@ -269,7 +294,7 @@ function bodyFlagValue(f: ApiBodyFlag, raw: string): unknown {
 			throw invalid(`--${f.flag} must be a ${f.type}`, f.flag);
 		}
 		if (losesIntegerPrecision(raw, n)) {
-			throw invalid(unsafeIntegerMessage(`--${f.flag}`, raw.trim()), f.flag);
+			throw invalid(unsafeIntegerMessage(`--${f.flag}`), f.flag);
 		}
 		return n;
 	}
@@ -557,11 +582,230 @@ export async function runApiCommand(
 			},
 		};
 	}
+	const secretFields = descriptor.secretFields?.(command) ?? [];
+	const secretFile = openSecretFileFlag(verb, command, secretFields, flags);
 	await warnNewerFields(descriptor, ctx, command, parts);
+	if (!secretFile) {
+		const result = await descriptor.send(ctx, command, input, parts);
+		return renderResponse(
+			command,
+			descriptor.redactResponse
+				? descriptor.redactResponse(command, result)
+				: result,
+		);
+	}
+	// Once the request is handed off, Console may already have issued the
+	// secret: Ctrl+C or a termination signal must not end the process before
+	// it is saved or its loss reported.
+	const releaseInterrupt = deferInterrupt(ctx);
+	try {
+		return await sendAndSaveSecret(
+			ctx,
+			verb,
+			command,
+			descriptor,
+			input,
+			parts,
+			secretFields,
+			secretFile,
+		);
+	} finally {
+		releaseInterrupt();
+	}
+}
+
+/**
+ * The signals held while a secret is in flight, with the exit code each one
+ * gives (128 + its number). Windows has no SIGTERM to handle.
+ */
+const HELD_SIGNALS: ReadonlyMap<NodeJS.Signals, number> = new Map<
+	NodeJS.Signals,
+	number
+>([
+	["SIGINT", 130],
+	["SIGHUP", 129],
+	...(process.platform === "win32"
+		? []
+		: [["SIGTERM", 143] satisfies [NodeJS.Signals, number]]),
+]);
+
+/**
+ * Hold SIGINT, SIGTERM and SIGHUP until the returned release is called: a
+ * signal in between is reported, not acted on, and the exit code names the
+ * first one. fetch's own header and body timeouts still bound the wait.
+ */
+function deferInterrupt(ctx: CommandContext): () => void {
+	let exitCode: number | undefined;
+	const onInterrupt = (signal: NodeJS.Signals) => {
+		if (exitCode === undefined) {
+			exitCode = HELD_SIGNALS.get(signal);
+			ctx.logger.warn(
+				"Interrupt received: waiting for the credential-issuing request to finish so its secret is saved or its loss reported.",
+			);
+		}
+	};
+	for (const signal of HELD_SIGNALS.keys()) process.on(signal, onInterrupt);
+	return () => {
+		for (const signal of HELD_SIGNALS.keys()) {
+			process.removeListener(signal, onInterrupt);
+		}
+		if (exitCode === undefined) return;
+		process.exitCode = exitCode;
+		// A failed request is rendered by the error handler, which calls
+		// process.exit(1): keep the interrupt status on that path too.
+		process.once("exit", () => {
+			process.exitCode = exitCode;
+		});
+	};
+}
+
+async function sendAndSaveSecret(
+	ctx: CommandContext,
+	verb: string,
+	command: ApiCommand,
+	descriptor: ApiCommandDescriptor,
+	input: Parameters<ApiCommandDescriptor["send"]>[2],
+	parts: Parameters<ApiCommandDescriptor["send"]>[3],
+	secretFields: Parameters<typeof openSecretFileFlag>[2],
+	secretFile: SecretFile,
+): Promise<CommandResult | undefined> {
+	let result: unknown;
+	try {
+		result = await descriptor.send(ctx, command, input, parts);
+	} catch (error) {
+		const kept = keptNotice(discardSecretFile(secretFile), secretFile, false);
+		// No definite answer (timeout, connection lost after sending): the
+		// secret may have been issued, and it was not saved.
+		if (error instanceof C8ctlError && error.code === "outcome-unknown") {
+			throw new C8ctlError(
+				"outcome-unknown",
+				`${error.message} '${verb} ${command.command.join(" ")}' may have succeeded and issued a new secret, which was NOT saved to ${secretFile.path}: ${lostSecretRecovery(command, true)}${kept}`,
+				{
+					...(error.field !== undefined && { field: error.field }),
+					...(error.problem !== undefined && { problem: error.problem }),
+					...(error.details !== undefined && { details: error.details }),
+				},
+			);
+		}
+		if (kept !== "" && error instanceof Error) error.message += kept;
+		throw error;
+	}
 	return renderResponse(
 		command,
-		await descriptor.send(ctx, command, input, parts),
+		saveSecrets(ctx, verb, command, secretFields, secretFile, result),
 	);
+}
+
+const SECRET_FILE_FLAG = "secret-file";
+
+/**
+ * The note for a secret file c8ctl left in place: its directory lets other
+ * users replace entries, so removing it by path could delete their file.
+ */
+function keptNotice(
+	outcome: DiscardOutcome,
+	file: SecretFile,
+	mayHoldSecret: boolean,
+): string {
+	if (outcome !== "kept") return "";
+	return ` c8ctl did not remove ${file.path}, because other users can change its directory; delete it yourself${mayHoldSecret ? " (it may hold part of the secret)" : ""}.`;
+}
+
+/**
+ * What to do about a secret that was (or may have been) issued but not
+ * saved. A create has no rotation: the created resource is found and
+ * deleted before a replacement is created. Anything else is rotated again.
+ */
+function lostSecretRecovery(command: ApiCommand, uncertain: boolean): string {
+	if (command.verb === "create") {
+		return uncertain
+			? `list the ${command.resource} entries to check whether it was created, and if it was, delete it before creating a replacement.`
+			: `delete the created ${command.resource} and create a replacement.`;
+	}
+	return uncertain
+		? "check the credential, or rotate it again."
+		: "rotate it again.";
+}
+
+/**
+ * Create the `--secret-file` of a command whose response carries a secret,
+ * before anything is sent: without the flag, or when the file exists or
+ * cannot be created, the command is refused and no request is sent.
+ */
+function openSecretFileFlag(
+	verb: string,
+	command: ApiCommand,
+	secretFields: readonly string[],
+	flags: Readonly<Record<string, unknown>>,
+): SecretFile | undefined {
+	const name = `${verb} ${command.command.join(" ")}`;
+	const value = own(flags, SECRET_FILE_FLAG);
+	if (secretFields.length === 0) {
+		if (value !== undefined) {
+			throw invalid(
+				`'${name}' does not take --${SECRET_FILE_FLAG}: its response carries no secret`,
+				SECRET_FILE_FLAG,
+			);
+		}
+		return undefined;
+	}
+	if (typeof value !== "string" || value === "") {
+		throw invalid(
+			`'${name}' returns a secret (${secretFields.join(", ")}) that is shown only once and is never printed. Pass --${SECRET_FILE_FLAG} <path> to save it to a new file; nothing was sent.`,
+			SECRET_FILE_FLAG,
+		);
+	}
+	try {
+		return createSecretFile(value);
+	} catch (error) {
+		const code = isRecord(error) ? error.code : undefined;
+		throw invalid(
+			code === "EEXIST" || code === "ELOOP"
+				? `--${SECRET_FILE_FLAG} ${value} already exists; c8ctl never overwrites a secret file. Name a new file; nothing was sent.`
+				: `Cannot create --${SECRET_FILE_FLAG} ${value}: ${error instanceof Error ? error.message : String(error)}. Nothing was sent.`,
+			SECRET_FILE_FLAG,
+		);
+	}
+}
+
+/**
+ * Write the secret of `result` to `file`, and return `result` with the
+ * secret redacted and the file named (`secretFile`). A failed write is
+ * reported without the secret: it was issued but not saved.
+ */
+function saveSecrets(
+	ctx: CommandContext,
+	verb: string,
+	command: ApiCommand,
+	secretFields: readonly string[],
+	file: SecretFile,
+	result: unknown,
+): unknown {
+	const record = isRecord(result) ? result : {};
+	const values = secretFields
+		.map((field) => own(record, field))
+		.filter((v): v is string => typeof v === "string" && v !== "");
+	try {
+		if (values.length === 0) {
+			throw new Error("the response carries no secret");
+		}
+		writeSecretFile(file, values.join("\n"));
+	} catch (error) {
+		const kept = keptNotice(discardSecretFile(file), file, true);
+		const message = `'${verb} ${command.command.join(" ")}' succeeded and the secret was issued, but it was NOT saved to ${file.path}: ${error instanceof Error ? error.message : String(error)}. It cannot be shown again: ${lostSecretRecovery(command, false)}${kept}`;
+		// JSON output carries the stable code and field; text output says it once.
+		ctx.logger.error(
+			message,
+			ctx.logger.mode === "text"
+				? undefined
+				: new C8ctlError("secret-not-saved", message, {
+						field: SECRET_FILE_FLAG,
+					}),
+		);
+		process.exitCode = 1;
+		return redactNamedFields(record, secretFields);
+	}
+	return { ...redactNamedFields(record, secretFields), secretFile: file.path };
 }
 
 /**
@@ -594,7 +838,7 @@ async function warnNewerFields(
 
 /** The handler of every generated command under one namespace verb. */
 export function defineApiCommand(
-	verb: "cluster-api" | "hub",
+	verb: "cluster-api" | "hub" | "console",
 	descriptor: ApiCommandDescriptor,
 ) {
 	return defineCommand(verb, "", async (ctx, flags) =>

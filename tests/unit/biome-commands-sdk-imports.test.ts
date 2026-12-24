@@ -44,6 +44,8 @@ describe("biome noRestrictedImports for SDK packages in src/commands", () => {
 		"@camunda8/orchestration-cluster-api/operations",
 		"@camunda8/hub-api",
 		"@camunda8/hub-api/operations",
+		"@camunda8/console-api",
+		"@camunda8/console-api/operations",
 	]) {
 		test(`flags an import of ${specifier} in a command`, () => {
 			const r = lint(

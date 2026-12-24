@@ -13,6 +13,8 @@ import {
 	type ApiCatalog,
 	clusterApiCatalog,
 	clusterApiQueryFlags,
+	consoleApiCatalog,
+	consoleSecretCommands,
 	hubApiCatalog,
 } from "../../utils/index.ts";
 import type { FlagDef } from "./common.ts";
@@ -249,6 +251,34 @@ export function apiDocsTable(catalog: ApiCatalog): string[] {
 					`| \`c8ctl ${catalog.namespace} ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/[\\|]/g, "\\$&")} |`,
 			),
 		"",
+	];
+}
+
+/**
+ * Flags of `c8ctl console`: `--body` plus every query parameter and
+ * top-level body field of any generated Console operation.
+ */
+export const CONSOLE_FLAGS: Record<string, FlagDef> = {
+	...apiCatalogFlags(consoleApiCatalog),
+	"secret-file": {
+		type: "string",
+		description: `New file (mode 0600) that receives the one-time secret of ${consoleSecretCommands().join(", ")}; required there, never overwritten`,
+		rejectEmpty: true,
+	},
+};
+
+/** The generated console commands as a Markdown table for the docs page. */
+export function consoleDocsNotes(): string[] {
+	return [
+		"Each command is generated from the `@camunda8/console-api` SDK's operation catalogue and spec metadata: path parameters are positionals, query parameters are flags, and `--body` takes the request body as JSON (or `@file`). Responses print as JSON. `--dry-run` previews the request (it needs no credentials).",
+		"",
+		`Operations whose response carries a one-time secret (${consoleSecretCommands().join(", ")}) require \`--secret-file <path>\`: c8ctl creates the file before it sends the request (it refuses an existing file or a symlink, and sends nothing then), writes the secret to it with mode 0600, and prints the response with the secret redacted and the file named in \`secretFile\`. The secret is never printed. If the request fails the file is removed; if the secret cannot be written, c8ctl says so and exits non-zero: rotate the secret again, or for a create, delete the created client and create a replacement. Ctrl+C, SIGTERM and SIGHUP wait for the request to finish; SIGKILL and power loss cannot be handled and can lose the secret. On Windows the mode does not apply and the file's permissions come from its directory. \`--dry-run\` needs no \`--secret-file\`.`,
+		"",
+		"Console is configured by environment variables only; there is no profile section for it. Set `CAMUNDA_CONSOLE_CLIENT_ID` and `CAMUNDA_CONSOLE_CLIENT_SECRET` to a Console API client (Console > Organization > Administration API). The token audience is `api.cloud.camunda.io` (`CAMUNDA_CONSOLE_OAUTH_AUDIENCE` overrides it) and the token endpoint is `https://login.cloud.camunda.io/oauth/token` (`CAMUNDA_CONSOLE_OAUTH_URL` or `CAMUNDA_OAUTH_URL`). `CAMUNDA_CONSOLE_BASE_URL` overrides the Console API address (default `https://api.cloud.camunda.io`). A 401 means Console did not accept the credentials; a 403 means the API client lacks the scope.",
+		"",
+		"**Generated commands:**",
+		"",
+		...apiDocsTable(consoleApiCatalog),
 	];
 }
 

@@ -113,14 +113,16 @@ describe("help levels (#1194)", () => {
 					c.name,
 					...c.aliases,
 				]);
-				if (verb === "cluster-api" || verb === "hub") continue;
+				if (verb === "cluster-api" || verb === "hub" || verb === "console")
+					continue;
 				assert.ok(
 					names.includes(resource),
 					`'${verb} ${resource}' listed under '${verb}'`,
 				);
 			}
 			for (const child of verbLevel?.children ?? []) {
-				if (verb === "cluster-api" || verb === "hub") break;
+				if (verb === "cluster-api" || verb === "hub" || verb === "console")
+					break;
 				assert.ok(
 					seen.has(`${verb} ${child.name}`),
 					`'${verb} ${child.name}' reachable`,
@@ -185,7 +187,13 @@ describe("help levels (#1194)", () => {
 		for (const [key, current] of seen) {
 			// The root has its own budget; the generated API namespaces'
 			// top levels list every operation today, and are scoped by #1192.
-			if (key === "" || key === "cluster-api" || key === "hub") continue;
+			if (
+				key === "" ||
+				key === "cluster-api" ||
+				key === "hub" ||
+				key === "console"
+			)
+				continue;
 			const size = Buffer.byteLength(JSON.stringify(current));
 			assert.ok(size <= 12_000, `'${key}' JSON help is ${size} bytes`);
 		}
@@ -207,7 +215,7 @@ describe("help levels (#1194)", () => {
 	test("catalog lists built-ins, cluster-api and hub", () => {
 		const catalog = buildCatalog();
 		const names = catalog.namespaces.map((n) => n.name);
-		for (const name of ["built-in", "cluster-api", "hub"]) {
+		for (const name of ["built-in", "cluster-api", "hub", "console"]) {
 			assert.ok(names.includes(name), name);
 		}
 		const narrowed = buildCatalog({ namespace: "built-in", resource: "pi" });

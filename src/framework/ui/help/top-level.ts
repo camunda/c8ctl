@@ -49,7 +49,8 @@ export function buildRootHelpJson(
 ): RootHelpJson {
 	const children: HelpChildJson[] = [];
 	for (const [verb, def] of registryEntries()) {
-		const isApi = verb === "cluster-api" || verb === "hub";
+		const isApi =
+			verb === "cluster-api" || verb === "hub" || verb === "console";
 		children.push({
 			name: verb,
 			aliases: [...(def.aliases ?? [])],
@@ -563,7 +564,10 @@ export const HELP_COMMAND_GROUPS: readonly {
 	},
 	{ title: "Identity", verbs: ["assign", "unassign"] },
 	{ title: "Deploy & dev loop", verbs: ["deploy", "run", "watch", "open"] },
-	{ title: "API namespaces", verbs: ["cluster-api", "hub", "extension"] },
+	{
+		title: "API namespaces",
+		verbs: ["cluster-api", "hub", "console", "extension"],
+	},
 	{
 		title: "Profiles & session",
 		verbs: ["add", "remove", "use", "which", "output"],

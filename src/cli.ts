@@ -382,6 +382,7 @@ const PLUGIN_FREE_VERBS = new Set([
 	"output",
 	"cluster-api",
 	"hub",
+	"console",
 ]);
 
 /**

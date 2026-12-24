@@ -10,6 +10,9 @@ import {
 	bodyFlagValueHint,
 	type CatalogOrigin,
 	clusterApiCatalog,
+	consoleApiCatalog,
+	consoleSecretCommands,
+	consoleSecretFields,
 	describeCatalogOrigin,
 	escapePointer,
 	hubApiCatalog,
@@ -35,6 +38,8 @@ interface ApiHelpText {
 	readonly generatedFrom?: string;
 	/** Extra explanation lines after the standard generated-commands text. */
 	readonly notes?: readonly string[];
+	/** Extra lines of one command's details (e.g. a flag only it takes). */
+	readonly detailNotes?: (command: ApiCommand) => readonly string[];
 }
 
 /** A catalogue that may have been refreshed (`c8ctl <namespace> refresh`). */
@@ -123,6 +128,17 @@ export function apiEntryJson(
 				multiple: f.multiple,
 				bodyField: f.name,
 			})),
+			...(catalog.namespace === "console" &&
+			consoleSecretFields(c.clientMethod).length > 0
+				? [
+						{
+							name: "secret-file",
+							required: true,
+							requiredFor: "live calls (not --dry-run)",
+							secretFields: consoleSecretFields(c.clientMethod),
+						},
+					]
+				: []),
 		],
 		audience: c.audience,
 		...(c.addedInVersion && { addedInVersion: c.addedInVersion }),
@@ -432,7 +448,10 @@ export function showApiHelp(
 		logger.warn(refreshed.origin.warning);
 	}
 	if (match) {
-		const lines = apiDetail(catalog, match.command);
+		const lines = [
+			...apiDetail(catalog, match.command),
+			...(text.detailNotes?.(match.command) ?? []),
+		];
 		if (refreshed?.notInSdk.has(match.command.operationId)) {
 			lines.push(
 				"",
@@ -529,6 +548,46 @@ export function showHubHelp(
 				"which cluster commands keep using. CAMUNDA_CONSOLE_BASE_URL is the",
 				"Console API, not Hub. --verbose names the credential set used.",
 			],
+		},
+		options,
+	);
+}
+
+/** Help for `c8ctl console` (see `showApiHelp`). */
+export function showConsoleHelp(
+	logger: Logger,
+	options: { words?: readonly string[]; json?: boolean } = {},
+): void {
+	showApiHelp(
+		logger,
+		consoleApiCatalog,
+		{
+			title: "Call any Camunda Console API operation",
+			notes: [
+				"Console is configured by environment variables only (no profile):",
+				"CAMUNDA_CONSOLE_CLIENT_ID and CAMUNDA_CONSOLE_CLIENT_SECRET, a Console",
+				"API client from Console > Organization > Administration API (token",
+				"audience api.cloud.camunda.io). CAMUNDA_CONSOLE_BASE_URL overrides the",
+				"Console API address (default https://api.cloud.camunda.io).",
+				"",
+				`${consoleSecretCommands().join(", ")} return a one-time secret:`,
+				"they require --secret-file <path>, a new file that receives it (mode",
+				"0600; on Windows the directory's permissions apply). The secret is",
+				"never printed. --dry-run needs no --secret-file.",
+			],
+			detailNotes: (c) => {
+				const fields = consoleSecretFields(c.clientMethod);
+				return fields.length === 0
+					? []
+					: [
+							"",
+							`  --secret-file <path> (required): the response's ${fields.join(", ")} is a`,
+							"  one-time secret. c8ctl creates <path> (mode 0600; it must not exist)",
+							"  before sending, writes the secret to it, and prints the response with",
+							"  the secret redacted and the file named in 'secretFile'. On Windows",
+							"  the file's permissions come from its directory.",
+						];
+			},
 		},
 		options,
 	);

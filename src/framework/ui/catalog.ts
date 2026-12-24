@@ -13,6 +13,7 @@ import { isRecord } from "../../core/index.ts";
 import {
 	type ApiCatalog,
 	clusterApiCatalog,
+	consoleApiCatalog,
 	hubApiCatalog,
 	sanitizeTerminalText,
 } from "../../utils/index.ts";
@@ -35,7 +36,7 @@ import {
 
 /** A namespace of commands in the catalog. */
 export interface CatalogNamespace {
-	/** "built-in", "plugins", "cluster-api", "hub", or an extension's name. */
+	/** "built-in", "plugins", "cluster-api", "hub", "console", or an extension's name. */
 	name: string;
 	kind: "built-in" | "plugin" | "api" | "extension";
 	commands: unknown[];
@@ -56,7 +57,7 @@ export interface CatalogFilter {
 }
 
 /** Namespaces that live in the registry but are listed on their own. */
-const API_NAMESPACES = new Set(["cluster-api", "hub"]);
+const API_NAMESPACES = new Set(["cluster-api", "hub", "console"]);
 
 function canonicalOf(resource: string): string {
 	return RESOURCE_ALIASES[resource] ?? resource;
@@ -160,6 +161,13 @@ export function buildCatalog(filter: CatalogFilter = {}): CatalogJson {
 			commands: apiCommands(hubApiCatalog, resource),
 		});
 	}
+	if (wants("console")) {
+		namespaces.push({
+			name: "console",
+			kind: "api",
+			commands: apiCommands(consoleApiCatalog, resource),
+		});
+	}
 	for (const extension of reachableExtensions()) {
 		const name = extension.manifest.name;
 		if (!wants(name)) continue;
@@ -182,6 +190,7 @@ export function catalogNamespaceNames(): string[] {
 		"plugins",
 		"cluster-api",
 		"hub",
+		"console",
 		...reachableExtensions().map((e) => e.manifest.name),
 	];
 }

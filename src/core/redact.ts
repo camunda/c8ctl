@@ -1578,6 +1578,35 @@ export function redactField(
 }
 
 /**
+ * A copy of `record` with each named top-level field that it owns replaced
+ * by `"[REDACTED]"`, e.g. a one-time secret a response carries.
+ */
+export function redactNamedFields(
+	record: Record<string, unknown>,
+	fields: readonly string[],
+): Record<string, unknown> {
+	const copy: Record<string, unknown> = { ...record };
+	for (const field of fields) {
+		if (Object.hasOwn(copy, field)) copy[field] = "[REDACTED]";
+	}
+	return copy;
+}
+
+/**
+ * A copy of `record` with every top-level value replaced by `"[REDACTED]"`
+ * and its keys kept, e.g. a map of user-named secrets to their values.
+ * Anything that is not a plain record becomes `"[REDACTED]"` as a whole.
+ */
+export function redactAllValues(record: unknown): unknown {
+	if (!record || typeof record !== "object" || Array.isArray(record)) {
+		return "[REDACTED]";
+	}
+	return Object.fromEntries(
+		Object.keys(record).map((key) => [key, "[REDACTED]"]),
+	);
+}
+
+/**
  * JSON-like data (a log event) with every string redacted by `redactField`.
  * Plain objects and arrays are copied, `Error`s (also nested) are copied by
  * `redactError` so their message, stack and cause survive, other values

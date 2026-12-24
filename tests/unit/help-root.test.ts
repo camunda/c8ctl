@@ -177,7 +177,7 @@ describe("short root help", () => {
 			const page = await capture(() => showCommandHelp(verb));
 			assert.ok(page.length > 0, verb);
 			const cap =
-				verb === "cluster-api" || verb === "hub"
+				verb === "cluster-api" || verb === "hub" || verb === "console"
 					? API_NAMESPACE_BUDGET_BYTES
 					: PAGE_BUDGET_BYTES;
 			assert.ok(bytes(page) <= cap, `help ${verb} is ${bytes(page)} bytes`);
