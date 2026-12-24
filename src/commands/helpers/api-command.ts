@@ -590,7 +590,7 @@ export async function runApiCommand(
 		if (error instanceof C8ctlError && error.code === "outcome-unknown") {
 			throw new C8ctlError(
 				"outcome-unknown",
-				`${error.message} '${verb} ${command.command.join(" ")}' may have succeeded and issued a new secret, which was NOT saved to ${secretFile.path}: check the credential, or rotate it again.`,
+				`${error.message} '${verb} ${command.command.join(" ")}' may have succeeded and issued a new secret, which was NOT saved to ${secretFile.path}: ${lostSecretRecovery(command, true)}`,
 				{
 					...(error.field !== undefined && { field: error.field }),
 					...(error.problem !== undefined && { problem: error.problem }),
@@ -607,6 +607,22 @@ export async function runApiCommand(
 }
 
 const SECRET_FILE_FLAG = "secret-file";
+
+/**
+ * What to do about a secret that was (or may have been) issued but not
+ * saved. A create has no rotation: the created resource is found and
+ * deleted before a replacement is created. Anything else is rotated again.
+ */
+function lostSecretRecovery(command: ApiCommand, uncertain: boolean): string {
+	if (command.verb === "create") {
+		return uncertain
+			? `list the ${command.resource} entries to check whether it was created, and if it was, delete it before creating a replacement.`
+			: `delete the created ${command.resource} and create a replacement.`;
+	}
+	return uncertain
+		? "check the credential, or rotate it again."
+		: "rotate it again.";
+}
 
 /**
  * Create the `--secret-file` of a command whose response carries a secret,
@@ -673,7 +689,7 @@ function saveSecrets(
 		writeSecretFile(file, values.join("\n"));
 	} catch (error) {
 		discardSecretFile(file);
-		const message = `'${verb} ${command.command.join(" ")}' succeeded and the secret was issued, but it was NOT saved to ${file.path}: ${error instanceof Error ? error.message : String(error)}. It cannot be shown again: rotate it again or delete the client.`;
+		const message = `'${verb} ${command.command.join(" ")}' succeeded and the secret was issued, but it was NOT saved to ${file.path}: ${error instanceof Error ? error.message : String(error)}. It cannot be shown again: ${lostSecretRecovery(command, false)}`;
 		// JSON output carries the stable code and field; text output says it once.
 		ctx.logger.error(
 			message,

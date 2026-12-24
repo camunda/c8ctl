@@ -16,6 +16,7 @@
 import {
 	closeSync,
 	constants,
+	fchmodSync,
 	fstatSync,
 	fsyncSync,
 	lstatSync,
@@ -65,10 +66,26 @@ export function createSecretFile(path: string): SecretFile {
 	const fd = openSync(path, flags, 0o600);
 	let file: SecretFile;
 	try {
-		const { dev, ino } = fstatSync(fd, { bigint: true });
+		// The create mode is masked by the umask: set 0600 explicitly and
+		// verify it, so the owner can always read the only copy.
+		if (process.platform !== "win32") fchmodSync(fd, 0o600);
+		const { dev, ino, mode } = fstatSync(fd, { bigint: true });
+		if (process.platform !== "win32" && (mode & 0o777n) !== 0o600n) {
+			throw Object.assign(
+				new Error(
+					`EPERM: ${path} could not be given mode 0600 (it has ${(mode & 0o777n).toString(8)})`,
+				),
+				{ code: "EPERM" },
+			);
+		}
 		file = { path, fd, dev, ino, closed: false };
 	} catch (error) {
 		closeSync(fd);
+		try {
+			unlinkSync(path);
+		} catch {
+			// Removing the empty file is best effort; nothing was written.
+		}
 		throw error;
 	}
 	if (!ownsSecretPath(file)) {

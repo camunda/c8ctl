@@ -139,6 +139,21 @@ describe("secret file", () => {
 		assert.ok(!existsSync(join(dir, "unit-target")));
 	});
 
+	test("is 0600 even when the umask masks owner read", {
+		skip: process.platform === "win32",
+	}, () => {
+		const previous = process.umask(0o477);
+		try {
+			const path = join(dir, "unit-umask");
+			const file = createSecretFile(path);
+			writeSecretFile(file, "s");
+			assert.strictEqual(statSync(path).mode & 0o777, 0o600);
+			assert.strictEqual(readFileSync(path, "utf8"), "s");
+		} finally {
+			process.umask(previous);
+		}
+	});
+
 	test("a failed flush or close is thrown, and the file is closed once", () => {
 		for (const failing of ["fsync", "close"] as const) {
 			const file = createSecretFile(join(dir, `unit-${failing}`));
@@ -334,6 +349,34 @@ describe("c8ctl console --secret-file", () => {
 		);
 	});
 
+	test("a lost create answer says to check for the client, not to rotate", async () => {
+		await withConsole(
+			(res) => {
+				res.statusCode = 504;
+				res.end(JSON.stringify({ title: "gateway timeout" }));
+			},
+			async (env) => {
+				const path = join(dir, "lost-create");
+				const r = await c8WithOptions(
+					{ isolatedEnv: true, env },
+					"console",
+					"client",
+					"create",
+					"c1",
+					"--clientName",
+					"n",
+					"--secret-file",
+					path,
+				);
+				assert.notStrictEqual(r.status, 0);
+				assert.ok(!existsSync(path));
+				assert.match(r.stderr, /may have succeeded/);
+				assert.match(r.stderr, /delete it before creating a replacement/);
+				assert.doesNotMatch(r.stderr, /rotate/);
+			},
+		);
+	});
+
 	test("a secret that cannot be saved is reported without printing it", async () => {
 		// A response without the secret field: nothing can be written.
 		await withConsole(
@@ -343,7 +386,7 @@ describe("c8ctl console --secret-file", () => {
 				const r = await rotate(env, "--secret-file", path);
 				assert.notStrictEqual(r.status, 0);
 				assert.match(r.stderr, /NOT saved/);
-				assert.match(r.stderr, /rotate it again or delete the client/);
+				assert.match(r.stderr, /rotate it again/);
 				assert.ok(!existsSync(path));
 			},
 		);
