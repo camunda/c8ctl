@@ -258,6 +258,25 @@ describe("resolveSteps (cross id)", () => {
 		assert.strictEqual(refusal, null);
 		assert.deepStrictEqual(steps, []);
 	});
+
+	test("refuses a target recipe with no change entry for the applied id", () => {
+		const elsewhere = withRecipe(template("new", 1, ["c"]), {
+			kind: "change",
+			sourceTemplateId: "other",
+			paths: [{ from: "b", to: "c" }],
+		});
+		const { steps, refusal } = resolveSteps({
+			appliedId: "old",
+			appliedVersion: 2,
+			target: elsewhere,
+			templates: [...catalog.slice(0, 2), elsewhere],
+		});
+		assert.deepStrictEqual(steps, []);
+		assert.strictEqual(
+			refusal,
+			'wrong source ID: the recipe has no change entry for "old"',
+		);
+	});
 });
 
 describe("findSuccessors", () => {
