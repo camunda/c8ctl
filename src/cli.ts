@@ -28,6 +28,7 @@ import {
 	analyzePluginFlags,
 	COMMAND_REGISTRY,
 	type CommandContext,
+	clearLoadedPlugins,
 	commandRegistryEntries,
 	createDryRun,
 	describeMisplacedFlags,
@@ -595,6 +596,16 @@ async function main() {
 			await loadInstalledPlugins({
 				only: new Set(describedPlugins.dynamicPlugins),
 			});
+			// A dynamic plugin now exporting a command the manifest records
+			// would bypass the collision policy, which needs every plugin in
+			// load order: fall back to a full load (#1671).
+			const cached = new Set(
+				describedPlugins.commands.map((c) => c.commandName),
+			);
+			if (Object.keys(getPluginCommands()).some((n) => cached.has(n))) {
+				clearLoadedPlugins();
+				await loadInstalledPlugins();
+			}
 		}
 	} else if (
 		asksForHelp(argv) ||
