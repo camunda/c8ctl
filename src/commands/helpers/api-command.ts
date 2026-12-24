@@ -620,7 +620,13 @@ function deferInterrupt(ctx: CommandContext): () => void {
 	process.on("SIGINT", onInterrupt);
 	return () => {
 		process.removeListener("SIGINT", onInterrupt);
-		if (interrupted) process.exitCode = 130;
+		if (!interrupted) return;
+		process.exitCode = 130;
+		// A failed request is rendered by the error handler, which calls
+		// process.exit(1): keep the interrupt status on that path too.
+		process.once("exit", () => {
+			process.exitCode = 130;
+		});
 	};
 }
 

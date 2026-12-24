@@ -314,36 +314,87 @@ describe("c8ctl console --secret-file", () => {
 		});
 	});
 
-	test("Ctrl+C while the rotation is in flight still saves the secret", {
-		skip:
-			process.platform === "win32" &&
-			"no SIGINT delivery to a child on Windows",
-	}, async () => {
+	/**
+	 * Interrupt the CLI while the rotation is in flight and answer only once
+	 * it has reported the interrupt, so the signal is handled before the answer.
+	 */
+	async function interruptedRotation(
+		answer: (res: import("node:http").ServerResponse) => void,
+		path: string,
+	) {
 		let child: import("node:child_process").ChildProcess | undefined;
+		let pending: import("node:http").ServerResponse | undefined;
+		let stderr = "";
+		let interrupted = false;
+		const release = () => {
+			if (interrupted && pending) {
+				const res = pending;
+				pending = undefined;
+				answer(res);
+			}
+		};
+		let result: { code: number | null; stderr: string; requests: number } = {
+			code: null,
+			stderr: "",
+			requests: 0,
+		};
 		await withConsole(
 			(res) => {
-				// Hold the answer until the CLI has been interrupted.
+				pending = res;
 				child?.kill("SIGINT");
-				setTimeout(() => ok(res), 300);
+				release();
 			},
 			async (env, requests) => {
-				const path = join(dir, "interrupted");
 				child = c8Child(env, "console", ...ROTATE, "--secret-file", path);
-				let stderr = "";
 				child.stderr?.on("data", (d) => {
 					stderr += d;
+					if (!interrupted && /Interrupt received/.test(stderr)) {
+						interrupted = true;
+						release();
+					}
 				});
 				child.stdout?.resume();
+				const timer = setTimeout(() => {
+					pending?.destroy();
+					child?.kill("SIGKILL");
+				}, 30_000);
 				const code = await new Promise<number | null>((r) =>
 					child?.on("close", (c) => r(c)),
 				);
-				assert.strictEqual(requests.length, 1);
-				assert.strictEqual(readFileSync(path, "utf8"), PASSWORD);
-				assert.match(stderr, /Interrupt received/);
-				assert.ok(!stderr.includes(PASSWORD));
-				assert.strictEqual(code, 130);
+				clearTimeout(timer);
+				result = { code, stderr, requests: requests.length };
 			},
 		);
+		return result;
+	}
+
+	const noChildSigint =
+		process.platform === "win32" && "no SIGINT delivery to a child on Windows";
+
+	test("Ctrl+C while the rotation is in flight still saves the secret", {
+		skip: noChildSigint,
+	}, async () => {
+		const path = join(dir, "interrupted");
+		const r = await interruptedRotation(ok, path);
+		assert.strictEqual(r.requests, 1);
+		assert.strictEqual(readFileSync(path, "utf8"), PASSWORD);
+		assert.match(r.stderr, /Interrupt received/);
+		assert.ok(!r.stderr.includes(PASSWORD));
+		assert.strictEqual(r.code, 130);
+	});
+
+	test("Ctrl+C then a lost answer: the failure is reported, exit stays 130", {
+		skip: noChildSigint,
+	}, async () => {
+		const path = join(dir, "interrupted-lost");
+		const r = await interruptedRotation((res) => {
+			res.statusCode = 504;
+			res.end(JSON.stringify({ title: "gateway timeout" }));
+		}, path);
+		assert.ok(r.requests >= 1);
+		assert.ok(!existsSync(path));
+		assert.match(r.stderr, /may have succeeded/);
+		assert.strictEqual(r.code, 130);
 	});
 
 	test("a failed request leaves no file", async () => {

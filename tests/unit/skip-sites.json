@@ -23,6 +23,7 @@
 	"tests/unit/cluster-tenants.test.ts": 1,
 	"tests/unit/completion.test.ts": 1,
 	"tests/unit/config.test.ts": 2,
+	"tests/unit/console-secret-file.test.ts": 2,
 	"tests/unit/data-dir-unavailable-table.test.ts": 1,
 	"tests/unit/deploy-behaviour.test.ts": 1,
 	"tests/unit/deploy-resources-brace-class-pruning.test.ts": 1,
