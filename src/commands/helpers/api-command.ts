@@ -135,10 +135,9 @@ function parseExactJson(text: string, field: string): unknown {
 		if (error instanceof UnsafeIntegerError) {
 			throw invalid(unsafeIntegerMessage(`--${field}`, error.source), field);
 		}
-		throw invalid(
-			`--${field} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-			field,
-		);
+		// The parser's message quotes the input, which can carry a secret:
+		// report the syntax error without it.
+		throw invalid(`--${field} is not valid JSON`, field);
 	}
 }
 
@@ -656,8 +655,15 @@ function saveSecrets(
 		writeSecretFile(file, values.join("\n"));
 	} catch (error) {
 		discardSecretFile(file);
+		const message = `'${verb} ${command.command.join(" ")}' succeeded and the secret was issued, but it was NOT saved to ${file.path}: ${error instanceof Error ? error.message : String(error)}. It cannot be shown again: rotate it again or delete the client.`;
+		// JSON output carries the stable code and field; text output says it once.
 		ctx.logger.error(
-			`'${verb} ${command.command.join(" ")}' succeeded and the secret was issued, but it was NOT saved to ${file.path}: ${error instanceof Error ? error.message : String(error)}. It cannot be shown again: rotate it again or delete the client.`,
+			message,
+			ctx.logger.mode === "text"
+				? undefined
+				: new C8ctlError("secret-not-saved", message, {
+						field: SECRET_FILE_FLAG,
+					}),
 		);
 		process.exitCode = 1;
 		return redactSecrets(record, secretFields);

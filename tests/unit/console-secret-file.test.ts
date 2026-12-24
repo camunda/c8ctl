@@ -9,11 +9,13 @@
 import assert from "node:assert";
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
 	statSync,
 	symlinkSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -28,12 +30,29 @@ import {
 } from "../../src/utils/command-local/console-secrets.ts";
 import {
 	createSecretFile,
+	discardSecretFile,
+	ownsSecretPath,
 	writeSecretFile,
 } from "../../src/utils/command-local/secret-file.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "c8ctl-console-secret-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
+
+/**
+ * A dangling link at `link` (to `target`, which does not exist). Windows
+ * creates file symlinks only with elevated privileges: there a directory
+ * junction, whose target is removed after it is made, is the dangling link.
+ */
+function danglingLink(target: string, link: string): void {
+	if (process.platform === "win32") {
+		mkdirSync(target);
+		symlinkSync(target, link, "junction");
+		rmSync(target, { recursive: true });
+		return;
+	}
+	symlinkSync(target, link);
+}
 
 const PASSWORD = "pw-one-time-7f3a9c";
 
@@ -108,17 +127,54 @@ describe("secret file", () => {
 		}
 		assert.throws(() => createSecretFile(path), /EEXIST/);
 		const link = join(dir, "unit-link");
-		symlinkSync(join(dir, "unit-target"), link);
+		danglingLink(join(dir, "unit-target"), link);
 		assert.throws(() => createSecretFile(link));
 		assert.ok(!existsSync(join(dir, "unit-target")));
+	});
+
+	test("a failed flush or close is thrown, and the file is closed once", () => {
+		for (const failing of ["fsync", "close"] as const) {
+			const file = createSecretFile(join(dir, `unit-${failing}`));
+			let closes = 0;
+			assert.throws(
+				() =>
+					writeSecretFile(file, "s", {
+						[failing]: () => {
+							throw new Error("EIO: i/o error");
+						},
+						...(failing === "fsync" && {
+							close: () => {
+								closes++;
+							},
+						}),
+					}),
+				/EIO/,
+			);
+			assert.ok(file.closed);
+			if (failing === "fsync") assert.strictEqual(closes, 1);
+			discardSecretFile(file);
+		}
+	});
+
+	test("a path replaced while the request was pending is never removed", () => {
+		const path = join(dir, "unit-replaced");
+		const file = createSecretFile(path);
+		unlinkSync(path);
+		writeFileSync(path, "someone else's");
+		assert.ok(!ownsSecretPath(file));
+		assert.throws(() => writeSecretFile(file, "s"), /replaced or removed/);
+		discardSecretFile(file);
+		assert.strictEqual(readFileSync(path, "utf8"), "someone else's");
 	});
 
 	test("a failed write throws and closes the file", () => {
 		const file = createSecretFile(join(dir, "unit-fail"));
 		assert.throws(
 			() =>
-				writeSecretFile(file, "s", () => {
-					throw new Error("ENOSPC: no space left on device");
+				writeSecretFile(file, "s", {
+					write: () => {
+						throw new Error("ENOSPC: no space left on device");
+					},
 				}),
 			/ENOSPC/,
 		);
@@ -205,7 +261,7 @@ describe("c8ctl console --secret-file", () => {
 			assert.match(r.stderr, /already exists/);
 			assert.strictEqual(readFileSync(existing, "utf8"), "keep");
 			const link = join(dir, "link");
-			symlinkSync(join(dir, "link-target"), link);
+			danglingLink(join(dir, "link-target"), link);
 			const l = await rotate(env, "--secret-file", link);
 			assert.notStrictEqual(l.status, 0);
 			assert.ok(!existsSync(join(dir, "link-target")));
@@ -296,5 +352,36 @@ describe("c8ctl console --secret-file", () => {
 		);
 		assert.strictEqual(r.status, 0, r.stderr);
 		assert.match(r.stdout, /--secret-file <path> \(required\)/);
+	});
+
+	test("help --json and the catalog list the required flag", async () => {
+		const env = { HOME: dir, C8CTL_DATA_DIR: dir };
+		for (const args of [
+			["console", ...ROTATE.slice(0, 2), "--help", "--json"],
+			["catalog", "--namespace", "console", "--json"],
+		]) {
+			const r = await c8WithOptions({ isolatedEnv: true, env }, ...args);
+			assert.strictEqual(r.status, 0, r.stderr);
+			assert.match(r.stdout, /"name":\s*"secret-file"/, args.join(" "));
+			assert.match(r.stdout, /"required":\s*true/);
+		}
+	});
+
+	test("a malformed --body is reported without quoting it", async () => {
+		const leak = "zz-connector-secret-91";
+		const r = await c8WithOptions(
+			{ isolatedEnv: true, env: { HOME: dir, C8CTL_DATA_DIR: dir } },
+			"console",
+			"client",
+			"create",
+			"c1",
+			"--body",
+			`{"name": "${leak}"`,
+			"--dry-run",
+		);
+		assert.notStrictEqual(r.status, 0);
+		assert.match(r.stderr, /not valid JSON/);
+		assert.ok(!r.stderr.includes(leak), r.stderr);
+		assert.ok(!r.stdout.includes(leak), r.stdout);
 	});
 });

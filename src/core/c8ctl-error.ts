@@ -60,6 +60,8 @@ export const C8CTL_ERROR_CODES = {
 	"extension-exists": "An extension with this name is already installed.",
 	"extension-busy":
 		"Another c8ctl process is changing this extension (its lock is held).",
+	"secret-not-saved":
+		'The request succeeded and issued a one-time secret, but it could not be saved to --secret-file (`field: "secret-file"`); the secret cannot be shown again.',
 	cancelled: "The call was cancelled through its AbortSignal.",
 	unknown: "An unexpected error.",
 } as const;

@@ -128,6 +128,17 @@ export function apiEntryJson(
 				multiple: f.multiple,
 				bodyField: f.name,
 			})),
+			...(catalog.namespace === "console" &&
+			consoleSecretFields(c.clientMethod).length > 0
+				? [
+						{
+							name: "secret-file",
+							required: true,
+							requiredFor: "live calls (not --dry-run)",
+							secretFields: consoleSecretFields(c.clientMethod),
+						},
+					]
+				: []),
 		],
 		audience: c.audience,
 		...(c.addedInVersion && { addedInVersion: c.addedInVersion }),
