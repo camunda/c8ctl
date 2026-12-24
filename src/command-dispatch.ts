@@ -301,6 +301,12 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, CommandLoader> = new Map<
 
 	// ── Search ─────────────────────────────────────────────────────────
 	[
+		// The cross-resource search, `search <text>` (#1674): the fallback
+		// for a positional that is not a search resource.
+		"search:",
+		() => import("./commands/search-text.ts").then((m) => m.searchTextCommand),
+	],
+	[
 		"search:variable",
 		() => import("./commands/search.ts").then((m) => m.searchVariablesCommand),
 	],

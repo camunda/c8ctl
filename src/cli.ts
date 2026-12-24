@@ -43,6 +43,7 @@ import {
 	globalOptions,
 	isFlagShapedProfileValue,
 	isHostIncompatiblePluginCommand,
+	isKnownResource,
 	isPassthroughPluginCommand,
 	loadInstalledExtensions,
 	loadInstalledPlugins,
@@ -58,6 +59,7 @@ import {
 	readFreshPluginManifest,
 	refreshCompletionsIfStale,
 	rejectUnsupportedDateFilter,
+	resourceFlagBucket,
 	savePluginManifest,
 	showCommandHelp,
 	showHelp,
@@ -1094,7 +1096,16 @@ async function main() {
 		verb === "complete" &&
 		!resource &&
 		(values.line !== undefined || values.tokens !== undefined);
-	if (!resource && VERB_REQUIRES_RESOURCE.has(verb) && !isCompletionQuery) {
+	// `search --text=<text>` is the cross-resource search (#1674): its text
+	// takes the resource's place.
+	const isTextSearch =
+		verb === "search" && !resource && typeof values.text === "string";
+	if (
+		!resource &&
+		VERB_REQUIRES_RESOURCE.has(verb) &&
+		!isCompletionQuery &&
+		!isTextSearch
+	) {
 		if (values.help) {
 			showVerbResources(verb);
 			return;
@@ -1135,7 +1146,11 @@ async function main() {
 	const commandDef = getCommandDef(verb);
 	if (commandDef) {
 		const effectiveFlags =
-			commandDef.resourceFlags?.[normalizedResource] ?? commandDef.flags;
+			commandDef.resourceFlags?.[normalizedResource] ??
+			(isKnownResource(commandDef, normalizedResource)
+				? undefined
+				: resourceFlagBucket(commandDef, normalizedResource)) ??
+			commandDef.flags;
 		validateFlags(values, effectiveFlags);
 		rejectUnsupportedDateFilter(verb, normalizedResource, values);
 	}

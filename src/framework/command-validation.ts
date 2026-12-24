@@ -14,6 +14,7 @@ import {
 	type FlagDef,
 	GLOBAL_FLAGS,
 	getCommandDef,
+	resourceFlagBucket,
 } from "./command-registry.ts";
 
 /**
@@ -307,7 +308,12 @@ export function detectUnknownFlags(
 
 	const validFlags = new Set(GLOBAL_FLAG_NAMES);
 
-	if (commandDef.resourceFlags && resource) {
+	// A verb with a free-text bucket (`search <text>`, #1674) resolves its
+	// flags through the bucket even with no resource (`search --text=…`).
+	const hasFreeText =
+		commandDef.resourceFlags !== undefined &&
+		Object.hasOwn(commandDef.resourceFlags, "");
+	if (commandDef.resourceFlags && (resource || hasFreeText)) {
 		// Collect all resource-specific flag names
 		const allResourceFlagNames = new Set<string>();
 		for (const rFlags of Object.values(commandDef.resourceFlags)) {
@@ -320,9 +326,7 @@ export function detectUnknownFlags(
 		}
 
 		// Resource-specific flags
-		const perResource =
-			commandDef.resourceFlags[resource] ||
-			commandDef.resourceFlags[resource.replace(/s$/, "")];
+		const perResource = resourceFlagBucket(commandDef, resource);
 		if (perResource) {
 			for (const f of Object.keys(perResource)) validFlags.add(f);
 		}

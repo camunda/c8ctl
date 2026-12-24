@@ -37,6 +37,7 @@ import {
 	lookupCommandDef,
 	resolveAlias,
 	resolveVerbAlias,
+	resourceFlagBucket,
 	VERB_ALIASES,
 } from "./command-registry.ts";
 
@@ -387,9 +388,7 @@ export function stage2Options({
 	addOptions({ target: options, defs: def.flags });
 	// Same plural fallback `detectUnknownFlags` applies, so a flag accepted
 	// there without a warning is also parsed here.
-	const bucket =
-		def.resourceFlags?.[resource] ??
-		def.resourceFlags?.[resource.replace(/s$/, "")];
+	const bucket = resourceFlagBucket(def, resource);
 	if (bucket) addOptions({ target: options, defs: bucket });
 	return options;
 }

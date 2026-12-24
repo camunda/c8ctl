@@ -48,6 +48,7 @@ import {
 	type CommandDef,
 	commandRegistryEntries,
 	type FlagDef,
+	isKnownResource,
 	type OperationCommandDef,
 	type PositionalDef,
 } from "./command-registry.ts";
@@ -456,9 +457,15 @@ export function defineCommand<V extends keyof Registry, R extends string>(
 			//     resource for verbs like `completion` that register against
 			//     "install" for typing convenience but dispatch many resources).
 			//   - resourceless verb → omit the resource segment entirely.
+			//   - free-text form (`search <text>`) → the positional is the
+			//     user's text, not a resource: omit it too.
+			const freeText =
+				Object.hasOwn(entry.resourceFlags ?? {}, "") &&
+				!isKnownResource(entry, ctx.resource);
 			const enumerated =
 				(entry.resources?.length ?? 0) > 0 &&
-				entry.errorsNameResource !== false;
+				entry.errorsNameResource !== false &&
+				!freeText;
 			const errorResource = enumerated ? ctx.resource.replace(/-/g, " ") : "";
 			const errorPrefix = errorResource
 				? `Failed to ${verb} ${errorResource}`
