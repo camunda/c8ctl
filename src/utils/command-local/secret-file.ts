@@ -11,10 +11,10 @@
  *
  * Node cannot unlink relative to an open file, so the identity check and
  * the removal are two steps. c8ctl removes a file automatically only where
- * no other user can swap the entry in between: a directory owned by the
- * user (or root) that is not group- or world-writable, or a sticky one
- * (e.g. /tmp), where only the file's owner can rename or remove it. In any
- * other directory the file is left in place and the caller tells the user.
+ * no other user can swap the entry in between: every directory from the
+ * parent up to the root is owned by the user (or root) and is either not
+ * group- or world-writable or sticky (e.g. /tmp), where only an entry's
+ * owner can rename or remove it. In any other directory the file is left in place and the caller tells the user.
  *
  * On Windows the mode does not apply: the file's permissions come from its
  * directory.
@@ -28,6 +28,7 @@ import {
 	fsyncSync,
 	lstatSync,
 	openSync,
+	realpathSync,
 	statSync,
 	unlinkSync,
 	writeSync,
@@ -186,13 +187,21 @@ export function writeSecretFile(
  */
 export function isProtectedDirectory(path: string): boolean {
 	if (process.platform === "win32") return true;
+	const uid = process.getuid?.();
 	try {
-		const stat = statSync(dirname(path));
-		const uid = process.getuid?.();
-		if (!stat.isDirectory()) return false;
-		if (stat.mode & 0o1000) return true;
-		const owner = stat.uid === 0 || stat.uid === uid;
-		return owner && (stat.mode & 0o022) === 0;
+		// Every directory from the parent up to the root must be safe: one
+		// another user could replace would let them swap the whole subtree.
+		let dir = realpathSync(dirname(path));
+		for (;;) {
+			const stat = statSync(dir);
+			if (!stat.isDirectory()) return false;
+			if (stat.uid !== 0 && stat.uid !== uid) return false;
+			const sticky = (stat.mode & 0o1000) !== 0;
+			if (!sticky && (stat.mode & 0o022) !== 0) return false;
+			const parent = dirname(dir);
+			if (parent === dir) return true;
+			dir = parent;
+		}
 	} catch {
 		return false;
 	}

@@ -40,6 +40,8 @@ import { c8Child, c8WithOptions, parseJson } from "../utils/cli.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "c8ctl-console-secret-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
+/** Whether c8ctl removes a reservation here: every ancestor must be safe. */
+const cleansUp = isProtectedDirectory(join(dir, "probe"));
 
 /**
  * A dangling link at `link` (to `target`, which does not exist). Windows
@@ -196,11 +198,27 @@ describe("secret file", () => {
 			assert.strictEqual(discardSecretFile(file), "kept");
 			assert.ok(existsSync(file.path));
 			chmodSync(shared, 0o1777);
-			assert.ok(isProtectedDirectory(file.path));
-			assert.strictEqual(discardSecretFile(file), "removed");
-			assert.ok(!existsSync(file.path));
+			assert.strictEqual(isProtectedDirectory(file.path), cleansUp);
+			assert.strictEqual(
+				discardSecretFile(file),
+				cleansUp ? "removed" : "kept",
+			);
+			assert.strictEqual(existsSync(file.path), !cleansUp);
 		} finally {
 			chmodSync(shared, 0o700);
+		}
+		// An ancestor another user can change makes the path unsafe too.
+		const outer = mkdtempSync(join(dir, "outer-"));
+		const inner = join(outer, "private");
+		mkdirSync(inner, { mode: 0o700 });
+		chmodSync(outer, 0o777);
+		try {
+			const nested = createSecretFile(join(inner, "secret"));
+			assert.ok(!isProtectedDirectory(nested.path));
+			assert.strictEqual(discardSecretFile(nested), "kept");
+			assert.ok(existsSync(nested.path));
+		} finally {
+			chmodSync(outer, 0o700);
 		}
 	});
 
@@ -419,7 +437,7 @@ describe("c8ctl console --secret-file", () => {
 			res.end(JSON.stringify({ title: "gateway timeout" }));
 		}, path);
 		assert.ok(r.requests >= 1);
-		assert.ok(!existsSync(path));
+		assert.strictEqual(existsSync(path), !cleansUp);
 		assert.match(r.stderr, /may have succeeded/);
 		assert.strictEqual(r.code, 130);
 	});
@@ -435,7 +453,7 @@ describe("c8ctl console --secret-file", () => {
 				const r = await rotate(env, "--secret-file", path);
 				assert.notStrictEqual(r.status, 0);
 				assert.strictEqual(requests.length, 1);
-				assert.ok(!existsSync(path));
+				assert.strictEqual(existsSync(path), !cleansUp);
 			},
 		);
 	});
@@ -451,7 +469,7 @@ describe("c8ctl console --secret-file", () => {
 				const r = await rotate(env, "--secret-file", path);
 				assert.notStrictEqual(r.status, 0);
 				assert.ok(requests.length >= 1);
-				assert.ok(!existsSync(path));
+				assert.strictEqual(existsSync(path), !cleansUp);
 				assert.match(r.stderr, /may have succeeded/);
 				assert.match(r.stderr, /rotate it again/);
 			},
@@ -478,7 +496,7 @@ describe("c8ctl console --secret-file", () => {
 					path,
 				);
 				assert.notStrictEqual(r.status, 0);
-				assert.ok(!existsSync(path));
+				assert.strictEqual(existsSync(path), !cleansUp);
 				assert.match(r.stderr, /may have succeeded/);
 				assert.match(r.stderr, /delete it before creating a replacement/);
 				assert.doesNotMatch(r.stderr, /rotate/);
@@ -496,7 +514,7 @@ describe("c8ctl console --secret-file", () => {
 				assert.notStrictEqual(r.status, 0);
 				assert.match(r.stderr, /NOT saved/);
 				assert.match(r.stderr, /rotate it again/);
-				assert.ok(!existsSync(path));
+				assert.strictEqual(existsSync(path), !cleansUp);
 			},
 		);
 	});
