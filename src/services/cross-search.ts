@@ -66,17 +66,35 @@ export type TextSearchRequest = {
 	resource: TextSearchResource;
 	by: TextSearchField;
 } & (
-	| { operation: "searchProcessInstances"; body: { filter: Filter } }
+	| {
+			operation: "searchProcessInstances";
+			body: { filter: Filter; page?: { limit: number } };
+	  }
 	| {
 			operation: "searchVariables";
 			query: { truncateValues: true };
-			body: { filter: Filter };
+			body: { filter: Filter; page?: { limit: number } };
 	  }
-	| { operation: "searchUserTasks"; body: { filter: Filter } }
-	| { operation: "searchIncidents"; body: { filter: Filter } }
-	| { operation: "searchJobs"; body: { filter: Filter } }
-	| { operation: "searchProcessDefinitions"; body: { filter: Filter } }
-	| { operation: "searchElementInstances"; body: { filter: Filter } }
+	| {
+			operation: "searchUserTasks";
+			body: { filter: Filter; page?: { limit: number } };
+	  }
+	| {
+			operation: "searchIncidents";
+			body: { filter: Filter; page?: { limit: number } };
+	  }
+	| {
+			operation: "searchJobs";
+			body: { filter: Filter; page?: { limit: number } };
+	  }
+	| {
+			operation: "searchProcessDefinitions";
+			body: { filter: Filter; page?: { limit: number } };
+	  }
+	| {
+			operation: "searchElementInstances";
+			body: { filter: Filter; page?: { limit: number } };
+	  }
 );
 
 type Filter = Record<string, unknown>;
@@ -132,7 +150,7 @@ export function searchTextRequests(
 	tenantId: string | undefined,
 	options: { businessId?: boolean } = {},
 ): TextSearchRequest[] {
-	limitOf(input);
+	const pageSize = limitOf(input) + 1;
 	const { text } = input;
 	const isKey = isKeyText(text);
 	const withTenant = (filter: Filter): Filter =>
@@ -202,6 +220,9 @@ export function searchTextRequests(
 			},
 		);
 	}
+	// The page each search asks for, so a --dry-run preview shows the
+	// bounded request that is sent.
+	for (const request of requests) request.body.page = { limit: pageSize };
 	return requests;
 }
 

@@ -422,4 +422,21 @@ describe("search <text>: review fixes", () => {
 			assert.match(r.stderr, /is not supported for 'search <text>'/);
 		}
 	});
+
+	test("follow-ups are left out for a text holding wildcard characters", () => {
+		for (const text of ["order-*", "order-?"]) {
+			assert.deepStrictEqual(moreResultsCommands("processInstances", text), []);
+			assert.deepStrictEqual(moreResultsCommands("variables", text), []);
+		}
+	});
+
+	test("every previewed request carries the page the limit asks for", () => {
+		for (const limit of [2, 20]) {
+			const requests = searchTextRequests({ text: "42", limit }, undefined);
+			assert.ok(requests.length > 0);
+			for (const request of requests) {
+				assert.deepStrictEqual(request.body.page, { limit: limit + 1 });
+			}
+		}
+	});
 });

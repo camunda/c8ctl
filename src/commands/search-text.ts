@@ -14,6 +14,7 @@ import {
 	C8ctlError,
 	type C8ctlErrorCode,
 	type Logger,
+	sortTableData,
 } from "../core/index.ts";
 import {
 	clusterInputOf,
@@ -209,7 +210,11 @@ export const searchTextCommand = defineCommand(
 					? `${items.length}+`
 					: String(items.length);
 				logger.output(`${GROUP_TITLES[resource]} (${count})`);
-				logger.table(rowsOf(resource, items));
+				let rows = rowsOf(resource, items);
+				if (ctx.sortBy) {
+					rows = sortTableData(rows, ctx.sortBy, logger, ctx.sortOrder);
+				}
+				logger.table(rows);
 			}
 		}
 

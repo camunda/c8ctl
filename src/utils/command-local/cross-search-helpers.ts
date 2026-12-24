@@ -101,10 +101,13 @@ export function shellQuote(value: string): string {
  * The commands that list every match of a resource whose page was full.
  * Only the business ID and value searches can match more than one item;
  * a key-like text also matches a process instance by key and a variable
- * stored as a number, so those get a command of their own.
+ * stored as a number, so those get a command of their own. The list and
+ * search filters read `*` and `?` as wildcards, so a text holding them gets
+ * no such command: it would match more than the exact text.
  */
 export function moreResultsCommands(resource: string, text: string): string[] {
 	const isKey = isKeyText(text);
+	if (/[*?]/.test(text)) return [];
 	switch (resource) {
 		case "processInstances":
 			return [
