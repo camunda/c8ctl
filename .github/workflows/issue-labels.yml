@@ -17,5 +17,3 @@ jobs:
     with:
       # Bugs from anyone else (except bots) default to found-by/user.
       team: 'jwulf,bojtospeter,Szik'
-      # Pin the triage scripts to the same commit as the workflow.
-      sdk-infra-ref: 1fb40f169af2293cc1e8ccf591ba76ff9fea6c11
