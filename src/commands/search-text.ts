@@ -146,9 +146,10 @@ function printNotices(
 	text: string,
 	result: SearchTextResult,
 	limit: number,
+	profile: string | undefined,
 ): void {
 	for (const resource of result.more) {
-		const commands = moreResultsCommands(resource, text);
+		const commands = moreResultsCommands(resource, text, profile);
 		logger.info(
 			`More ${GROUP_TITLES[resource].toLowerCase()} match than the ${limit} shown${commands.length > 0 ? `. List them all: ${commands.join(" and ")}` : ""}`,
 			{ stream: "stderr" },
@@ -218,7 +219,7 @@ export const searchTextCommand = defineCommand(
 			}
 		}
 
-		printNotices(logger, text, result, limit);
+		printNotices(logger, text, result, limit, ctx.profile);
 
 		if (result.sent > 0 && failed.length === result.sent) {
 			const [first] = failed;

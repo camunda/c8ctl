@@ -348,6 +348,29 @@ describe("search <text>: review fixes", () => {
 		assert.deepStrictEqual(moreResultsCommands("jobs", "42"), []);
 	});
 
+	test("follow-up commands keep an explicit --profile", () => {
+		assert.deepStrictEqual(
+			moreResultsCommands("processInstances", "42", "staging"),
+			[
+				"c8ctl list pi --all --businessId=42 --profile=staging",
+				"c8ctl get pi 42 --profile=staging",
+			],
+		);
+		assert.deepStrictEqual(
+			moreResultsCommands("variables", "order", "my prod"),
+			[`c8ctl search vars --value='"order"' --profile='my prod'`],
+		);
+	});
+
+	test("follow-up commands carry no --profile when none was passed", () => {
+		for (const c of [
+			...moreResultsCommands("processInstances", "42"),
+			...moreResultsCommands("variables", "42"),
+		]) {
+			assert.doesNotMatch(c, /--profile/);
+		}
+	});
+
 	test("a limit above the API page maximum is rejected before sending", async () => {
 		const over = TEXT_SEARCH_MAX_LIMIT + 1;
 		assert.throws(

@@ -105,7 +105,17 @@ export function shellQuote(value: string): string {
  * search filters read `*` and `?` as wildcards, so a text holding them gets
  * no such command: it would match more than the exact text.
  */
-export function moreResultsCommands(resource: string, text: string): string[] {
+export function moreResultsCommands(
+	resource: string,
+	text: string,
+	profile?: string,
+): string[] {
+	const suffix =
+		profile === undefined ? "" : ` --profile=${shellQuote(profile)}`;
+	return baseMoreResultsCommands(resource, text).map((c) => c + suffix);
+}
+
+function baseMoreResultsCommands(resource: string, text: string): string[] {
 	const isKey = isKeyText(text);
 	if (/[*?]/.test(text)) return [];
 	switch (resource) {
