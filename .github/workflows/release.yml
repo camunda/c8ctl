@@ -147,7 +147,7 @@ jobs:
     needs: [tested, test, security-gate, release]
     if: ${{ always() && contains(needs.*.result, 'failure') }}
     permissions: {}
-    uses: camunda/sdk-infra/.github/workflows/sdk-slack-notify.yml@v2.7.0
+    uses: camunda/sdk-infra/.github/workflows/sdk-slack-notify.yml@v2.15.5
     with:
       repo-name: c8ctl
       workflow-name: Release
