@@ -307,6 +307,9 @@ describe("console services", () => {
 			"api.example.com",
 			"/relative/path",
 			"ftp://console.example.com",
+			"https://x.example.com/proxy?mode=normal",
+			"https://x.example.com/proxy#section",
+			"https://x.example.com/proxy?",
 		]) {
 			assert.throws(
 				() => consoleBaseUrl({ CAMUNDA_CONSOLE_BASE_URL: value }),

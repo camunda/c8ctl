@@ -152,17 +152,21 @@ function send<T>(
  * `input` is required for an operation that takes path, query or body
  * fields, and absent for one that takes none (e.g. `getClusters`).
  */
-export type CallConsoleOperationInput<Op extends ConsoleOperation> = {
-	/** The operation, e.g. `getClusters`. */
-	operation: Op;
-	/** A Console client to reuse. Default: one created from `ctx`. */
-	client?: ConsoleClient;
-} & (TakesInput<Op> extends true
-	? {
-			/** Path parameters, query parameters and body fields in one object. */
-			input: ConsoleOperationInput<Op>;
-		}
-	: { input?: undefined });
+export type CallConsoleOperationInput<Op extends ConsoleOperation> =
+	// Distributes over a union of operations, so each keeps its own input.
+	Op extends ConsoleOperation
+		? {
+				/** The operation, e.g. `getClusters`. */
+				operation: Op;
+				/** A Console client to reuse. Default: one created from `ctx`. */
+				client?: ConsoleClient;
+			} & (TakesInput<Op> extends true
+				? {
+						/** Path parameters, query parameters and body fields in one object. */
+						input: ConsoleOperationInput<Op>;
+					}
+				: { input?: undefined })
+		: never;
 
 /**
  * Call any Console operation.

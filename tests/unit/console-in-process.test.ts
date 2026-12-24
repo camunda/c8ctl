@@ -23,6 +23,7 @@ import { COMMAND_DISPATCH } from "../../src/command-dispatch.ts";
 import { isC8ctlError } from "../../src/core/c8ctl-error.ts";
 import type { CommandContext } from "../../src/framework/command-framework.ts";
 import { createDryRun } from "../../src/framework/command-framework.ts";
+import { isProtectedDirectory } from "../../src/utils/command-local/secret-file.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 import {
 	makeMockClient,
@@ -202,7 +203,23 @@ describe("console --secret-file in-process", () => {
 		}
 		assert.strictEqual(code, 1);
 		assert.strictEqual(requests, 1);
-		assert.ok(!existsSync(path));
+		// Cleanup removes the reservation only where its directory is protected.
+		assert.strictEqual(existsSync(path), !isProtectedDirectory(path));
+	});
+
+	test("an empty secret in the response is reported as not saved", async () => {
+		respond = (res) =>
+			res.end(JSON.stringify({ uuid: "m1", name: "m", password: "" }));
+		const out: string[] = [];
+		const errors: unknown[][] = [];
+		const path = join(dir, "empty");
+		await run(path, out, errors);
+		assert.strictEqual(requests, 1);
+		assert.strictEqual(process.exitCode, 1);
+		assert.strictEqual(errors.length, 1);
+		assert.match(String(errors[0][0]), /NOT saved/);
+		assert.ok(!out.join("\n").includes("secretFile"), out.join("\n"));
+		process.exitCode = undefined;
 	});
 
 	test("a path replaced during the request is kept and reported as not saved", async () => {

@@ -106,3 +106,13 @@ CAMUNDA_CONSOLE_CLIENT_SECRET
 With `CAMUNDA_CONSOLE_CLIENT_ID` and `CAMUNDA_CONSOLE_CLIENT_SECRET` set to a
 Console API client, `c8 console clusters get` prints the organization's
 clusters as JSON.
+
+### Manual: save an issued credential with --secret-file
+
+With the Console credentials set, create a disposable API client (or rotate
+the secret of one) with a credential-issuing command, e.g.
+`c8 console clients create ...`. Run it first without `--secret-file`: it
+exits 1 and sends nothing. Run it again with `--secret-file ./new-secret`:
+the file is created with mode 0600 and holds the issued secret, and neither
+the text nor the `--output json` output prints the secret. Delete the
+disposable client afterwards.

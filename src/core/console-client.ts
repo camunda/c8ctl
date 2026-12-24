@@ -156,6 +156,15 @@ export function consoleBaseUrl(
 			{ field: "CAMUNDA_CONSOLE_BASE_URL" },
 		);
 	}
+	// The SDK appends the operation path to the base string, so a query or
+	// fragment would swallow it (`/proxy?x` + `/clusters`). Path prefixes stay.
+	if (normalized.includes("?") || normalized.includes("#")) {
+		throw new C8ctlError(
+			"invalid-connection",
+			"CAMUNDA_CONSOLE_BASE_URL must not contain a query (?) or fragment (#); a path prefix such as https://proxy.example.com/console is supported.",
+			{ field: "CAMUNDA_CONSOLE_BASE_URL" },
+		);
+	}
 	return normalized;
 }
 

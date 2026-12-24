@@ -765,7 +765,7 @@ function saveSecrets(
 	const record = isRecord(result) ? result : {};
 	const values = secretFields
 		.map((field) => own(record, field))
-		.filter((v): v is string => typeof v === "string");
+		.filter((v): v is string => typeof v === "string" && v !== "");
 	try {
 		if (values.length === 0) {
 			throw new Error("the response carries no secret");
