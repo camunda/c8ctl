@@ -123,4 +123,10 @@ describe("release security gate", () => {
 			"notify-release-failure must list security-gate in needs",
 		);
 	});
+	test("the gate ignores only the docs site's lockfile", () => {
+		// The site is not in the npm package; the root lockfile must keep blocking.
+		const gate = jobBlock(workflow, "security-gate");
+		const value = gate.match(/^ {6}dependabot-ignore-manifests:\s*(.+)$/m)?.[1];
+		assert.strictEqual(value?.trim(), "site/package-lock.json");
+	});
 });
