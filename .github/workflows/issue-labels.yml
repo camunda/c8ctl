@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   label:
-    uses: camunda/sdk-infra/.github/workflows/sdk-issue-labels.yml@80bde385181f698726bd7f6c812ecc794d768a29 # v2.15.5
+    uses: camunda/sdk-infra/.github/workflows/sdk-issue-labels.yml@3443640d6649e9d382229f2617b855121cf355bc # v2.16.0
     with:
       # Bugs from anyone else (except bots) default to found-by/user.
       team: 'jwulf,bojtospeter,Szik'
