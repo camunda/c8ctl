@@ -21,6 +21,7 @@ import {
 } from "../../core/index.ts";
 import {
 	type CommandContext,
+	type CommandOptions,
 	type CommandResult,
 	defineCommand,
 } from "../../framework/index.ts";
@@ -840,14 +841,19 @@ async function warnNewerFields(
 export function defineApiCommand(
 	verb: "cluster-api" | "hub" | "console",
 	descriptor: ApiCommandDescriptor,
+	options: CommandOptions = {},
 ) {
-	return defineCommand(verb, "", async (ctx, flags) =>
-		runApiCommand(
-			verb,
-			descriptor,
-			ctx,
-			ctx.resource ? [ctx.resource, ...ctx.positionals] : ctx.positionals,
-			flags,
-		),
+	return defineCommand(
+		verb,
+		"",
+		async (ctx, flags) =>
+			runApiCommand(
+				verb,
+				descriptor,
+				ctx,
+				ctx.resource ? [ctx.resource, ...ctx.positionals] : ctx.positionals,
+				flags,
+			),
+		options,
 	);
 }
