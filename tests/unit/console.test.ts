@@ -455,6 +455,7 @@ describe("c8ctl console", () => {
 		assert.strictEqual(r.status, 0, r.stderr);
 		assert.match(r.stdout, /cluster get/);
 		assert.match(r.stdout, /CAMUNDA_CONSOLE_CLIENT_ID/);
+		assert.match(r.stdout, /--dry-run does not validate the input/);
 	});
 
 	test("--dry-run previews the request without credentials", async () => {

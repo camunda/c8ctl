@@ -31,6 +31,10 @@ CAMUNDA_CONSOLE_CLIENT_ID
 clusters get
 ```
 
+```expect contains
+--dry-run does not validate the input
+```
+
 ### One operation shows its request
 
 ```sh
