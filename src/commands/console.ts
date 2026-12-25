@@ -9,7 +9,11 @@
  * `CAMUNDA_CONSOLE_BASE_URL`. There is no profile section for Console.
  */
 
-import { type ConsoleClient, redactAllValues } from "../core/index.ts";
+import {
+	type ConsoleClient,
+	isC8ctlError,
+	redactAllValues,
+} from "../core/index.ts";
 import { showConsoleHelp } from "../framework/index.ts";
 import {
 	callConsoleOperationByName,
@@ -54,32 +58,48 @@ async function consoleClient(): Promise<ConsoleClient> {
 	return client;
 }
 
-export const consoleCommand = defineApiCommand("console", {
-	catalog: consoleApiCatalog,
-	showHelp: showConsoleHelp,
-	// Needs no credentials: a dry run previews without them.
-	preview: (_ctx, command, input) =>
-		maskSecretValues(
-			callConsoleOperationRequest(
-				{ operation: command.clientMethod, input },
-				undefined,
-				{ env: process.env },
+/**
+ * The hint for a Console write whose outcome is unknown: Console, not a
+ * cluster, may have applied it.
+ */
+export function consoleErrorHints(error: unknown): string[] | undefined {
+	if (!isC8ctlError(error) || error.code !== "outcome-unknown")
+		return undefined;
+	return [
+		"The request may have been applied: Console's answer was lost. Check the resource in Console (e.g. with the matching 'c8ctl console ... list' or 'get' command) before you retry it.",
+	];
+}
+
+export const consoleCommand = defineApiCommand(
+	"console",
+	{
+		catalog: consoleApiCatalog,
+		showHelp: showConsoleHelp,
+		// Needs no credentials: a dry run previews without them.
+		preview: (_ctx, command, input) =>
+			maskSecretValues(
+				callConsoleOperationRequest(
+					{ operation: command.clientMethod, input },
+					undefined,
+					{ env: process.env },
+				),
 			),
-		),
-	// A one-time secret in the response is saved to --secret-file, never printed.
-	secretFields: (command) => consoleSecretFields(command.clientMethod),
-	// Secret-map values are never printed; their names are.
-	redactResponse: (command, result) =>
-		SECRET_MAP_OPERATIONS.has(command.clientMethod) && result != null
-			? redactAllValues(result)
-			: result,
-	send: async (_ctx, command, input) =>
-		callConsoleOperationByName(
-			{
-				operation: command.clientMethod,
-				input,
-				client: await consoleClient(),
-			},
-			{},
-		),
-});
+		// A one-time secret in the response is saved to --secret-file, never printed.
+		secretFields: (command) => consoleSecretFields(command.clientMethod),
+		// Secret-map values are never printed; their names are.
+		redactResponse: (command, result) =>
+			SECRET_MAP_OPERATIONS.has(command.clientMethod) && result != null
+				? redactAllValues(result)
+				: result,
+		send: async (_ctx, command, input) =>
+			callConsoleOperationByName(
+				{
+					operation: command.clientMethod,
+					input,
+					client: await consoleClient(),
+				},
+				{},
+			),
+	},
+	{ errorHints: consoleErrorHints },
+);

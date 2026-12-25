@@ -574,6 +574,8 @@ export function showConsoleHelp(
 				"they require --secret-file <path>, a new file that receives it (mode",
 				"0600; on Windows the directory's permissions apply). The secret is",
 				"never printed. --dry-run needs no --secret-file.",
+				"--dry-run does not validate the input: the live call checks the body",
+				"against the Console API schema first and may reject what it previewed.",
 			],
 			detailNotes: (c) => {
 				const fields = consoleSecretFields(c.clientMethod);

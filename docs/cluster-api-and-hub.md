@@ -222,7 +222,7 @@ c8ctl console clusters get
 | `CAMUNDA_CONSOLE_OAUTH_URL` (or `CAMUNDA_OAUTH_URL`) | Token endpoint. Defaults to `https://login.cloud.camunda.io/oauth/token`. |
 | `CAMUNDA_CONSOLE_BASE_URL` | Console API address. Defaults to `https://api.cloud.camunda.io`. |
 
-`--dry-run` previews the request without credentials. A `401` response means Console did not accept the credentials; a `403` means the API client lacks the scope for the operation.
+`--dry-run` previews the request without credentials. It does not validate the input: the live call checks the request body against the Console API schema before sending it, so it may reject a request the preview showed. A `401` response means Console did not accept the credentials; a `403` means the API client lacks the scope for the operation.
 
 ## Errors
 

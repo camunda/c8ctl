@@ -455,6 +455,7 @@ describe("c8ctl console", () => {
 		assert.strictEqual(r.status, 0, r.stderr);
 		assert.match(r.stdout, /cluster get/);
 		assert.match(r.stdout, /CAMUNDA_CONSOLE_CLIENT_ID/);
+		assert.match(r.stdout, /--dry-run does not validate the input/);
 	});
 
 	test("--dry-run previews the request without credentials", async () => {
@@ -564,6 +565,52 @@ describe("c8ctl console", () => {
 				secretValue: "v",
 			});
 			assert.strictEqual(seen[0].auth, "Bearer the-token");
+		} finally {
+			server.close();
+		}
+	});
+
+	test("a lost answer to a write gets a Console hint, not a cluster one", async () => {
+		const server = createServer((req, res) => {
+			req.resume();
+			req.on("end", () => {
+				res.setHeader("content-type", "application/json");
+				if (req.url === "/oauth/token") {
+					res.end(
+						JSON.stringify({
+							access_token: "the-token",
+							token_type: "Bearer",
+							expires_in: 3600,
+						}),
+					);
+					return;
+				}
+				res.statusCode = 504;
+				res.end("{}");
+			});
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		try {
+			const address = server.address();
+			assert.ok(address && typeof address === "object");
+			const base = `http://127.0.0.1:${address.port}`;
+			const r = await c8Console(
+				{
+					...ENV,
+					CAMUNDA_CONSOLE_BASE_URL: base,
+					CAMUNDA_CONSOLE_OAUTH_URL: `${base}/oauth/token`,
+				},
+				"secret",
+				"create",
+				"c1",
+				"--secretName",
+				"n",
+				"--secretValue",
+				"v",
+			);
+			assert.notStrictEqual(r.status, 0);
+			assert.match(r.stderr, /Console's answer was lost/);
+			assert.doesNotMatch(r.stderr, /cluster/i);
 		} finally {
 			server.close();
 		}
