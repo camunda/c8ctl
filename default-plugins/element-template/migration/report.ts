@@ -52,7 +52,8 @@ export interface Field {
  * reported yet, because Hidden values are left out of the report. A source
  * value that a Hidden property replaced is reported as dropped instead.
  */
-export type ValueSource = "recipe" | "map" | "default" | "fixed";
+export type ValueSource =
+	"recipe" | "map" | "updatePaths" | "default" | "fixed";
 
 export interface TemplateRef {
 	id: string;
@@ -76,7 +77,7 @@ export interface MovedItem {
 	valueName?: string;
 	/** Set when the value was rewritten on the way, or differs after the move. */
 	valueChange?: ValueChange;
-	source: "recipe" | "map";
+	source: "recipe" | "map" | "updatePaths";
 }
 
 /** A step of the migration plan, in application order. */
@@ -479,7 +480,7 @@ export function buildReport({
 			to,
 			value: toValue,
 			...withNames(toTemplate, to, toValue),
-			source: m.map ? "map" : "recipe",
+			source: m.map ? "map" : m.updatePath ? "updatePaths" : "recipe",
 		};
 		if ((m.transformed || fromValue !== toValue) && fromValue !== undefined) {
 			item.valueChange = {

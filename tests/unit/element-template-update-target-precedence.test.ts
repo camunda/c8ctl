@@ -258,7 +258,10 @@ describe("explicit migration targets take precedence over cached identities", ()
 					assert.equal(preview.stderr, "");
 					const text = await migrate("--dry-run");
 					assert.equal(text.status, 0, text.stderr);
-					assert.equal(text.stderr, "");
+					assert.match(
+						text.stderr,
+						/^⚠ metadata\.migratesFrom in \S+ is deprecated[^\n]*\n$/,
+					);
 					assert.match(text.stdout, /Explicit target/);
 					assert.match(text.stdout, /Explicit destination/);
 					assert.match(text.stdout, /Explicit recipe/);
