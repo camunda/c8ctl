@@ -4622,3 +4622,82 @@ describe("a malformed stored extensions map fails closed", () => {
 		});
 	}
 });
+
+describe("extension specs: variadic last positional (in process)", () => {
+	const STRINGS = { type: "array", items: { type: "string" } };
+	const batchDoc = (positional: string[], issues: unknown = STRINGS) => ({
+		openapi: "3.1.0",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "http://example.test" }],
+		components: {
+			schemas: {
+				Base: {
+					type: "object",
+					properties: { tags: { $ref: "#/components/schemas/Tags" } },
+				},
+				Tags: STRINGS,
+			},
+		},
+		paths: {
+			"/batches": {
+				post: {
+					operationId: "startBatch",
+					"x-cli": { command: ["start", "batch"], positional },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: {
+									allOf: [
+										{ $ref: "#/components/schemas/Base" },
+										{
+											type: "object",
+											properties: { mode: { type: "string" }, issues },
+										},
+									],
+								},
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		},
+	});
+
+	test("marks the operation variadic and strips the marker", async () => {
+		const cases: [string[], unknown, string][] = [
+			[["issues..."], STRINGS, "issues"],
+			[["mode", "issues..."], { allOf: [STRINGS] }, "issues"],
+			[
+				["issues..."],
+				{ type: ["array", "null"], items: { type: "string" } },
+				"issues",
+			],
+			[["tags..."], STRINGS, "tags"],
+		];
+		for (const [positional, issues, field] of cases) {
+			const [op] = await specOperations(batchDoc(positional, issues));
+			assert.ok(op?.cli);
+			assert.strictEqual(op.cli.variadic, true);
+			assert.strictEqual(op.cli.positional?.at(-1), field);
+		}
+		const [plain] = await specOperations(batchDoc(["mode"]));
+		assert.strictEqual(plain?.cli?.variadic, undefined);
+	});
+
+	test("rejects a misplaced, bare or non-array marker", async () => {
+		const cases: [string[], unknown, RegExp][] = [
+			[["issues...", "mode"], STRINGS, /only allowed on the last positional/],
+			[["mode", "..."], STRINGS, /must be a non-empty name/],
+			[
+				["mode..."],
+				STRINGS,
+				/"mode" must bind a request-body field of type array/,
+			],
+			[["issues..."], { type: "string" }, /must bind a request-body field/],
+		];
+		for (const [positional, issues, error] of cases) {
+			await assert.rejects(specOperations(batchDoc(positional, issues)), error);
+		}
+	});
+});
