@@ -83,7 +83,11 @@ export function getBrowserCommand(
 		return { command: "open", args: [url] };
 	}
 	if (plat === "win32" || isWsl) {
-		return { command: "cmd.exe", args: ["/c", "start", "", url] };
+		// Not `cmd.exe /c start`: cmd splits the URL at each `&`.
+		return {
+			command: "rundll32.exe",
+			args: ["url.dll,FileProtocolHandler", url],
+		};
 	}
 	// Linux
 	return { command: "xdg-open", args: [url] };

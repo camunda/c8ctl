@@ -37,6 +37,7 @@ describe("COMMAND_REGISTRY completeness", () => {
 	const EXPECTED_VERBS = [
 		"catalog",
 		"cluster-api",
+		"auth",
 		"extension",
 		"list",
 		"search",

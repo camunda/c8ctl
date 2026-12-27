@@ -545,6 +545,14 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, CommandLoader> = new Map<
 		() => import("./commands/console.ts").then((m) => m.consoleCommand),
 	],
 	[
+		"auth:login",
+		() => import("./commands/auth.ts").then((m) => m.authLoginCommand),
+	],
+	[
+		"auth:logout",
+		() => import("./commands/auth.ts").then((m) => m.authLogoutCommand),
+	],
+	[
 		"extension:add",
 		() => import("./commands/extension.ts").then((m) => m.extensionAddCommand),
 	],

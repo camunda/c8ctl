@@ -29,6 +29,8 @@ const CORE_DEPENDENCIES = [
 	// operation catalogue and metadata.
 	"@camunda8/console-api",
 	"@camunda8/orchestration-cluster-api",
+	// `auth login`: the browser login and its token store.
+	"@camunda8/security-client",
 	"@modelcontextprotocol/sdk",
 	// Runtime extensions (#964) name an OpenAPI spec's operations with the
 	// same rules as the SDKs (`computeCliNaming`).

@@ -1476,6 +1476,42 @@ c8 doctor plugin --json                                     # Machine-readable d
 
 ---
 
+### `auth`
+
+Log in to Camunda in the browser, or log out
+
+**Usage:** `c8 auth login|logout`
+
+**Resources:** login, logout
+
+**Positional arguments:**
+
+- **login:** `<url>` (optional)
+- **logout:** `<url>` (optional)
+
+**Resource-specific flags:**
+
+<details>
+<summary><code>login</code></summary>
+
+| Flag | Type | Required | Description |
+|------|------|----------|-------------|
+| `--client` | string |  | ID of the login client, when the component offers several |
+| `--insecure` | boolean |  | Allow http for a host other than localhost (does not make an issuer trusted) |
+| `--port` | string |  | Fixed local port for the login callback (default: a free one from 28160 to 28164) |
+
+</details>
+
+**Examples:**
+
+```bash
+c8 auth login https://camunda.example.com                   # Log in to a cluster in the browser
+c8 auth login                                               # Log in to SaaS Hub
+c8 auth logout                                              # Remove every login
+```
+
+---
+
 ### `use`
 
 Set active profile or tenant

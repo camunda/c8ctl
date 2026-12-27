@@ -6,6 +6,68 @@
 import type { CommandDef, PositionalDef } from "./common.ts";
 
 export const SESSION_COMMANDS = {
+	auth: {
+		description: "Log in to Camunda in the browser, or log out",
+		helpResource: "login|logout",
+		mutating: true,
+		requiresResource: true,
+		helpExamples: [
+			{
+				command: "c8ctl auth login https://camunda.example.com",
+				description: "Log in to a cluster in the browser",
+			},
+			{ command: "c8ctl auth login", description: "Log in to SaaS Hub" },
+			{ command: "c8ctl auth logout", description: "Remove every login" },
+		],
+		resources: ["login", "logout"],
+		flags: {},
+		resourceFlags: {
+			login: {
+				client: {
+					type: "string" as const,
+					description:
+						"ID of the login client, when the component offers several",
+					rejectEmpty: true,
+				},
+				insecure: {
+					type: "boolean" as const,
+					description:
+						"Allow http for a host other than localhost (does not make an issuer trusted)",
+				},
+				port: {
+					type: "string" as const,
+					description:
+						"Fixed local port for the login callback (default: a free one from 28160 to 28164)",
+					rejectEmpty: true,
+				},
+			},
+			logout: {},
+		},
+		resourcePositionals: {
+			login: [
+				{ name: "url", required: false },
+			] as const satisfies readonly PositionalDef[],
+			logout: [
+				{ name: "url", required: false },
+			] as const satisfies readonly PositionalDef[],
+		},
+		helpNotes: [
+			"'auth login <url>' uses the profile with this base URL (the path counts,",
+			"a trailing /v2 does not) and creates one if there is none. --profile",
+			"selects a profile by name. Without a URL, it logs in to SaaS Hub.",
+			"'auth logout' without a URL removes every login.",
+			"",
+			"Commands do not send the token of a login yet: they still use the",
+			"credentials of the profile or the environment.",
+			"",
+			"For a Self-Managed issuer that c8ctl does not know, 'auth login' shows",
+			"the issuer and the host and asks if you trust them. --yes does not",
+			"answer this. Without a terminal, add them to auth-hosts.json in the",
+			"c8ctl data directory first:",
+			'  {"allowedHosts": {"<issuer>": ["<host>:<port>"]}}',
+		],
+	},
+
 	use: {
 		description: "Set active profile or tenant",
 		helpResource: "profile|tenant",

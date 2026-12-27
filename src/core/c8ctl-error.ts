@@ -62,6 +62,20 @@ export const C8CTL_ERROR_CODES = {
 		"Another c8ctl process is changing this extension (its lock is held).",
 	"secret-not-saved":
 		'The request succeeded and issued a one-time secret, but it could not be saved to --secret-file (`field: "secret-file"`); the secret cannot be shown again.',
+	"login-unavailable":
+		"The component offers no user login: it has no usable discovery document, or the URL is wrong (see details.authCode).",
+	"login-failed":
+		"The browser login did not finish or its token was rejected (see details.authCode).",
+	"login-required": "There is no usable login: the user has to log in.",
+	"multiple-clients":
+		"The component offers several login clients; select one (see details.clients).",
+	"multiple-profiles":
+		"Several profiles use this URL; select one (see details.profiles).",
+	"host-not-allowed":
+		"The host may not receive tokens of this issuer (see details.host, details.issuer; details.canTrust: the user can approve it).",
+	"insecure-url": "The URL uses http and its host is not a loopback host.",
+	"auth-storage-failed":
+		"The stored logins cannot be read, written or locked, or are not safe to use (see details.authCode).",
 	cancelled: "The call was cancelled through its AbortSignal.",
 	unknown: "An unexpected error.",
 } as const;
