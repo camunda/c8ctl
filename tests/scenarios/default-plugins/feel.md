@@ -1,9 +1,14 @@
+---
+fixtures: api-body.json
+---
+
 # c8 feel
 
 `c8 feel evaluate '<expression>'` evaluates a FEEL expression. The default
 engine is the cluster's (`POST /v2/expression/evaluation`, Camunda 8.9+);
 `--engine local` evaluates offline with feelin. Variables come from `--vars`
-(a JSON object) and `--var name=value` (repeatable, dot paths nest).
+or its alias `--variables` (a JSON object, `@file.json` or `@-`) and
+`--var name=value` (repeatable, dot paths nest).
 
 Prerequisites: none. This scenario never contacts a cluster: the cluster
 engine is checked with `--dry-run`. The cluster round trip is in
@@ -69,6 +74,26 @@ c8 feel evaluate "x" --vars "{\"x\": \"hi\"}" --engine local --json
 
 ```expect json
 {"expression": "x", "result": "hi", "warnings": []}
+```
+
+### --variables is an alias for --vars
+
+```sh
+c8 feel evaluate "a + b" --variables "{\"a\": 1, \"b\": 2}" --engine local
+```
+
+```expect exact
+3
+```
+
+### Bulk variables from a file
+
+```sh
+c8 feel evaluate "page.limit" --variables @api-body.json --engine local
+```
+
+```expect exact
+5
 ```
 
 ## Phase 2: cluster engine (dry run)
@@ -144,7 +169,19 @@ c8 feel evaluate "a" --vars notjson --engine local
 exit: 1
 
 ```expect contains stderr
-Invalid --vars JSON
+Invalid JSON for --vars
+```
+
+### --vars together with --variables
+
+```sh
+c8 feel evaluate "a + b" --vars "{\"a\": 1}" --variables "{\"b\": 2}" --engine local
+```
+
+exit: 1
+
+```expect contains stderr
+Use either --variables or --vars, not both
 ```
 
 ### An unknown subcommand
