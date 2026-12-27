@@ -18,7 +18,9 @@ import {
 	hubApiCatalog,
 	isRefreshableApiCatalog,
 	isVersionNewer,
+	positionalLabels,
 	sanitizeTerminalText,
+	variadicBodyFlag,
 } from "../../../utils/index.ts";
 import {
 	extensionCatalog,
@@ -107,6 +109,7 @@ export function apiEntryJson(
 		path: c.path,
 		summary: c.summary,
 		positionals: c.positionals,
+		...(c.variadic && { variadic: true }),
 		flags: [
 			...c.queryFlags.map((q) => {
 				const added = c.params.find(
@@ -316,23 +319,27 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 				.map((l) => `  ${l}`),
 		);
 	}
+	const altFlag = variadicBodyFlag(c);
 	const params = [
-		...c.positionals.map((name) => ({
-			label: `<${name}>`,
+		...c.positionals.map((name, i) => ({
+			label: positionalLabels(c)[i],
 			doc: positionalDoc(c, name),
-			required: true,
+			requiredText:
+				altFlag !== undefined && i === c.positionals.length - 1
+					? ` (required unless --${altFlag} is given)`
+					: " (required)",
 		})),
 		...queryFlagsOf(c).map((q) => ({
 			label: `--${q.flag}`,
 			doc: c.params.find((p) => p.name === q.param && p.in === "query"),
-			required: q.required,
+			requiredText: q.required ? " (required)" : "",
 		})),
 	];
 	if (params.length > 0) {
 		lines.push("", "  Parameters:");
 		for (const p of params) {
 			lines.push(
-				`    ${p.label}${p.required ? " (required)" : ""}${p.doc?.type ? `  ${p.doc.type}` : ""}${sinceText(catalog, p.doc?.addedInVersion)}${p.doc?.description ? `  ${firstLine(p.doc.description)}` : ""}`,
+				`    ${p.label}${p.requiredText}${p.doc?.type ? `  ${p.doc.type}` : ""}${sinceText(catalog, p.doc?.addedInVersion)}${p.doc?.description ? `  ${firstLine(p.doc.description)}` : ""}`,
 			);
 			if (p.doc?.example !== undefined) {
 				lines.push(`        Example: ${exampleText(p.doc.example)}`);
@@ -346,7 +353,7 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 		);
 		for (const f of c.bodyFlags) {
 			lines.push(
-				`    --${f.flag} <${bodyFlagValueHint(f)}>${f.required ? " (required)" : ""}  ${f.type}${sinceText(catalog, f.addedInVersion)}${f.description ? `  ${firstLine(f.description)}` : ""}`,
+				`    --${f.flag} <${bodyFlagValueHint(f)}>${f.flag === altFlag ? ` (or ${positionalLabels(c).at(-1)})` : f.required ? " (required)" : ""}  ${f.type}${sinceText(catalog, f.addedInVersion)}${f.description ? `  ${firstLine(f.description)}` : ""}`,
 			);
 			for (const [path, version] of nestedVersionsOf(c, f.field)) {
 				lines.push(`        ${path}${sinceText(catalog, version)}`);

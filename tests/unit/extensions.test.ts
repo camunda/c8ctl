@@ -2840,6 +2840,180 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	/** A spec with `start batch <issues>...` over an array body field. */
+	function batchSpec(positional: string[], issues: unknown = STRINGS) {
+		return widgetSpec(undefined, {
+			"/batches": {
+				post: {
+					operationId: "startBatch",
+					"x-cli": { command: ["start", "batch"], positional },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: {
+									type: "object",
+									required: ["issues"],
+									properties: {
+										mode: { type: "string" },
+										issues,
+										planOnly: { type: "boolean" },
+									},
+								},
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+	}
+	const STRINGS = { type: "array", items: { type: "string" } };
+
+	test("a variadic last positional binds every remaining argument as an array", async () => {
+		servedSpec = batchSpec(["issues..."]);
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "widgets", "--spec", spec);
+		await ok("widgets", "start", "batch", "o/r#1", "o/r#2", "o/r#3");
+		await ok("widgets", "start", "batch", "--planOnly", "true", "o/r#1");
+		await ok(
+			"widgets",
+			"start",
+			"batch",
+			"o/r#1",
+			"--planOnly",
+			"true",
+			"o/r#2",
+		);
+		// The field's flag still works and wins over the arguments.
+		await ok("widgets", "start", "batch", "--issues", '["o/r#9"]');
+		await ok("widgets", "start", "batch", "o/r#1", "--issues", '["o/r#9"]');
+		assert.deepStrictEqual(
+			requests.map((r) => JSON.parse(r.body)),
+			[
+				{ issues: ["o/r#1", "o/r#2", "o/r#3"] },
+				{ planOnly: true, issues: ["o/r#1"] },
+				{ planOnly: true, issues: ["o/r#1", "o/r#2"] },
+				{ issues: ["o/r#9"] },
+				{ issues: ["o/r#9"] },
+			],
+		);
+		// No argument is a usage error, sent nowhere.
+		const before = requests.length;
+		const none = await run("widgets", "start", "batch");
+		assert.strictEqual(none.status, 1);
+		assert.match(none.stderr, /Missing <issues>\.\.\./);
+		assert.match(
+			none.stderr,
+			/Usage: c8ctl widgets start batch <issues>\.\.\./,
+		);
+		assert.strictEqual(requests.length, before);
+		// Help shows it as `<issues>...`, with its flag as an alternative:
+		// neither input is required on its own.
+		const help = await ok("help", "widgets", "start", "batch");
+		assert.match(help.stdout, /<issues>\.\.\./);
+		assert.match(help.stdout, /\[--issues <[^>]+>\]/);
+		assert.match(
+			help.stdout,
+			/<issues>\.\.\. \(required unless --issues is given\)/,
+		);
+		assert.match(help.stdout, /--issues <[^>]+> \(or <issues>\.\.\.\)/);
+		assert.doesNotMatch(help.stdout, /--issues <[^>]+> \(required\)/);
+	});
+
+	test("a variadic array field beyond the documented field cap is accepted", async () => {
+		const properties: Record<string, unknown> = {};
+		for (let i = 0; i < 600; i++) properties[`f${i}`] = { type: "string" };
+		properties.issues = STRINGS;
+		servedSpec = widgetSpec(undefined, {
+			"/batches": {
+				post: {
+					operationId: "startBatch",
+					"x-cli": { command: ["start", "batch"], positional: ["issues..."] },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: { type: "object", properties },
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "widgets", "--spec", spec);
+		await ok("widgets", "start", "batch", "a", "b");
+		assert.deepStrictEqual(JSON.parse(requests.at(-1)?.body ?? ""), {
+			issues: ["a", "b"],
+		});
+	});
+
+	test("a variadic array field wrapped in allOf or nullable is accepted", async () => {
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		for (const issues of [
+			{ allOf: [STRINGS], description: "wrapped" },
+			{ type: ["array", "null"], items: { type: "string" } },
+		]) {
+			servedSpec = batchSpec(["issues..."], issues);
+			await ok("extension", "add", "widgets", "--spec", spec);
+			await ok("widgets", "start", "batch", "a", "b");
+			assert.deepStrictEqual(JSON.parse(requests.at(-1)?.body ?? ""), {
+				issues: ["a", "b"],
+			});
+			await ok("extension", "remove", "widgets");
+		}
+	});
+
+	test("a variadic positional after fixed ones; non-variadic stays strict", async () => {
+		servedSpec = batchSpec(["mode", "issues..."]);
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "widgets", "--spec", spec);
+		await ok("widgets", "start", "batch", "fast", "a", "b");
+		assert.deepStrictEqual(JSON.parse(requests.at(-1)?.body ?? ""), {
+			mode: "fast",
+			issues: ["a", "b"],
+		});
+		const missing = await run("widgets", "start", "batch", "fast");
+		assert.strictEqual(missing.status, 1);
+		assert.match(missing.stderr, /Missing <issues>\.\.\./);
+
+		servedSpec = batchSpec(["mode"]);
+		await ok("extension", "add", "widgets", "--spec", spec, "--force");
+		const extra = await run("widgets", "start", "batch", "fast", "a");
+		assert.strictEqual(extra.status, 1);
+		assert.match(extra.stderr, /Unexpected argument\(s\)/);
+		const help = await ok("help", "widgets", "start", "batch");
+		assert.doesNotMatch(help.stdout, /\.\.\./);
+	});
+
+	test("a misplaced or non-array variadic marker is rejected", async () => {
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		const cases: [string[], unknown, RegExp][] = [
+			[["issues...", "mode"], STRINGS, /only allowed on the last positional/],
+			[["mode", "..."], STRINGS, /must be a non-empty name/],
+			[
+				["mode..."],
+				STRINGS,
+				/"mode" must bind a request-body field of type array/,
+			],
+			[
+				["issues..."],
+				{ type: "string" },
+				/must bind a request-body field of type array/,
+			],
+		];
+		for (const [positional, issues, error] of cases) {
+			servedSpec = batchSpec(positional, issues);
+			const result = await run("extension", "add", "widgets", "--spec", spec);
+			assert.notStrictEqual(result.status, 0, positional.join(" "));
+			assert.match(
+				`${result.stdout}${result.stderr}`,
+				error,
+				positional.join(" "),
+			);
+		}
+	});
+
 	test("an operation path without a leading '/' gets no command", async () => {
 		servedSpec = widgetSpec(undefined, {
 			".attacker.test/collect": {
@@ -4447,4 +4621,83 @@ describe("a malformed stored extensions map fails closed", () => {
 			);
 		});
 	}
+});
+
+describe("extension specs: variadic last positional (in process)", () => {
+	const STRINGS = { type: "array", items: { type: "string" } };
+	const batchDoc = (positional: string[], issues: unknown = STRINGS) => ({
+		openapi: "3.1.0",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "http://example.test" }],
+		components: {
+			schemas: {
+				Base: {
+					type: "object",
+					properties: { tags: { $ref: "#/components/schemas/Tags" } },
+				},
+				Tags: STRINGS,
+			},
+		},
+		paths: {
+			"/batches": {
+				post: {
+					operationId: "startBatch",
+					"x-cli": { command: ["start", "batch"], positional },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: {
+									allOf: [
+										{ $ref: "#/components/schemas/Base" },
+										{
+											type: "object",
+											properties: { mode: { type: "string" }, issues },
+										},
+									],
+								},
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		},
+	});
+
+	test("marks the operation variadic and strips the marker", async () => {
+		const cases: [string[], unknown, string][] = [
+			[["issues..."], STRINGS, "issues"],
+			[["mode", "issues..."], { allOf: [STRINGS] }, "issues"],
+			[
+				["issues..."],
+				{ type: ["array", "null"], items: { type: "string" } },
+				"issues",
+			],
+			[["tags..."], STRINGS, "tags"],
+		];
+		for (const [positional, issues, field] of cases) {
+			const [op] = await specOperations(batchDoc(positional, issues));
+			assert.ok(op?.cli);
+			assert.strictEqual(op.cli.variadic, true);
+			assert.strictEqual(op.cli.positional?.at(-1), field);
+		}
+		const [plain] = await specOperations(batchDoc(["mode"]));
+		assert.strictEqual(plain?.cli?.variadic, undefined);
+	});
+
+	test("rejects a misplaced, bare or non-array marker", async () => {
+		const cases: [string[], unknown, RegExp][] = [
+			[["issues...", "mode"], STRINGS, /only allowed on the last positional/],
+			[["mode", "..."], STRINGS, /must be a non-empty name/],
+			[
+				["mode..."],
+				STRINGS,
+				/"mode" must bind a request-body field of type array/,
+			],
+			[["issues..."], { type: "string" }, /must bind a request-body field/],
+		];
+		for (const [positional, issues, error] of cases) {
+			await assert.rejects(specOperations(batchDoc(positional, issues)), error);
+		}
+	});
 });
