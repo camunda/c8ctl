@@ -77,6 +77,8 @@ export interface ApiSpecOperation {
 		readonly aliases: readonly (readonly string[])[];
 		readonly audience: "public" | "operator";
 		readonly positional: readonly string[];
+		/** The last positional takes all remaining arguments as an array body field. */
+		readonly variadic?: boolean;
 	} | null;
 }
 
@@ -199,6 +201,11 @@ export interface ApiCommand {
 	readonly aliases: readonly (readonly string[])[];
 	/** Path parameters, in positional order. */
 	readonly positionals: readonly string[];
+	/**
+	 * The last positional is variadic: it takes all remaining arguments and
+	 * sends them as an array body field (`x-cli.positional: [name...]`).
+	 */
+	readonly variadic?: boolean;
 	readonly queryFlags: readonly ApiQueryFlag[];
 	/** Path and query parameter documentation (empty when the source has none). */
 	readonly params: readonly ApiParamDoc[];
@@ -238,6 +245,18 @@ export interface ApiCommand {
 /** Operations the metadata excludes from CLIs (`cli: null`), with their ID. */
 export interface ApiExclusion {
 	readonly operationId: string;
+}
+
+/** A command's positionals as usage labels: `<name>`, or `<name>...` when variadic. */
+export function positionalLabels(command: {
+	readonly positionals: readonly string[];
+	readonly variadic?: boolean;
+}): string[] {
+	return command.positionals.map((p, i) =>
+		command.variadic && i === command.positionals.length - 1
+			? `<${p}>...`
+			: `<${p}>`,
+	);
 }
 
 /** A command found from the words a user typed, and the leftover positionals. */
@@ -358,11 +377,13 @@ function toCommand(
 					new Set([...queryFlags, ...fileFields.map((f) => f.flag)]),
 					// A body field bound to a positional is filled by it, not a
 					// flag; a positional that fills a path or query parameter
-					// leaves a body field of the same name to its flag.
+					// leaves a body field of the same name to its flag. A variadic
+					// positional's field keeps its flag, which wins on conflict.
 				).filter(
 					(f) =>
 						SAFE_FLAG.test(f.flag) &&
 						!(
+							!(cli.variadic && f.field === cli.positional.at(-1)) &&
 							cli.positional.includes(f.field) &&
 							!op.path.includes(`{${f.field}}`) &&
 							!op.queryParams.some((q) => q.name === f.field)
@@ -383,6 +404,7 @@ function toCommand(
 		command: cli.command,
 		aliases: cli.aliases,
 		positionals: cli.positional,
+		...(cli.variadic && { variadic: true }),
 		queryFlags: op.queryParams.map((q, i) => ({
 			param: q.name,
 			flag: queryFlags[i],
@@ -603,7 +625,7 @@ export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 			[
 				source.namespace,
 				...command.command,
-				...command.positionals.map((p) => `<${p}>`),
+				...positionalLabels(command),
 				...command.queryFlags.map((q) =>
 					q.required ? `--${q.flag} <value>` : `[--${q.flag} <value>]`,
 				),

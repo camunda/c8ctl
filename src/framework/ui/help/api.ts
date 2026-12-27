@@ -18,6 +18,7 @@ import {
 	hubApiCatalog,
 	isRefreshableApiCatalog,
 	isVersionNewer,
+	positionalLabels,
 	sanitizeTerminalText,
 } from "../../../utils/index.ts";
 import {
@@ -107,6 +108,7 @@ export function apiEntryJson(
 		path: c.path,
 		summary: c.summary,
 		positionals: c.positionals,
+		...(c.variadic && { variadic: true }),
 		flags: [
 			...c.queryFlags.map((q) => {
 				const added = c.params.find(
@@ -317,8 +319,8 @@ function apiDetail(catalog: ApiCatalog, c: ApiCommand): string[] {
 		);
 	}
 	const params = [
-		...c.positionals.map((name) => ({
-			label: `<${name}>`,
+		...c.positionals.map((name, i) => ({
+			label: positionalLabels(c)[i],
 			doc: positionalDoc(c, name),
 			required: true,
 		})),

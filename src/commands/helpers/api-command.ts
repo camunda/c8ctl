@@ -34,6 +34,7 @@ import {
 	discardSecretFile,
 	isRefreshableApiCatalog,
 	isVersionNewer,
+	positionalLabels,
 	type SecretFile,
 	sanitizeTerminalText,
 	versionedInputs,
@@ -393,14 +394,29 @@ export function apiInputParts({
 	values: Readonly<Record<string, unknown>>;
 }): ApiInputParts {
 	const name = `${catalog.namespace} ${command.command.join(" ")}`;
-	if (args.length < command.positionals.length) {
-		const missing = command.positionals.slice(args.length);
+	const usage = `Usage: c8ctl ${name} ${positionalLabels(command).join(" ")}`;
+	// A variadic last positional takes every remaining argument.
+	const variadic = command.variadic ? command.positionals.at(-1) : undefined;
+	const variadicFlag =
+		variadic === undefined
+			? undefined
+			: command.bodyFlags.find((f) => f.field === variadic)?.flag;
+	const variadicByFlag =
+		variadicFlag !== undefined && own(values, variadicFlag) !== undefined;
+	// The variadic positional's flag fills it, so it needs no argument then.
+	const fixed =
+		variadic === undefined
+			? command.positionals.length
+			: command.positionals.length - 1;
+	const needed = variadic === undefined || variadicByFlag ? fixed : fixed + 1;
+	if (args.length < needed) {
+		const missing = command.positionals.slice(args.length, needed);
 		throw invalid(
-			`Missing ${missing.map((p) => `<${p}>`).join(" ")} for '${name}'. Usage: c8ctl ${name} ${command.positionals.map((p) => `<${p}>`).join(" ")}`,
+			`Missing ${positionalLabels(command).slice(args.length, needed).join(" ")} for '${name}'. ${usage}`,
 			missing[0],
 		);
 	}
-	if (args.length > command.positionals.length) {
+	if (variadic === undefined && args.length > command.positionals.length) {
 		throw invalid(
 			`Unexpected argument(s) for '${name}': ${args.slice(command.positionals.length).join(" ")}`,
 		);
@@ -435,7 +451,10 @@ export function apiInputParts({
 	const files = fileParts(catalog, command, name, values);
 	const params = nameMap();
 	command.positionals.forEach((param, i) => {
-		params[param] = args[i];
+		if (param === variadic) {
+			// The flag wins over the arguments on conflict.
+			if (!variadicByFlag && args.length > i) params[param] = args.slice(i);
+		} else params[param] = args[i];
 	});
 	const query = nameMap();
 	for (const q of command.queryFlags) {

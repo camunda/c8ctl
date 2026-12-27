@@ -665,6 +665,70 @@ export function cliWordsAreSafe(
 	].every((word) => SAFE_CLI_WORD.test(word));
 }
 
+/** The marker that makes the last `x-cli.positional` entry variadic (ADR 0068). */
+const VARIADIC_MARKER = "...";
+
+/**
+ * Whether the operation's last `x-cli.positional` entry ends in `...`: it
+ * takes all remaining arguments as an array request-body field.
+ *
+ * @throws {C8ctlError} `invalid-spec` for the marker on a non-last entry, a
+ *   bare `...`, or a field that is not a request-body array.
+ */
+function variadicPositional(op: RawOperation): boolean {
+	const cli = op.vendorExtensions?.["x-cli"];
+	if (!isRecord(cli) || !Array.isArray(cli.positional)) return false;
+	const positional: unknown[] = cli.positional;
+	const where = `${op.method.toUpperCase()} ${op.path} x-cli.positional`;
+	let variadic = false;
+	positional.forEach((entry, i) => {
+		if (typeof entry !== "string" || !entry.endsWith(VARIADIC_MARKER)) {
+			return;
+		}
+		const name = entry.slice(0, -VARIADIC_MARKER.length);
+		if (name === "") {
+			throw invalidSpec(`${where}[${i}]: must be a non-empty name`);
+		}
+		if (i !== positional.length - 1) {
+			throw invalidSpec(
+				`${where}[${i}]: the variadic marker "..." is only allowed on the last positional`,
+			);
+		}
+		const field = op.requestBodyFields?.find((f) => f.name === name);
+		if (
+			!op.hasRequestBody ||
+			!field?.type.startsWith("array<") ||
+			op.pathParams.includes(name) ||
+			op.queryParams.some((q) => q.name === name)
+		) {
+			throw invalidSpec(
+				`${where}[${i}]: variadic positional "${name}" must bind a request-body field of type array`,
+			);
+		}
+		variadic = true;
+	});
+	return variadic;
+}
+
+/** The vendor extensions with the variadic marker stripped from `x-cli.positional`. */
+function withoutVariadicMarker(
+	ext: Record<string, unknown>,
+): Record<string, unknown> {
+	const cli = ext["x-cli"];
+	if (!isRecord(cli) || !Array.isArray(cli.positional)) return ext;
+	return {
+		...ext,
+		"x-cli": {
+			...cli,
+			positional: cli.positional.map((p: unknown) =>
+				typeof p === "string" && p.endsWith(VARIADIC_MARKER)
+					? p.slice(0, -VARIADIC_MARKER.length)
+					: p,
+			),
+		},
+	};
+}
+
 export interface SpecOperationsOptions {
 	/** Include operator-audience operations (hidden by default). */
 	operator?: boolean;
@@ -685,11 +749,12 @@ export async function specOperations(
 	options: SpecOperationsOptions = {},
 ): Promise<ApiSpecOperation[]> {
 	const ops = collectOperations(doc);
+	const variadic = ops.map(variadicPositional);
 	const { computeCliNaming } = await import("camunda-schema-bundler");
 	let names: ReturnType<typeof computeCliNaming>;
 	try {
 		names = computeCliNaming(
-			ops.map((op) => ({
+			ops.map((op, i) => ({
 				operationId: op.operationId,
 				method: op.method,
 				path: op.path,
@@ -697,7 +762,11 @@ export async function specOperations(
 				queryParams: op.queryParams.map((q) => q.name),
 				bodyFields: op.bodyFields,
 				bodyContentTypes: op.requestBodyContentTypes,
-				...(op.vendorExtensions && { vendorExtensions: op.vendorExtensions }),
+				...(op.vendorExtensions && {
+					vendorExtensions: variadic[i]
+						? withoutVariadicMarker(op.vendorExtensions)
+						: op.vendorExtensions,
+				}),
 			})),
 		);
 	} catch (error) {
@@ -739,6 +808,7 @@ export async function specOperations(
 						aliases: cli.aliases,
 						audience: cli.audience,
 						positional: cli.positional,
+						...(variadic[i] && { variadic: true }),
 					}
 				: null,
 		};
