@@ -28,6 +28,9 @@
     "README.md",
     "LICENSE"
   ],
+  "bundleDependencies": [
+    "@camunda8/security-client"
+  ],
   "scripts": {
     "prepare": "node scripts/prepare-git-hooks.mjs",
     "build:vendor": "npm run build:vendor:element-template && npm run build:vendor:bpmnlint",
