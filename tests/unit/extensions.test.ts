@@ -2948,6 +2948,22 @@ describe("extension lifecycle through the CLI", () => {
 		});
 	});
 
+	test("a variadic array field wrapped in allOf or nullable is accepted", async () => {
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		for (const issues of [
+			{ allOf: [STRINGS], description: "wrapped" },
+			{ type: ["array", "null"], items: { type: "string" } },
+		]) {
+			servedSpec = batchSpec(["issues..."], issues);
+			await ok("extension", "add", "widgets", "--spec", spec);
+			await ok("widgets", "start", "batch", "a", "b");
+			assert.deepStrictEqual(JSON.parse(requests.at(-1)?.body ?? ""), {
+				issues: ["a", "b"],
+			});
+			await ok("extension", "remove", "widgets");
+		}
+	});
+
 	test("a variadic positional after fixed ones; non-variadic stays strict", async () => {
 		servedSpec = batchSpec(["mode", "issues..."]);
 		const spec = `http://127.0.0.1:${port}/spec.json`;

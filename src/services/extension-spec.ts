@@ -139,7 +139,10 @@ function arrayBodyFields(
 	}
 	if (isRecord(schema.properties)) {
 		for (const [name, raw] of Object.entries(schema.properties)) {
-			if (deref(doc, raw)?.type === "array") out.add(name);
+			// The shared type resolution sees `allOf` wrappers and OpenAPI 3.1
+			// `type: [array, null]` as arrays too.
+			const field = resolveSchema(doc, raw, []);
+			if (field && schemaType(doc, field).startsWith("array<")) out.add(name);
 		}
 	}
 	for (const key of ["allOf", "oneOf", "anyOf"]) {
