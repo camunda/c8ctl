@@ -259,6 +259,24 @@ export function positionalLabels(command: {
 	);
 }
 
+/**
+ * The body flag that fills a variadic positional's field, when there is one:
+ * the positional and this flag are alternative inputs, so neither is
+ * required on its own.
+ */
+export function variadicBodyFlag(command: {
+	readonly positionals: readonly string[];
+	readonly variadic?: boolean;
+	readonly bodyFlags: readonly {
+		readonly field: string;
+		readonly flag: string;
+	}[];
+}): string | undefined {
+	if (!command.variadic) return undefined;
+	const field = command.positionals.at(-1);
+	return command.bodyFlags.find((f) => f.field === field)?.flag;
+}
+
 /** A command found from the words a user typed, and the leftover positionals. */
 export interface ApiMatch {
 	readonly command: ApiCommand;
@@ -630,7 +648,7 @@ export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 					q.required ? `--${q.flag} <value>` : `[--${q.flag} <value>]`,
 				),
 				...command.bodyFlags.map((f) =>
-					f.required
+					f.required && f.flag !== variadicBodyFlag(command)
 						? `--${f.flag} <${bodyFlagValueHint(f)}>`
 						: `[--${f.flag} <${bodyFlagValueHint(f)}>]`,
 				),

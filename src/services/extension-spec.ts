@@ -122,6 +122,35 @@ function bodyFields(
 }
 
 /**
+ * Top-level body property names whose schema is an array (through `$ref`,
+ * `allOf`, `oneOf`, `anyOf`), read from the schema itself rather than the
+ * size-capped documentation tree.
+ */
+function arrayBodyFields(
+	doc: Json,
+	schema: unknown,
+	out: Set<string>,
+	visiting: Set<unknown>,
+): void {
+	if (!isRecord(schema) || visiting.has(schema)) return;
+	visiting.add(schema);
+	if (typeof schema.$ref === "string") {
+		arrayBodyFields(doc, pointer(doc, schema.$ref), out, visiting);
+	}
+	if (isRecord(schema.properties)) {
+		for (const [name, raw] of Object.entries(schema.properties)) {
+			if (deref(doc, raw)?.type === "array") out.add(name);
+		}
+	}
+	for (const key of ["allOf", "oneOf", "anyOf"]) {
+		const list = schema[key];
+		if (Array.isArray(list)) {
+			for (const s of list) arrayBodyFields(doc, s, out, visiting);
+		}
+	}
+}
+
+/**
  * The JSON media entry of a content map that applies to a sent
  * `application/json` body, independent of key order: an exact
  * `application/json` key, then `application/json` with parameters, then
@@ -560,6 +589,8 @@ interface RawOperation {
 	vendorExtensions?: Record<string, unknown>;
 	parameterDocs: ApiParamDoc[];
 	requestBodyFields?: ApiSchemaField[];
+	/** Top-level array fields of the JSON request body (uncapped). */
+	arrayBodyFields: string[];
 	response?: ApiResponseShape;
 }
 
@@ -609,6 +640,10 @@ function collectOperations(doc: Json): RawOperation[] {
 				bodySchema !== undefined
 					? schemaFields(doc, bodySchema, [], 0)
 					: undefined;
+			const arrays = new Set<string>();
+			if (bodySchema !== undefined) {
+				arrayBodyFields(doc, bodySchema, arrays, new Set());
+			}
 			const response = responseShape(doc, op);
 			const vendorExtensions = Object.fromEntries(
 				Object.entries(op).filter(([k]) => k.startsWith("x-")),
@@ -633,6 +668,7 @@ function collectOperations(doc: Json): RawOperation[] {
 				...(Object.keys(vendorExtensions).length > 0 && { vendorExtensions }),
 				parameterDocs,
 				...(requestBodyFields && { requestBodyFields }),
+				arrayBodyFields: [...arrays],
 				...(response && { response }),
 			});
 		}
@@ -694,10 +730,9 @@ function variadicPositional(op: RawOperation): boolean {
 				`${where}[${i}]: the variadic marker "..." is only allowed on the last positional`,
 			);
 		}
-		const field = op.requestBodyFields?.find((f) => f.name === name);
 		if (
 			!op.hasRequestBody ||
-			!field?.type.startsWith("array<") ||
+			!op.arrayBodyFields.includes(name) ||
 			op.pathParams.includes(name) ||
 			op.queryParams.some((q) => q.name === name)
 		) {

@@ -2907,9 +2907,45 @@ describe("extension lifecycle through the CLI", () => {
 			/Usage: c8ctl widgets start batch <issues>\.\.\./,
 		);
 		assert.strictEqual(requests.length, before);
-		// Help shows it as `<issues>...`.
+		// Help shows it as `<issues>...`, with its flag as an alternative:
+		// neither input is required on its own.
 		const help = await ok("help", "widgets", "start", "batch");
 		assert.match(help.stdout, /<issues>\.\.\./);
+		assert.match(help.stdout, /\[--issues <[^>]+>\]/);
+		assert.match(
+			help.stdout,
+			/<issues>\.\.\. \(required unless --issues is given\)/,
+		);
+		assert.match(help.stdout, /--issues <[^>]+> \(or <issues>\.\.\.\)/);
+		assert.doesNotMatch(help.stdout, /--issues <[^>]+> \(required\)/);
+	});
+
+	test("a variadic array field beyond the documented field cap is accepted", async () => {
+		const properties: Record<string, unknown> = {};
+		for (let i = 0; i < 600; i++) properties[`f${i}`] = { type: "string" };
+		properties.issues = STRINGS;
+		servedSpec = widgetSpec(undefined, {
+			"/batches": {
+				post: {
+					operationId: "startBatch",
+					"x-cli": { command: ["start", "batch"], positional: ["issues..."] },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: { type: "object", properties },
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "widgets", "--spec", spec);
+		await ok("widgets", "start", "batch", "a", "b");
+		assert.deepStrictEqual(JSON.parse(requests.at(-1)?.body ?? ""), {
+			issues: ["a", "b"],
+		});
 	});
 
 	test("a variadic positional after fixed ones; non-variadic stays strict", async () => {
