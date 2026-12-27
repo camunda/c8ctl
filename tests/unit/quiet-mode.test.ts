@@ -129,7 +129,7 @@ const INSTANCE_KEY = "2251799813685249";
 
 /**
  * Preload for the CLI subprocess that replaces the browser launcher
- * (`open` / `xdg-open` / `cmd.exe`) with a stub that reports its arguments
+ * (`open` / `xdg-open` / `rundll32.exe`) with a stub that reports its arguments
  * on stderr, so `open` can run its real path without opening a browser.
  */
 const BROWSER_STUB = `data:text/javascript,${encodeURIComponent(`
@@ -139,7 +139,7 @@ import { writeSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 const realSpawn = cp.spawn;
 cp.spawn = (command, args, options) => {
-	if (!["open", "xdg-open", "cmd.exe"].includes(command)) {
+	if (!["open", "xdg-open", "rundll32.exe"].includes(command)) {
 		return realSpawn(command, args, options);
 	}
 	writeSync(2, "BROWSER-STUB " + JSON.stringify(args) + "\\n");

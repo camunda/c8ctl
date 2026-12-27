@@ -486,6 +486,8 @@ describe("auth commands", () => {
 					...process.env,
 					NO_COLOR: "1",
 					C8CTL_DATA_DIR: dataDir,
+					// A CI variable turns every question off.
+					CI: "",
 					// No browser opener here, so only this test follows the URL.
 					PATH: join(dir, "no-bin"),
 				},

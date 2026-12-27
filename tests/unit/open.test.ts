@@ -353,7 +353,7 @@ describe("feedback command", () => {
 				'const { syncBuiltinESMExports } = require("node:module");',
 				"const original = cp.spawn;",
 				"cp.spawn = function (command, ...rest) {",
-				'\tif (["open", "xdg-open", "cmd", "cmd.exe", "start"].includes(String(command).split(/[\\\\/]/).pop().toLowerCase())) {',
+				'\tif (["open", "xdg-open", "cmd", "cmd.exe", "start", "rundll32.exe"].includes(String(command).split(/[\\\\/]/).pop().toLowerCase())) {',
 				`\t\tfs.writeFileSync(${JSON.stringify(marker)}, String(command));`,
 				"\t}",
 				"\treturn original.call(this, command, ...rest);",
