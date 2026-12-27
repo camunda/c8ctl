@@ -105,6 +105,7 @@ export const runCommand = defineCommand(
 		logger.success(
 			"Deployment successful",
 			deployResult.deploymentKey.toString(),
+			{ dataFollows: true },
 		);
 
 		// Create process instance.

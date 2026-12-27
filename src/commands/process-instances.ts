@@ -213,7 +213,9 @@ export const createProcessInstanceCommand = defineCommand(
 
 		if (awaitCompletion) {
 			// When awaitCompletion is true, the API returns the completed process instance with variables
-			logger.success("Process instance completed", result.processInstanceKey);
+			logger.success("Process instance completed", result.processInstanceKey, {
+				dataFollows: true,
+			});
 			logger.json(result);
 		} else {
 			// When awaitCompletion is false, just show the process instance key
@@ -252,7 +254,9 @@ export const awaitProcessInstanceCommand = defineCommand(
 			{},
 		);
 
-		logger.success("Process instance completed", result.processInstanceKey);
+		logger.success("Process instance completed", result.processInstanceKey, {
+			dataFollows: true,
+		});
 		logger.json(result);
 	},
 	{ errorHints: outcomeUnknownHints(CREATE_INSTANCE_OUTCOME_CHECK) },

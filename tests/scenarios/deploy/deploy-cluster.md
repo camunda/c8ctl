@@ -139,14 +139,22 @@ c8 cancel pi {{piKey}}
 cancelled
 ```
 
-### Run in JSON mode reports the key on stderr
+### Run in JSON mode reports the instance key on stdout
 
 ```sh
 c8 run deploy-scenario/order.bpmn --json
 ```
 
-```expect json stderr
-{"status": "success", "message": "Process instance created"}
+```expect json
+{"status": "success", "message": "Process instance created", "key": "{{*}}"}
+```
+
+```expect not-contains
+Deployment successful
+```
+
+```expect contains stderr
+"message":"Deployment successful"
 ```
 
 ### Run reports a rejected deployment
