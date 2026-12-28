@@ -642,7 +642,12 @@ In JSON mode, data goes to stdout; messages, warnings and errors go to stderr. T
 ```bash
 c8 create pi --id=order-process --json
 # {"status":"success","message":"Process instance created","key":"2251799813685249"}
+
+c8 create pi --id=order-process --json --fields key
+# {"key":"2251799813685249"}
 ```
+
+If `--fields` names no field of this record, c8ctl prints the whole record, so the key is not lost.
 
 Commands that print a result of their own, such as `deploy`, `await pi` and `create pi --awaitCompletion`, write only that result to stdout and their success record to stderr. A success record without a key (for example from `complete ut`) goes to stderr.
 

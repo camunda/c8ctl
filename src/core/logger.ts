@@ -370,6 +370,10 @@ export class Logger {
 	 * stderr. Set `dataFollows` when the command prints its data after this
 	 * record: the record then stays on stderr, so that stdout holds one JSON
 	 * document.
+	 *
+	 * `--fields` selects from the record on stdout, but only when it names one
+	 * of its fields: an empty result would lose the key, and a script that
+	 * retries creates a duplicate. Records on stderr are never filtered.
 	 */
 	success(
 		message: string,
@@ -388,7 +392,7 @@ export class Logger {
 				this._writeLog(`✓ ${message}`);
 			}
 		} else if (key !== undefined && !dataFollows) {
-			this._writeLog(JSON.stringify({ status: "success", message, key }));
+			this.json({ status: "success", message, key }, { fields: "preview" });
 		} else {
 			// JSON.stringify leaves out an undefined `key`.
 			this._writeError(JSON.stringify({ status: "success", message, key }));
@@ -505,10 +509,10 @@ export class Logger {
 
 	/**
 	 * Print `data` as JSON, with `--fields` selecting from it. With
-	 * `options.fields` `"preview"` (a dry-run preview, which is a request),
-	 * `--fields` selects only when it names a field of the preview; fields
-	 * meant for the response (`items.key`) leave the preview whole instead
-	 * of emptying it.
+	 * `options.fields` `"preview"` (a dry-run preview, or the success record
+	 * of a created key), `--fields` selects only when it names a field of
+	 * `data`; fields meant for the response (`items.key`) leave `data` whole
+	 * instead of emptying it.
 	 */
 	json(data: unknown, options: { fields?: "preview" } = {}): void {
 		const fields =

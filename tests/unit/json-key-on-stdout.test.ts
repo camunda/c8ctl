@@ -197,6 +197,61 @@ describe("JSON mode: a created key is on stdout, in one JSON document", () => {
 		}
 	}
 
+	const created = {
+		status: "success",
+		message: "Process instance created",
+		key: INSTANCE_KEY,
+	};
+	const fieldCases = [
+		{ fields: "key", expected: { key: INSTANCE_KEY } },
+		{ fields: "KEY", expected: { key: INSTANCE_KEY } },
+		{ fields: "status", expected: { status: "success" } },
+		// Never `{}`: a script would take the create for failed and retry it.
+		{ fields: "processInstanceKey", expected: created },
+	];
+	for (const { name, args } of cases.filter(({ name }) =>
+		["create pi", "run"].includes(name),
+	)) {
+		for (const { fields, expected } of fieldCases) {
+			test(`${name} --fields ${fields}`, async () => {
+				const result = await run(...args(), "--fields", fields);
+				assert.strictEqual(result.status, 0, result.stderr);
+				assert.deepStrictEqual(JSON.parse(result.stdout), expected);
+				if (name === "run") {
+					// The deployment's record (dataFollows) stays whole on stderr.
+					assert.match(
+						result.stderr,
+						new RegExp(
+							`"status":"success","message":"Deployment successful","key":"${DEPLOYMENT_KEY}"`,
+						),
+					);
+				}
+			});
+		}
+	}
+
+	test("create pi --awaitCompletion --fields filters the result, not the record on stderr", async () => {
+		const result = await run(
+			"create",
+			"pi",
+			"--id",
+			"main",
+			"--awaitCompletion",
+			"--fields",
+			"processInstanceKey",
+		);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.deepStrictEqual(JSON.parse(result.stdout), {
+			processInstanceKey: INSTANCE_KEY,
+		});
+		assert.match(
+			result.stderr,
+			new RegExp(
+				`"status":"success","message":"Process instance completed","key":"${INSTANCE_KEY}"`,
+			),
+		);
+	});
+
 	test("deploy keeps its confirmation, with the deployment key, on stderr", async () => {
 		const result = await run("deploy", bpmn);
 		assert.match(
