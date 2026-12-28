@@ -65,6 +65,17 @@ c8ctl list pd --fields Key,processDefinitionId,name | jq .
 
 Use this to reduce context window size when parsing output programmatically.
 
+In JSON mode it also filters any success record with a key on stdout, for
+example from `create pi`, `run`, batch `migrate pi` or `upgrade plugin`:
+
+```sh
+c8ctl create pi --id main --json --fields key   # {"key":"2251799813685249"}
+```
+
+If `--fields` names no field of that record (`status`, `message`, `key`), the
+whole record is printed, so the key is not lost. If it names some of them but not
+`key`, only those are printed. Success records on stderr are not filtered.
+
 ### `--dry-run`
 
 Preview the API request without executing it. Supported by most commands.

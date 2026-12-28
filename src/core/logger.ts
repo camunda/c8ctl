@@ -370,6 +370,10 @@ export class Logger {
 	 * stderr. Set `dataFollows` when the command prints its data after this
 	 * record: the record then stays on stderr, so that stdout holds one JSON
 	 * document.
+	 *
+	 * `--fields` selects from the record on stdout, but only when it names one
+	 * of its fields: an empty result would lose the key, and a script that
+	 * retries creates a duplicate. Records on stderr are never filtered.
 	 */
 	success(
 		message: string,
@@ -388,7 +392,15 @@ export class Logger {
 				this._writeLog(`✓ ${message}`);
 			}
 		} else if (key !== undefined && !dataFollows) {
-			this._writeLog(JSON.stringify({ status: "success", message, key }));
+			const record = { status: "success", message, key };
+			// The record is flat, so a dotted path (`status.detail`) names none
+			// of its fields. Drop such paths first: filterObjectFields ignores
+			// punctuation and would match `sta.tus` to `status`.
+			const names = (c8ctl.fields ?? []).filter((f) => !f.includes("."));
+			const selected = filterObjectFields(record, names);
+			this._writeLog(
+				JSON.stringify(Object.keys(selected).length > 0 ? selected : record),
+			);
 		} else {
 			// JSON.stringify leaves out an undefined `key`.
 			this._writeError(JSON.stringify({ status: "success", message, key }));

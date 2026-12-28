@@ -98,6 +98,34 @@ c8 create pi --id simple-process --json
 "status":"success"
 ```
 
+### create pi --json --fields key prints only the new key
+
+```sh
+c8 create pi --id simple-process --json --fields KEY
+```
+
+```expect json
+{"key": "{{*}}"}
+```
+
+```expect not-contains
+"status"
+```
+
+```expect not-contains
+"message"
+```
+
+### create pi --json keeps the key when --fields matches nothing
+
+```sh
+c8 create pi --id simple-process --json --fields processInstanceKey
+```
+
+```expect json
+{"status": "success", "message": "Process instance created", "key": "{{*}}"}
+```
+
 ### create pi --awaitCompletion waits and prints the result
 
 ```sh

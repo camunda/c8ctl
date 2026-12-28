@@ -36,6 +36,7 @@ describe("Logger Module", () => {
 		console.log = originalLog;
 		console.error = originalError;
 		c8ctl.quiet = undefined;
+		c8ctl.fields = undefined;
 		c8ctl.activeProfile = undefined;
 		c8ctl.resolvedBaseUrl = undefined;
 	});
@@ -340,6 +341,67 @@ describe("Logger Module", () => {
 			assert.deepStrictEqual(consoleErrorSpy, [
 				'{"status":"success","message":"Deployed","key":123456}',
 			]);
+		});
+
+		describe("--fields on a success record in JSON mode", () => {
+			const whole = '{"status":"success","message":"Created","key":"3"}';
+			const cases: readonly [name: string, fields: string[], out: string][] = [
+				["a matching field", ["key"], '{"key":"3"}'],
+				[
+					"a different case",
+					["KEY", "Status"],
+					'{"status":"success","key":"3"}',
+				],
+				["fields without the key", ["status"], '{"status":"success"}'],
+				["a known and an unknown field", ["key", "nope"], '{"key":"3"}'],
+				["no matching field", ["processInstanceKey"], whole],
+				["no matching dotted field", ["items.key"], whole],
+				// The record is flat, so a path into one of its fields names nothing.
+				["a dotted path into status", ["status.detail"], whole],
+				["a dotted path into the key", ["key.value"], whole],
+				// Matching ignores punctuation, but a dot is a path, not punctuation.
+				["a dotted path that spells status", ["sta.tus"], whole],
+				["a dotted path that spells the key", ["k.ey"], whole],
+				["a field and a dotted path", ["key", "status.detail"], '{"key":"3"}'],
+				["an empty list", [], whole],
+			];
+			for (const quiet of [false, true]) {
+				for (const [name, fields, out] of cases) {
+					test(`${name}${quiet ? " with --quiet" : ""}`, () => {
+						c8ctl.outputMode = "json";
+						c8ctl.quiet = quiet;
+						c8ctl.fields = fields;
+						new Logger().success("Created", "3");
+
+						assert.deepStrictEqual(consoleLogSpy, [out]);
+						assert.deepStrictEqual(consoleErrorSpy, []);
+					});
+				}
+			}
+
+			test("records on stderr stay whole", () => {
+				c8ctl.outputMode = "json";
+				c8ctl.fields = ["key"];
+				const logger = new Logger();
+				logger.success("Created", "3", { dataFollows: true });
+				logger.success("Done");
+
+				assert.deepStrictEqual(consoleLogSpy, []);
+				assert.deepStrictEqual(consoleErrorSpy, [
+					whole,
+					'{"status":"success","message":"Done"}',
+				]);
+			});
+
+			test("text mode ignores --fields", () => {
+				c8ctl.fields = ["status"];
+				const logger = new Logger();
+				logger.success("Created", "3");
+				c8ctl.quiet = true;
+				logger.success("Created", "3");
+
+				assert.deepStrictEqual(consoleLogSpy, ["✓ Created [Key: 3]", "3"]);
+			});
 		});
 
 		test("dataFollows does not change text mode", () => {

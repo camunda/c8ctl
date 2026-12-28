@@ -196,6 +196,19 @@ describe("CLI behavioural: help (JSON mode)", () => {
 		);
 	});
 
+	test("--fields scope covers every success record with a key on stdout", async () => {
+		const result = await c8("help", "--json");
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		const flags: { name: string; appliesTo?: string }[] = JSON.parse(
+			result.stdout,
+		).flags;
+		const appliesTo = flags.find((f) => f.name === "--fields")?.appliesTo ?? "";
+		assert.match(appliesTo, /\blist\/search\/get\b/);
+		// The rule is general: commands are only examples of it.
+		assert.match(appliesTo, /\bany success record with a key on stdout\b/);
+		assert.match(appliesTo, /\be\.g\. create pi, run, upgrade plugin\b/);
+	});
+
 	test("command-specific help exits 0 and includes the verb", async () => {
 		const result = await c8("help", "list");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
