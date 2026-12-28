@@ -362,7 +362,8 @@ export const GLOBAL_FLAGS = {
 		description: "Comma-separated list of fields to display",
 		agentDescription:
 			"Comma-separated list of output fields to include.\nReduces context window size when parsing output.\nExample: c8ctl list pi --fields Key,State,processDefinitionId\nCase-insensitive.",
-		agentAppliesTo: "all list/search/get commands",
+		agentAppliesTo:
+			"all list/search/get commands; in JSON mode also the success record on stdout of create pi, run, and batch migrate pi / modify pi",
 	},
 	json: {
 		type: "boolean",

@@ -196,6 +196,24 @@ describe("CLI behavioural: help (JSON mode)", () => {
 		);
 	});
 
+	test("--fields scope names the commands whose success record it filters", async () => {
+		const result = await c8("help", "--json");
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		const flags: { name: string; appliesTo?: string }[] = JSON.parse(
+			result.stdout,
+		).flags;
+		const appliesTo = flags.find((f) => f.name === "--fields")?.appliesTo ?? "";
+		for (const scope of [
+			"list/search/get",
+			"create pi",
+			"run",
+			"migrate pi",
+			"modify pi",
+		]) {
+			assert.match(appliesTo, new RegExp(`\\b${scope}\\b`));
+		}
+	});
+
 	test("command-specific help exits 0 and includes the verb", async () => {
 		const result = await c8("help", "list");
 		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
