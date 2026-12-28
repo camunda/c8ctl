@@ -806,7 +806,23 @@ describe("Passthrough plugin contract (#366)", () => {
 				lines.length > 0,
 				`expected at least one fish completion line for --${nonGlobalFlag}`,
 			);
+			// A flag-aware plugin may declare the same name (`feel` does). Its
+			// line is limited to that plugin's own verb, so it cannot show up
+			// after a passthrough verb and needs no further guard.
+			const ownVerb = /-n '__c8ctl_verb_in ([^']*)'/;
+			const coreLines = lines.filter((l) => !ownVerb.test(l));
+			assert.ok(
+				coreLines.length > 0,
+				`expected a core fish completion line for --${nonGlobalFlag}`,
+			);
 			for (const line of lines) {
+				const verbs = ownVerb.exec(line)?.[1].split(" ");
+				assert.ok(
+					!verbs?.includes("pass-through-cmd"),
+					`a passthrough verb must not get --${nonGlobalFlag}. line was: ${line}`,
+				);
+			}
+			for (const line of coreLines) {
 				assert.ok(
 					// The guard lists every passthrough verb — the bundled `cluster`
 					// plugin is one too — so assert membership, not position.
