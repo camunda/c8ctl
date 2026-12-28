@@ -637,6 +637,15 @@ These commands save the output preference. Use `--json` to select JSON for one i
 
 For scripts that invoke multiple commands, set `C8CTL_OUTPUT_MODE=json` in their environment rather than adding `--json` to every invocation. `C8CTL_OUTPUT_MODE=text` also allows a temporary text override when the saved preference is JSON, without changing session state. An explicit `--json` flag takes precedence over the environment override, which takes precedence over the saved preference.
 
+In JSON mode, data goes to stdout; messages, warnings and errors go to stderr. The key of a created resource is data, so `create pi` and `run` write their success record to stdout:
+
+```bash
+c8 create pi --id=order-process --json
+# {"status":"success","message":"Process instance created","key":"2251799813685249"}
+```
+
+Commands that print a result of their own, such as `deploy`, `await pi` and `create pi --awaitCompletion`, write only that result to stdout and their success record to stderr. A success record without a key (for example from `complete ut`) goes to stderr.
+
 ### Version output
 
 `c8 --version` (or `c8 -v`) always writes its result to stdout and exits `0`:

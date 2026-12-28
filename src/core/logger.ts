@@ -365,8 +365,17 @@ export class Logger {
 	 * Success confirmation. Hidden by `--quiet`, except that a `key` is
 	 * data (e.g. a new process instance's key): quiet text mode prints it
 	 * bare on stdout, and JSON mode keeps the record, which carries it.
+	 *
+	 * In JSON mode a record with a `key` goes to stdout and one without to
+	 * stderr. Set `dataFollows` when the command prints its data after this
+	 * record: the record then stays on stderr, so that stdout holds one JSON
+	 * document.
 	 */
-	success(message: string, key?: string | number): void {
+	success(
+		message: string,
+		key?: string | number,
+		{ dataFollows = false }: { dataFollows?: boolean } = {},
+	): void {
 		if (c8ctl.quiet && key === undefined) return;
 		if (c8ctl.quiet && this.mode === "text") {
 			this._writeLog(String(key));
@@ -378,12 +387,11 @@ export class Logger {
 			} else {
 				this._writeLog(`✓ ${message}`);
 			}
+		} else if (key !== undefined && !dataFollows) {
+			this._writeLog(JSON.stringify({ status: "success", message, key }));
 		} else {
-			if (key !== undefined) {
-				this._writeError(JSON.stringify({ status: "success", message, key }));
-			} else {
-				this._writeError(JSON.stringify({ status: "success", message }));
-			}
+			// JSON.stringify leaves out an undefined `key`.
+			this._writeError(JSON.stringify({ status: "success", message, key }));
 		}
 	}
 

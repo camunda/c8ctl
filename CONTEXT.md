@@ -26,6 +26,10 @@ c8ctl help          # get structured JSON command reference
 - `c8ctl output text` → human-readable table output
 - In JSON mode: operational messages (info/warn/success/error) go to **stderr**;
   data output goes to **stdout**
+- The key of a created resource is data: `create pi --json` and `run --json` write
+  `{"status":"success","message":…,"key":…}` to **stdout**. `deploy`, `await pi` and
+  `create pi --awaitCompletion` print their result as JSON there instead, and their
+  success record goes to stderr
 - `c8ctl --version` (or `-v`) always writes its result to **stdout**: `c8ctl v<version>` in text mode, or `{"status":"info","message":"c8ctl v<version>"}` in JSON mode. It exits 0, ignores `--fields`, and does not change the saved preference.
 - Exit code 1 + JSON error on stderr on failure
 

@@ -84,6 +84,20 @@ c8 create pi --processDefinitionId simple-process --startElementId Activity_17s7
 ✓ Process instance created [Key: {{*}}]
 ```
 
+### create pi --json prints the new key on stdout
+
+```sh
+c8 create pi --id simple-process --json
+```
+
+```expect json
+{"status": "success", "message": "Process instance created", "key": "{{*}}"}
+```
+
+```expect not-contains stderr
+"status":"success"
+```
+
 ### create pi --awaitCompletion waits and prints the result
 
 ```sh

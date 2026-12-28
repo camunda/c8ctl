@@ -351,6 +351,7 @@ export async function deployResources(
 		logger.success(
 			"Deployment successful",
 			result.deployment.deploymentKey.toString(),
+			{ dataFollows: true },
 		);
 	}
 

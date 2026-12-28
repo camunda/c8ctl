@@ -91,9 +91,9 @@ function field(value: unknown, name: string): unknown {
 		: undefined;
 }
 
-/** The created key from the JSON success line on stderr. */
-function createdKey(stderr: string): string | undefined {
-	for (const line of stderr.split("\n").filter(Boolean)) {
+/** The created key from the JSON success line on stdout. */
+function createdKey(stdout: string): string | undefined {
+	for (const line of stdout.split("\n").filter(Boolean)) {
 		try {
 			const data: unknown = JSON.parse(line);
 			if (field(data, "status") === "success" && field(data, "key")) {
@@ -155,8 +155,8 @@ async function completeUserTask(piKey: string): Promise<void> {
 async function startActiveInstance(processId: string): Promise<string> {
 	const created = await cli("create", "pi", `--id=${processId}`);
 	assert.strictEqual(created.status, 0, created.stderr);
-	const piKey = createdKey(created.stderr);
-	assert.ok(piKey, `no instance key in: ${created.stderr}`);
+	const piKey = createdKey(created.stdout);
+	assert.ok(piKey, `no instance key in: ${created.stdout}`);
 	const active = await pollUntil(
 		async () => (await processInstanceState(piKey)) === "ACTIVE",
 		POLL_TIMEOUT_MS,
