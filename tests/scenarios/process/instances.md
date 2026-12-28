@@ -112,6 +112,10 @@ c8 create pi --id simple-process --json --fields KEY
 "status"
 ```
 
+```expect not-contains
+"message"
+```
+
 ### create pi --json keeps the key when --fields matches nothing
 
 ```sh

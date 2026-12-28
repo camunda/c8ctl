@@ -625,7 +625,7 @@ c8 output json
 c8 list pi --fields Key,State,processDefinitionId | jq .
 ```
 
-In JSON mode, `--fields` also filters the success record that carries a created key: `c8 create pi --id=order-process --json --fields key` prints `{"key":"2251799813685249"}`. If `--fields` names no field of that record, c8ctl prints the whole record.
+In JSON mode, `--fields` also filters a success record with a created key that goes to stdout: `c8 create pi --id=order-process --json --fields key` prints `{"key":"2251799813685249"}`. If `--fields` names no field of that record, c8ctl prints the whole record. Success records on stderr, such as the one from `create pi --awaitCompletion`, are not filtered.
 
 ### Preview requests with `--dry-run`
 
