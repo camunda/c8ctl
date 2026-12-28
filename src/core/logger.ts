@@ -394,8 +394,10 @@ export class Logger {
 		} else if (key !== undefined && !dataFollows) {
 			const record = { status: "success", message, key };
 			// The record is flat, so a dotted path (`status.detail`) names none
-			// of its fields.
-			const selected = filterObjectFields(record, c8ctl.fields ?? []);
+			// of its fields. Drop such paths first: filterObjectFields ignores
+			// punctuation and would match `sta.tus` to `status`.
+			const names = (c8ctl.fields ?? []).filter((f) => !f.includes("."));
+			const selected = filterObjectFields(record, names);
 			this._writeLog(
 				JSON.stringify(Object.keys(selected).length > 0 ? selected : record),
 			);

@@ -209,6 +209,7 @@ describe("JSON mode: a created key is on stdout, in one JSON document", () => {
 		// Never `{}`: a script would take the create for failed and retry it.
 		{ fields: "processInstanceKey", expected: created },
 		{ fields: "status.detail", expected: created },
+		{ fields: "sta.tus", expected: created },
 	];
 	for (const { name, args } of cases.filter(({ name }) =>
 		["create pi", "run"].includes(name),

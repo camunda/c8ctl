@@ -359,6 +359,9 @@ describe("Logger Module", () => {
 				// The record is flat, so a path into one of its fields names nothing.
 				["a dotted path into status", ["status.detail"], whole],
 				["a dotted path into the key", ["key.value"], whole],
+				// Matching ignores punctuation, but a dot is a path, not punctuation.
+				["a dotted path that spells status", ["sta.tus"], whole],
+				["a dotted path that spells the key", ["k.ey"], whole],
 				["a field and a dotted path", ["key", "status.detail"], '{"key":"3"}'],
 				["an empty list", [], whole],
 			];
