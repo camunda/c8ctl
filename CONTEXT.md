@@ -65,8 +65,8 @@ c8ctl list pd --fields Key,processDefinitionId,name | jq .
 
 Use this to reduce context window size when parsing output programmatically.
 
-In JSON mode it also filters the success record that carries a created key on
-stdout (`create pi`, `run`, batch `migrate pi` and `modify pi`):
+In JSON mode it also filters any success record with a key on stdout, for
+example from `create pi`, `run`, batch `migrate pi` or `upgrade plugin`:
 
 ```sh
 c8ctl create pi --id main --json --fields key   # {"key":"2251799813685249"}
