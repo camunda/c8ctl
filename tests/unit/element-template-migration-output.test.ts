@@ -562,6 +562,13 @@ describe("renderReportText", () => {
 						valueChange: { from: "4", to: "5" },
 						source: "map",
 					},
+					{
+						from: input("g", "G"),
+						to: input("h", "H"),
+						value: "7",
+						valueChange: { from: "6", to: "7" },
+						source: "updatePath",
+					},
 				],
 			}),
 		);
@@ -570,6 +577,7 @@ describe("renderReportText", () => {
 		assert.match(text, /\+ C +3 +fixed by template/);
 		assert.match(text, /~ D +x → y +template default/);
 		assert.match(text, /~ F +4 → 5 +--map/);
+		assert.match(text, /~ H +6 → 7 +set by update path/);
 	});
 
 	test("a moved value says where it came from, and nothing when label and group are unchanged", () => {
@@ -856,6 +864,10 @@ describe("renderReportText", () => {
 		assert.match(
 			render(report(), { recipe: "embedded" }),
 			/\n {2}recipe: embedded in new\n/,
+		);
+		assert.match(
+			render(report(), { recipe: "updatePaths" }),
+			/\n {2}migration: updatePaths in new\n/,
 		);
 		assert.match(
 			render(report({ usedRecipe: false }), { recipe: "none" }),
