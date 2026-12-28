@@ -10,6 +10,8 @@
  */
 
 import { execFile as execFileCb, spawn } from "node:child_process";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 
 // Strict allowlist of binaries this test utility is permitted to invoke.
 // The exact current Node executable is allowed so tests can run with a
@@ -172,7 +174,190 @@ function timeoutNote(
 /** Grace between each step of the post-deadline kill escalation. */
 const SETTLE_GRACE_MS = 5_000;
 
+/**
+ * Windows NTSTATUS `STATUS_PRIVILEGED_INSTRUCTION` (0xC0000096) as an exit
+ * code: the Node process itself crashed natively. On the Windows CI runners
+ * a child occasionally dies this way at start-up, ~250 ms in and before it
+ * writes anything. No JavaScript bug produces this code, so it is a
+ * host fault, not behaviour of the command under test.
+ */
+export const WINDOWS_NATIVE_START_CRASH = 0xc0000096;
+
+/** Attempts for a child that never started (see {@link neverStarted}). */
+export const START_ATTEMPTS = 3;
+
+/**
+ * Longest run that still counts as a start-up crash. Empty output alone does
+ * not prove the command did nothing (some commands send a request before they
+ * print), so a crash is only replayed when it came too early for the CLI to
+ * have loaded and reached the cluster; a later one is reported as is.
+ */
+export const START_CRASH_WINDOW_MS = 1_000;
+
+/**
+ * Whether the child crashed natively before producing anything: the
+ * {@link WINDOWS_NATIVE_START_CRASH} exit with no output and no timeout.
+ * A CLI failure always exits 1 with a message, so retrying this case
+ * cannot hide a bug in the command under test.
+ */
+export function neverStarted(
+	result: Pick<SpawnResult, "status" | "stdout" | "stderr" | "timedOut">,
+	elapsedMs: number,
+): boolean {
+	return (
+		elapsedMs < START_CRASH_WINDOW_MS &&
+		result.status === WINDOWS_NATIVE_START_CRASH &&
+		!result.timedOut &&
+		result.stdout === "" &&
+		result.stderr === ""
+	);
+}
+
+/**
+ * Whether the child died abnormally: killed by a signal the helper did not
+ * send on timeout, or an exit status no program returns on its own (a Windows
+ * NTSTATUS crash code such as 0xC0000005 or {@link WINDOWS_NATIVE_START_CRASH}).
+ * The cause of such a death is unknown to the helper; it only reports it.
+ */
+export function diedAbnormally(
+	result: Pick<SpawnResult, "status" | "signal" | "timedOut">,
+): boolean {
+	if (result.timedOut) return false;
+	if (result.signal !== null) return true;
+	return result.status !== null && (result.status < 0 || result.status > 255);
+}
+
+function hexStatus(status: number | null): string {
+	return status === null
+		? "null"
+		: `${status} (0x${(status >>> 0).toString(16).toUpperCase()})`;
+}
+
+/**
+ * Note appended to stderr when the child died abnormally (see
+ * {@link diedAbnormally}), so an exit-status assertion that prints stderr shows
+ * the signal, exit status and elapsed time next to the child's full stderr.
+ */
+export function abnormalExitNote(
+	result: Pick<SpawnResult, "status" | "signal">,
+	elapsedMs: number,
+	commandLine: string,
+): string {
+	return `\n[spawn helper] child died abnormally: signal=${result.signal ?? "null"} status=${hexStatus(result.status)} elapsed=${Math.round(elapsedMs)} ms (stderr above is complete): ${commandLine}\n`;
+}
+
+/**
+ * Describes a result for an assertion message: signal, exit status, timeout
+ * and the child's full stderr. Pass it as the message of an exit-status
+ * assertion so a failure shows what ended the child.
+ */
+export function describeExit(result: SpawnResult): string {
+	return `signal=${result.signal ?? "null"} status=${hexStatus(result.status)} timedOut=${result.timedOut}\nstderr:\n${result.stderr}`;
+}
+
+/**
+ * Directory for crash evidence, set in CI (`C8CTL_CRASH_DIAGNOSTICS_DIR`) and
+ * uploaded as an artifact. Unset locally: nothing is written.
+ */
+function crashDiagnosticsDir(): string | undefined {
+	const dir = process.env.C8CTL_CRASH_DIAGNOSTICS_DIR;
+	return dir === undefined || dir === "" ? undefined : dir;
+}
+
+/**
+ * Records a start-up crash that {@link retryNeverStarted} is about to retry,
+ * so a recurrence is visible even when a retry passes: a line on this
+ * process's stderr and, in CI, a JSON line in `start-crashes.jsonl` under
+ * the crash diagnostics directory.
+ */
+export function recordRetriedStartCrash(
+	result: SpawnResult,
+	elapsedMs: number,
+	attempt: number,
+	commandLine: string,
+): void {
+	const entry = {
+		time: new Date().toISOString(),
+		attempt,
+		status: hexStatus(result.status),
+		signal: result.signal,
+		elapsedMs: Math.round(elapsedMs),
+		command: commandLine,
+		pid: process.pid,
+		node: process.version,
+		platform: process.platform,
+	};
+	process.stderr.write(
+		`[spawn helper] retrying start-up crash: ${JSON.stringify(entry)}\n`,
+	);
+	const dir = crashDiagnosticsDir();
+	if (dir === undefined) return;
+	try {
+		mkdirSync(dir, { recursive: true });
+		appendFileSync(
+			join(dir, "start-crashes.jsonl"),
+			`${JSON.stringify(entry)}\n`,
+		);
+	} catch (err) {
+		process.stderr.write(
+			`[spawn helper] could not record start-up crash: ${String(err)}\n`,
+		);
+	}
+}
+
 export async function asyncSpawn(
+	command: string,
+	args: string[],
+	options?: SpawnOptions,
+): Promise<SpawnResult> {
+	const commandLine = [command, ...args].join(" ");
+	let lastElapsedMs = 0;
+	const result = await retryNeverStarted(
+		async () => {
+			const started = performance.now();
+			const once = await asyncSpawnOnce(command, args, options);
+			lastElapsedMs = performance.now() - started;
+			return once;
+		},
+		undefined,
+		(retried, elapsedMs, attempt) =>
+			recordRetriedStartCrash(retried, elapsedMs, attempt, commandLine),
+	);
+	return diedAbnormally(result)
+		? {
+				...result,
+				stderr:
+					result.stderr + abnormalExitNote(result, lastElapsedMs, commandLine),
+			}
+		: result;
+}
+
+/**
+ * Runs `spawnOnce` again while its result is a child that never started, up
+ * to {@link START_ATTEMPTS} runs, and returns the last result. `onRetry`
+ * is called for each crash that is retried, so it can be recorded.
+ */
+export async function retryNeverStarted(
+	spawnOnce: () => Promise<SpawnResult>,
+	now: () => number = performance.now.bind(performance),
+	onRetry: (
+		result: SpawnResult,
+		elapsedMs: number,
+		attempt: number,
+	) => void = () => {},
+): Promise<SpawnResult> {
+	for (let attempt = 1; ; attempt++) {
+		const started = now();
+		const result = await spawnOnce();
+		const elapsedMs = now() - started;
+		if (attempt >= START_ATTEMPTS || !neverStarted(result, elapsedMs)) {
+			return result;
+		}
+		onRetry(result, elapsedMs, attempt);
+	}
+}
+
+async function asyncSpawnOnce(
 	command: string,
 	args: string[],
 	options?: SpawnOptions,
@@ -288,6 +473,7 @@ export async function asyncSpawnWithStdin(
 ): Promise<SpawnResult> {
 	const env = resolveSpawnEnv(options);
 	validateSpawnInputs(command, args, { ...options, env });
+	const started = performance.now();
 	const child = spawn(command, args, {
 		stdio: ["pipe", "pipe", "pipe"],
 		cwd: options?.cwd,
@@ -358,5 +544,13 @@ export async function asyncSpawnWithStdin(
 		);
 	}
 
-	return { stdout, stderr, status: code, signal, timedOut };
+	const result = { stdout, stderr, status: code, signal, timedOut };
+	if (diedAbnormally(result)) {
+		result.stderr += abnormalExitNote(
+			result,
+			performance.now() - started,
+			[command, ...args].join(" "),
+		);
+	}
+	return result;
 }

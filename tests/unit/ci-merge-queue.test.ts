@@ -114,6 +114,8 @@ describe("CI: pull requests on Linux unless platform-sensitive, merge queue on e
 	test("a pull request that changes platform-sensitive code runs every OS", () => {
 		for (const file of [
 			"default-plugins/cluster/c8ctl-plugin.js",
+			"src/index.ts",
+			"src/cli.ts",
 			"src/utils/shared/npm-exec.ts",
 			"src/framework/plugins/plugin-loader.ts",
 			"scripts/run-unit-tests.ts",
@@ -126,6 +128,9 @@ describe("CI: pull requests on Linux unless platform-sensitive, merge queue on e
 			"tests/unit/open-error-paths.test.ts",
 			"tests/unit/c8ignore-parity.test.ts",
 			"tests/unit/c8ignore.test.ts",
+			"tests/unit/c8ignore-nested-posix.test.ts",
+			"tests/unit/deploy-resources-brace-bound.test.ts",
+			"tests/unit/deploy-resources-cross-os.test.ts",
 		]) {
 			assert.deepStrictEqual(
 				selectUnitOses({

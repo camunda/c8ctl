@@ -8,24 +8,23 @@
 
 import { createHash } from "node:crypto";
 import { extname } from "node:path";
-import {
-	type CamundaClient,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
 	type C8ctlContext,
 	C8ctlError,
 	cancelledError,
-	causeChainNeedsRedaction,
 	classifyClusterError,
 	clusterErrorCode,
 	connect,
 	emit,
 	isRecord,
+	outcomeUnknownOf,
 	problemOf,
+	redactError,
 	redactProblem,
-	redactSecretText,
+	redactText,
 	type Target,
+	TenantId,
 	throwIfCancelled,
 	tokenFetchFailureOf,
 	withAbort,
@@ -226,7 +225,7 @@ export async function serverSupportsExtensions(
 	input: { target: Target },
 	ctx: C8ctlContext = {},
 ): Promise<boolean> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	return checkServerSupportsExtensions(
 		client,
 		(message) => emit(ctx, { type: "warning", message }),
@@ -254,7 +253,7 @@ export async function deploy(
 	const notify = notifier(ctx);
 	const warn = (message: string) => emit(ctx, { type: "warning", message });
 
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const tenantId = input.tenantId ?? defaultTenantId ?? "<default>";
 
 	let plan = hostOptions.plan;
@@ -535,7 +534,8 @@ function classifyDeploymentError(
 	resolvedPaths: string[],
 ): C8ctlError {
 	// The deployment never reached the cluster: report the token error as is.
-	if (tokenFetchFailureOf(error)) return classifyClusterError(error);
+	if (!outcomeUnknownOf(error) && tokenFetchFailureOf(error))
+		return classifyClusterError(error);
 	// A base URL with userinfo or one fetch cannot parse: the cluster error
 	// mapping reports it without the URL (it carries the password).
 	const generic = classifyClusterError(error);
@@ -554,25 +554,11 @@ function classifyDeploymentError(
 				(error instanceof Error && error.message ? error.message : undefined) ??
 				(typeof raw.message === "string" ? raw.message : undefined) ??
 				"Deployment request failed");
-	const message = redactSecretText(rawMessage);
-	// Keep the original error as the cause only when nothing was redacted:
-	// its message and stack would carry the credentials.
-	const originalMessage =
-		error instanceof Error
-			? error.message
-			: typeof raw.message === "string"
-				? raw.message
-				: undefined;
-	const changed =
-		message !== rawMessage ||
-		(originalMessage !== undefined &&
-			redactSecretText(originalMessage) !== originalMessage) ||
-		causeChainNeedsRedaction(error) ||
-		(rawProblem !== undefined &&
-			JSON.stringify(problem) !== JSON.stringify(rawProblem));
+	const message = redactText(rawMessage);
 
 	return new C8ctlError(code, message, {
-		...(changed ? {} : { cause: error }),
+		// An allow-listed, redacted copy: never the original error.
+		cause: redactError(error),
 		...(problem ? { problem } : {}),
 		details: {
 			attempted: resources.map((r) => ({
@@ -581,6 +567,7 @@ function classifyDeploymentError(
 				bytes: r.content.byteLength,
 			})),
 			resolvedPaths,
+			...outcomeUnknownOf(error),
 		},
 	});
 }

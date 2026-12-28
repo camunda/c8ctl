@@ -4,7 +4,7 @@
 
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
-import { clientCall, connect, sendClientCall } from "../core/index.ts";
+import { callOperation } from "./operations.ts";
 import {
 	type SearchUserTasksInput,
 	searchUserTasks,
@@ -17,7 +17,7 @@ type UserTask = Awaited<ReturnType<CamundaClient["getUserTask"]>>;
  * `list user-task` takes the same filters as `search user-task`, plus `all`.
  */
 export interface ListUserTasksInput extends SearchUserTasksInput {
-	/** Task state. Default: `CREATED`, unless `all` is set. */
+	/** Task state. Default: `CREATED`, unless `all` is set; `any` removes the state filter. */
 	state?: string;
 	/** Include tasks in every state (no default state filter). */
 	all?: boolean;
@@ -26,6 +26,8 @@ export interface ListUserTasksInput extends SearchUserTasksInput {
 /** By default, exclude COMPLETED tasks unless `all` is set. */
 function withDefaultState(input: ListUserTasksInput): SearchUserTasksInput {
 	const { all, ...rest } = input;
+	if (input.state?.toLowerCase() === "any")
+		return { ...rest, state: undefined };
 	return { ...rest, state: input.state || (all ? undefined : "CREATED") };
 }
 
@@ -49,19 +51,21 @@ export interface CompleteUserTaskInput {
 	variables?: Record<string, unknown>;
 }
 
-/** The request `completeUserTask` sends. */
-export function completeUserTaskRequest(input: CompleteUserTaskInput) {
-	return clientCall("completeUserTask", {
-		userTaskKey: input.userTaskKey,
-		...(input.variables !== undefined && { variables: input.variables }),
-	});
-}
-
+/** Alias of the generated `completeUserTask` operation (`callOperation`). */
 export async function completeUserTask(
 	input: CompleteUserTaskInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ userTaskKey: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, completeUserTaskRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "completeUserTask",
+			input: {
+				userTaskKey: input.userTaskKey,
+				...(input.variables !== undefined && { variables: input.variables }),
+			},
+		},
+		ctx,
+	);
 	return { userTaskKey: input.userTaskKey };
 }

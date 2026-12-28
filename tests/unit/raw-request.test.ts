@@ -7,13 +7,12 @@
 
 import assert from "node:assert";
 import { describe, test } from "node:test";
-import { C8ctlError } from "../../src/core/index.ts";
 import {
-	rawRequest,
-	rawResponse,
-	redactUrl,
-	redactUrls,
-} from "../../src/services/raw-request.ts";
+	C8ctlError,
+	redactRequestUrl as redactUrl,
+	redactText as redactUrls,
+} from "../../src/core/index.ts";
+import { rawRequest, rawResponse } from "../../src/services/raw-request.ts";
 
 interface Call {
 	url: string;
@@ -648,12 +647,13 @@ describe("redactUrl / redactUrls: robust userinfo redaction", () => {
 		assert.ok(out.includes("@host.example"), out);
 	});
 
-	test("a semicolon-separated list keeps hosts and masks every userinfo", () => {
+	test("a semicolon-separated list masks every userinfo", () => {
+		// Fail closed: the first password may run on to the last `@`, so
+		// the hosts before it are masked too; the later ones stay.
 		const out = redactUrls(
 			"https://a:s1@h1.example;https://c:s2;x@h2.example/p;https://h3.example",
 		);
 		assert.ok(!/s1|s2/.test(out), out);
-		assert.ok(out.includes("h1.example"), out);
 		assert.ok(out.includes("h2.example"), out);
 		assert.ok(out.includes("https://h3.example"), out);
 	});
@@ -677,13 +677,20 @@ describe("redactUrl / redactUrls: robust userinfo redaction", () => {
 		);
 	});
 
-	test("a URL followed by prose with an email keeps host and prose", () => {
+	test("an '@' after whitespace in the authority fails closed (#1493)", () => {
+		// The free-text rule cannot tell a password with a space from a URL
+		// followed by prose with an email, so it masks: over-redacting prose
+		// is safe, leaking `alice:123 456` is not. A path ends the URL first.
 		for (const input of [
 			"GET https://host:8080 failed; contact ops@corp.com",
 			"GET https://host failed; contact ops@corp.com",
 		]) {
-			assert.strictEqual(redactUrls(input), input);
+			assert.strictEqual(redactUrls(input), "GET https://***@corp.com");
 		}
+		assert.strictEqual(
+			redactUrls("GET https://host/x failed; contact ops@corp.com"),
+			"GET https://host/x failed; contact ops@corp.com",
+		);
 	});
 
 	test("free text without a scheme containing an email is left as is", () => {
@@ -742,4 +749,98 @@ describe("redirect errors redact credentials in Location", () => {
 			);
 		});
 	}
+});
+
+describe("rawRequest: URLs, bodies and response decoding", () => {
+	test("a relative URL is invalid-input and sends nothing", async () => {
+		const { calls, fetch } = mockFetch(() => json({}));
+		assert.strictEqual(
+			await code(rawRequest({ method: "GET", url: "/things" }, { fetch })),
+			"invalid-input",
+		);
+		assert.strictEqual(calls.length, 0);
+	});
+
+	test("a GET with a binary body is invalid-input and sends nothing", async () => {
+		const { calls, fetch } = mockFetch(() => json({}));
+		assert.strictEqual(
+			await code(
+				rawRequest(
+					{ method: "GET", url: URL_, body: new Uint8Array([1, 2]) },
+					{ fetch },
+				),
+			),
+			"invalid-input",
+		);
+		assert.strictEqual(calls.length, 0);
+	});
+
+	test("binary, Blob and text bodies get their content type", async () => {
+		const bodies: Array<[unknown, string]> = [
+			[new Uint8Array([1, 2]), "application/octet-stream"],
+			[new Blob(["x"], { type: "text/csv" }), "text/csv"],
+			[new Blob(["x"]), "application/octet-stream"],
+			["plain", "text/plain"],
+		];
+		for (const [body, type] of bodies) {
+			const { calls, fetch } = mockFetch(() => new Response(null));
+			await rawRequest({ method: "POST", url: URL_, body }, { fetch });
+			assert.strictEqual(calls[0]?.headers.get("content-type"), type);
+		}
+	});
+
+	test("a JSON response that does not parse is returned as text", async () => {
+		const { fetch } = mockFetch(
+			() =>
+				new Response("{not json", {
+					headers: { "content-type": "application/json" },
+				}),
+		);
+		assert.strictEqual(
+			await rawRequest({ method: "GET", url: URL_ }, { fetch }),
+			"{not json",
+		);
+	});
+
+	test("a text response is returned as a string, other types as bytes", async () => {
+		const text = mockFetch(
+			() => new Response("<a/>", { headers: { "content-type": "text/xml" } }),
+		);
+		assert.strictEqual(
+			await rawRequest({ method: "GET", url: URL_ }, { fetch: text.fetch }),
+			"<a/>",
+		);
+		const bin = mockFetch(
+			() =>
+				new Response(new Uint8Array([7]), {
+					headers: { "content-type": "application/octet-stream" },
+				}),
+		);
+		const bytes = await rawRequest(
+			{ method: "GET", url: URL_ },
+			{ fetch: bin.fetch },
+		);
+		assert.ok(bytes instanceof Uint8Array);
+		assert.deepStrictEqual([...bytes], [7]);
+	});
+
+	test("a failed request with a non-JSON or malformed body is still classified", async () => {
+		for (const [text, type] of [
+			["oops", "text/plain"],
+			["{bad", "application/problem+json"],
+			["[1]", "application/json"],
+		]) {
+			const { fetch } = mockFetch(
+				() =>
+					new Response(text, {
+						status: 400,
+						headers: { "content-type": type },
+					}),
+			);
+			assert.strictEqual(
+				await code(rawRequest({ method: "POST", url: URL_ }, { fetch })),
+				"request-rejected",
+			);
+		}
+	});
 });

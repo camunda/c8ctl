@@ -43,8 +43,8 @@ import {
   formatErrorWithCause,
   isRetryableDownloadError,
   quoteForHint,
+  redactText,
   redactUrl,
-  redactUrlsInText,
   downloadWithRetry as sharedDownloadWithRetry,
 } from '../shared/download.ts';
 import { formatBytes } from '../shared/format.ts';
@@ -2892,7 +2892,7 @@ export function processStartSignature(pid) {
   return null;
 }
 
-function recordedPidStatus(pid, signature) {
+function recordedPidStatus(pid, signature, signatureOf = processStartSignature) {
   if (!isPidAlive(pid)) {
     return 'stale';
   }
@@ -2915,8 +2915,12 @@ function recordedPidStatus(pid, signature) {
     // visible (the cluster is not stranded) but is never signalled.
     return 'unknown';
   }
-  const current = processStartSignature(pid);
+  const current = signatureOf(pid);
   if (current === null) {
+    // The query finds no process when the PID exited after the liveness
+    // check above (on Windows a freed PID is quickly reused by a short-lived
+    // process). A PID that is gone now is stale, not of unknown identity.
+    if (!isPidAlive(pid)) return 'stale';
     // Unknown identity stays visible to status/stop, but is never signalable.
     return 'unknown';
   }
@@ -3703,15 +3707,20 @@ function retireRecordedProcesses(cacheDir, { keepActive = false } = {}) {
   }
 }
 
-/** The still-live PIDs from the durable running-cluster record. */
-export function liveRecordedPids(cacheDir) {
+/**
+ * The still-live PIDs from the durable running-cluster record. A PID whose
+ * current signature cannot be read (e.g. a PowerShell/CIM query timing out on
+ * a loaded Windows host) is kept as unknown: still visible, never signalled.
+ * `signatureOf` is injectable so tests need not depend on that query.
+ */
+export function liveRecordedPids(cacheDir, { signatureOf = processStartSignature } = {}) {
   const record = readRunningClusterRecord(cacheDir);
   if (!record) {
     return [];
   }
   const livePids = new Set();
   for (const { pid, signature } of recordedClusterPidSignatures(record).values()) {
-    if (recordedPidStatus(pid, signature) !== 'stale') {
+    if (recordedPidStatus(pid, signature, signatureOf) !== 'stale') {
       livePids.add(pid);
     }
   }
@@ -3840,7 +3849,7 @@ export function recordRunningClusterPids(
  * either via a live `.process` pidfile in its install dir or via the durable
  * PID record attributing a live process to that version.
  */
-export function isVersionInstanceRunning(cacheDir, version) {
+export function isVersionInstanceRunning(cacheDir, version, { signatureOf = processStartSignature } = {}) {
   const record = readRunningClusterRecord(cacheDir);
   const knownSignatures = record ? pidfileValidationSignatures(record) : new Map();
   if (livePidfileEntries(cacheDir, { version, knownSignatures }).length > 0) {
@@ -3849,7 +3858,7 @@ export function isVersionInstanceRunning(cacheDir, version) {
   return Boolean(
     record &&
       ((record.version === version &&
-        record.pids.some((pid) => recordedPidStatus(pid, record.signatures?.[pid]) !== 'stale')) ||
+        record.pids.some((pid) => recordedPidStatus(pid, record.signatures?.[pid], signatureOf) !== 'stale')) ||
         livePidfileSurvivors(record).some((survivor) => survivor.version === version)),
   );
 }
@@ -4686,17 +4695,21 @@ function throwIfStopIncomplete({
   // while an orphan lingers (#560).
   // Every other group that survived, so the unverified-identity error below
   // does not hide them or their own recovery step.
+  // Pidfile-only survivors (no start record proves ownership) are never
+  // signalled by a retry, so every incomplete-stop message names their PIDs
+  // and the manual recovery step.
+  const pidfileOnlySurvivors = (exclude) => {
+    const pidfileOnly = unverifiedPidfilePids.filter((pid) => !exclude.includes(pid));
+    if (pidfileOnly.length === 0) return '';
+    return ` Also still running: ${pidfileProcesses(pidfileOnly)} with no c8ctl start record proving ownership (${pidList(pidfileOnly)}); verify and stop them manually: ${manualKillCommand(pidfileOnly)}.${stalePidfileHint(cacheDir, pidfileOnly)}`;
+  };
   const otherSurvivors = (unverified) => {
     const verified = remainingPids.filter((pid) => !unverified.includes(pid));
-    const pidfileOnly = unverifiedPidfilePids.filter((pid) => !unverified.includes(pid));
     let text = '';
     if (verified.length > 0) {
       text += ` Also still running: ${verified.length} recorded cluster ${plural(verified.length, 'process', 'processes')} (${pidList(verified)}); ${retryStop}.`;
     }
-    if (pidfileOnly.length > 0) {
-      text += ` Also still running: ${pidfileProcesses(pidfileOnly)} with no c8ctl start record proving ownership (${pidList(pidfileOnly)}); verify and stop them manually: ${manualKillCommand(pidfileOnly)}.${stalePidfileHint(cacheDir, pidfileOnly)}`;
-    }
-    return text;
+    return text + pidfileOnlySurvivors(unverified);
   };
   if (remainingPids.length > 0) {
     const unverified = unverifiedMarkerPids(cacheDir, remainingPids, { includeUnsigned: psUnavailable });
@@ -4726,14 +4739,14 @@ function throwIfStopIncomplete({
     if (remainingPidfilePids.length === remainingPids.length) {
       throw new Error(
         `Stop incomplete: ${pidfileProcesses(remainingPidfilePids)} still running (${pidList(remainingPidfilePids)}). ` +
-          `The durable PID record was kept — ${retryStop}.${lastErrorMessage}${purgeHint()}`,
+          `The durable PID record was kept — ${retryStop}.${pidfileOnlySurvivors(remainingPids)}${lastErrorMessage}${purgeHint()}`,
       );
     }
     throw new Error(
       `Stop incomplete: ${remainingPids.length} recorded cluster process${
         remainingPids.length === 1 ? '' : 'es'
       } could not be confirmed stopped (PID${remainingPids.length === 1 ? '' : 's'}: ${remainingPids.join(', ')}). ` +
-        `The durable PID record was kept — ${retryStop}.`,
+        `The durable PID record was kept — ${retryStop}.${pidfileOnlySurvivors(remainingPids)}`,
     );
   }
   if (unverifiedPidfilePids.length > 0) {
@@ -5268,7 +5281,7 @@ export async function listRemoteVersions() {
     html = await response.text();
   } catch (error) {
     logger.error(
-      `Failed to query the Camunda Download Center: ${redactUrlsInText(String(error), [DOWNLOAD_BASE_URL])}`,
+      `Failed to query the Camunda Download Center: ${redactText(String(error), { knownUrls: [DOWNLOAD_BASE_URL] })}`,
     );
     logger.info('Check your network connection and try again.', { essential: true });
     process.exit(1);
@@ -5992,6 +6005,10 @@ export const commands = {
       let parsedLocal;
       try {
         parsedLocal = parseSecretsArgs(withForwardedYes(args.slice(1), ctx, command), command);
+        // Reject an invalid --c8-version up front, so the real run and the
+        // dry run fail alike with a clean error instead of a stack trace or
+        // a successful preview.
+        if (parsedLocal.version) validateVersionSpec(parsedLocal.version);
       } catch (error) {
         logger.error(errorMessage(error));
         process.exit(1);

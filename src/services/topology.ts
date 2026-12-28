@@ -8,10 +8,7 @@ import { callOperation } from "./operations.ts";
 
 type Topology = Awaited<ReturnType<CamundaClient["getTopology"]>>;
 
-export function getTopologyRequest() {
-	return { operation: "getTopology" as const };
-}
-
+/** Alias of the generated `getTopology` operation (`callOperation`). */
 export async function getTopology(
 	input: ClusterInput,
 	ctx: C8ctlContext = {},

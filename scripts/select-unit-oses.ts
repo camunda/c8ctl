@@ -49,8 +49,9 @@ export const PLATFORM_SENSITIVE: readonly string[] = [
 	"package-lock.json",
 	// test harness (subprocess `c8()` helper, temp dirs)
 	"tests/utils/",
-	// entry point: signals, exit codes, stdio
+	// entry point and the CLI it loads: signals, exit codes, stdio
 	"src/index.ts",
+	"src/cli.ts",
 	// config and data directories, environment, install detection
 	"src/core/config.ts",
 	"src/core/environment.ts",
@@ -99,6 +100,8 @@ export const PLATFORM_SENSITIVE_TEST_STEMS: readonly string[] = [
 	"open.test",
 	"open-",
 	"c8ignore",
+	// deployResources glob selection and its brace-expansion bound
+	"deploy-resources",
 ];
 
 /** Tests that share a sensitive stem but cover core features, not the plugins. */

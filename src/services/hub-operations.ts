@@ -25,8 +25,9 @@ import {
 	HUB_CREDENTIALS_HINT,
 	hubClientFetchOf,
 	isRecord,
-	redactHubError,
+	loadHubSdk,
 	throwIfCancelled,
+	toHubAuthError,
 } from "../core/index.ts";
 import type { ApiSpecOperation } from "../utils/index.ts";
 import {
@@ -60,10 +61,10 @@ export interface CreateHubClientInput {
  *
  * @throws {C8ctlError} `invalid-connection` for an invalid configuration.
  */
-export function createHubServiceClient(
+export async function createHubServiceClient(
 	input: CreateHubClientInput = {},
 	ctx: C8ctlContext = {},
-): HubClient {
+): Promise<HubClient> {
 	const env = ctx.env ?? {};
 	if (
 		env.CAMUNDA_CONSOLE_BASE_URL?.trim() &&
@@ -75,6 +76,7 @@ export function createHubServiceClient(
 			{ field: "CAMUNDA_HUB_ADDRESS" },
 		);
 	}
+	await loadHubSdk();
 	try {
 		return createHubApiClient({
 			env: ctx.env ?? {},
@@ -191,7 +193,7 @@ export async function callHubOperation<Op extends HubOperation>(
 	throwIfCancelled(ctx);
 	// Created outside callHub so a configuration error keeps its
 	// invalid-connection code.
-	const client = input.client ?? createHubServiceClient(input, ctx);
+	const client = input.client ?? (await createHubServiceClient(input, ctx));
 	return callHub(
 		() =>
 			Promise.resolve(
@@ -233,7 +235,7 @@ export async function callHubOperationByName(
 		const spec = refreshedOperation("hub", operation, input.spec, ctx);
 		assertNoDotSegmentPathParams(spec.path, input.input, { encoded: true });
 		throwIfCancelled(ctx);
-		const client = input.client ?? createHubServiceClient(input, ctx);
+		const client = input.client ?? (await createHubServiceClient(input, ctx));
 		const request = catalogOperationRequest(
 			spec,
 			input.input,
@@ -255,12 +257,12 @@ export async function callHubOperationByName(
 		} catch (error) {
 			// rawRequest's 401/403 errors keep the response, which can echo
 			// the bearer token: replace them with the Hub errors.
-			throw redactHubError(error);
+			throw toHubAuthError(error);
 		}
 	}
 	assertNoDotSegmentPathParams(specPaths.get(operation), input.input);
 	throwIfCancelled(ctx);
-	const client = input.client ?? createHubServiceClient(input, ctx);
+	const client = input.client ?? (await createHubServiceClient(input, ctx));
 	return callHub(
 		() =>
 			Promise.resolve(Reflect.apply(client[operation], client, [input.input])),

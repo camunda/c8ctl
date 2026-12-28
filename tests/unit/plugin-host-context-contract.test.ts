@@ -295,6 +295,89 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 			tenant: "env-tenant",
 			label: "a trailing valueless --profile",
 		},
+		// A valueless --profile followed by a plugin flag: the
+		// final parse knows the plugin's flag, so import time must not
+		// take the flag as the profile name.
+		{
+			args: ["echo-tenant", "--profile", "--label", "p1"],
+			tenant: "env-tenant",
+			label: "--profile followed by the plugin's --label",
+		},
+		{
+			args: ["echo-tenant", "--profile", "-dev"],
+			tenant: "dev-tenant",
+			label: "a profile named -dev",
+		},
+		// Flag-shaped names the plugin does not declare: both passes
+		// treat them as a missing value; `=` still selects them.
+		{
+			args: ["echo-tenant", "--profile", "-x"],
+			tenant: "env-tenant",
+			label: "an undeclared lone short -x after --profile",
+		},
+		{
+			args: ["echo-tenant", "--profile", "--dev"],
+			tenant: "env-tenant",
+			label: "an undeclared long --dev after --profile",
+		},
+		{
+			args: ["echo-tenant", "--profile", "--_x"],
+			tenant: "env-tenant",
+			label: "a long flag with a nonalphabetic name after --profile",
+		},
+		{
+			args: ["echo-tenant", "--profile", "-_"],
+			tenant: "env-tenant",
+			label: "a lone nonalphabetic short flag after --profile",
+		},
+		{
+			args: ["echo-tenant", "--profile=--dev"],
+			tenant: "ddev-tenant",
+			label: "a profile named --dev given inline",
+		},
+		{
+			args: ["echo-tenant", "--profile", "-l", "dev"],
+			tenant: "env-tenant",
+			label: "--profile followed by the plugin's -l",
+		},
+		{
+			args: ["--profile", "p0", "echo-tenant", "--profile", "--label", "x"],
+			tenant: "env-tenant",
+			label: "a pre-verb profile and a valueless post-verb --profile",
+		},
+		// A combined short plugin flag whose value contains `v` must
+		// not let the global -v swallow the following --profile.
+		{
+			args: ["echo-tenant", "-ldev", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "-ldev before --profile",
+		},
+		{
+			args: ["echo-tenant", "-lv", "--profile=p0"],
+			tenant: "p0-tenant",
+			label: "-lv before --profile=p0",
+		},
+		{
+			args: ["echo-tenant", "-lx", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "-lx before --profile",
+		},
+		// A dash-prefixed value consumed by a string flag is not rescanned.
+		{
+			args: ["echo-tenant", "--profile", "-5v"],
+			tenant: "negv-tenant",
+			label: "a profile named -5v",
+		},
+		{
+			args: ["echo-tenant", "--label", "-dev", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "--label -dev before --profile",
+		},
+		{
+			args: ["echo-tenant", "-l", "-dev", "--profile", "p0"],
+			tenant: "p0-tenant",
+			label: "-l -dev before --profile",
+		},
 	]) {
 		test(`import-time profile matches the final parse for ${label}`, async () => {
 			writeFileSync(
@@ -310,6 +393,36 @@ describe("plugin host context: ctx is passed as the third handler argument", () 
 							name: "-5",
 							baseUrl: "http://neg-cluster/v2",
 							defaultTenantId: "neg-tenant",
+						},
+						{
+							name: "-5v",
+							baseUrl: "http://negv-cluster/v2",
+							defaultTenantId: "negv-tenant",
+						},
+						{
+							name: "-x",
+							baseUrl: "http://x-cluster/v2",
+							defaultTenantId: "x-tenant",
+						},
+						{
+							name: "--_x",
+							baseUrl: "http://ux-cluster/v2",
+							defaultTenantId: "ux-tenant",
+						},
+						{
+							name: "-_",
+							baseUrl: "http://us-cluster/v2",
+							defaultTenantId: "us-tenant",
+						},
+						{
+							name: "--dev",
+							baseUrl: "http://ddev-cluster/v2",
+							defaultTenantId: "ddev-tenant",
+						},
+						{
+							name: "-dev",
+							baseUrl: "http://dev-cluster/v2",
+							defaultTenantId: "dev-tenant",
 						},
 					],
 				}),

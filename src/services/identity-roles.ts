@@ -2,10 +2,7 @@
  * Identity role services: list, search, get, create, delete.
  */
 
-import {
-	type CamundaClient,
-	RoleId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -13,9 +10,11 @@ import {
 	clientCall,
 	connect,
 	fetchAllPages,
+	RoleId,
 	sendClientCall,
 } from "../core/index.ts";
 import { requireInput, searchBodyOf } from "./identity-common.ts";
+import { callOperation } from "./operations.ts";
 
 type Role = Awaited<ReturnType<CamundaClient["searchRoles"]>>["items"][number];
 
@@ -32,7 +31,7 @@ export async function listRoles(
 	input: ListRolesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Role[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -68,7 +67,7 @@ export async function searchRoles(
 	input: SearchRolesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Role[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchRolesRequest(input);
 	const items = await callCluster(
 		(signal) =>
@@ -88,20 +87,21 @@ export interface RoleIdInput {
 	roleId: string;
 }
 
-export function getRoleRequest(input: RoleIdInput) {
-	return clientCall(
-		"getRole",
-		{ roleId: brandInput("roleId", input.roleId, RoleId.assumeExists) },
-		{ waitUpToMs: 0 },
-	);
-}
-
+/** Alias of the generated `getRole` operation (`callOperation`). */
 export async function getRole(
 	input: RoleIdInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client } = connect(input.target, ctx);
-	return sendClientCall(client, getRoleRequest(input), ctx);
+	return callOperation(
+		{
+			...input,
+			operation: "getRole",
+			input: {
+				roleId: brandInput("roleId", input.roleId, RoleId.assumeExists),
+			},
+		},
+		ctx,
+	);
 }
 
 export interface CreateRoleInput {
@@ -122,22 +122,25 @@ export async function createRole(
 	input: CreateRoleInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ roleId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, createRoleRequest(input), ctx);
 	return { roleId: input.roleId };
 }
 
-export function deleteRoleRequest(input: RoleIdInput) {
-	return clientCall("deleteRole", {
-		roleId: brandInput("roleId", input.roleId, RoleId.assumeExists),
-	});
-}
-
+/** Alias of the generated `deleteRole` operation (`callOperation`). */
 export async function deleteRole(
 	input: RoleIdInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ roleId: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, deleteRoleRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "deleteRole",
+			input: {
+				roleId: brandInput("roleId", input.roleId, RoleId.assumeExists),
+			},
+		},
+		ctx,
+	);
 	return { roleId: input.roleId };
 }

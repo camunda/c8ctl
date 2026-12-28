@@ -22,7 +22,7 @@ c8ctl billing invoice create --body '{"amount": 3}' --dry-run
 ## Add an extension
 
 ```bash
-c8ctl extension add <name> --spec <url|file|/root-relative> [--base-url URL] [--profile NAME] [--operator] [--force]
+c8ctl extension add <name> --spec <url|file|/root-relative> [--base-url URL] [--profile NAME] [--force]
 ```
 
 `--spec` is one of:
@@ -33,9 +33,11 @@ c8ctl extension add <name> --spec <url|file|/root-relative> [--base-url URL] [--
 
 `--base-url` overrides where requests go. `--profile` makes requests carry that profile's credentials (OAuth, basic or bearer); without it, requests carry no credentials, except for a root-relative spec, which uses the selected profile. `--profile` on any extension command overrides the profile for that call. A URL or file extension never picks up the active profile: `list --check` and `update` use the profile it was added with.
 
+A spec may name request-body fields as positionals with `x-cli.positional`. Ending the last entry in `...` (for example `positional: [issues...]`, ADR 0068 of the x-cli projection) makes it variadic: it takes all remaining arguments and sends them as a JSON array in that body field, so `c8ctl <name> start batch o/r#1 o/r#2` sends `{"issues": ["o/r#1", "o/r#2"]}`. Help shows it as `<issues>...`; at least one argument is required unless the field's own flag (`--issues '["o/r#1"]'`) is given, and that flag wins over the arguments. The field must be a request-body array, and only the last positional may carry the marker; otherwise `extension add` rejects the spec. `--dry-run` keeps its meaning: print the request, send nothing.
+
 Operations whose command words, positionals or query parameter names are not plain words (letters, digits, `.`, `_`, `-`) get no command, so a spec cannot inject shell code into the completion scripts.
 
-Operations whose `x-cli` block marks them `audience: operator` are hidden unless you add the extension with `--operator`. `x-cli: { exclude: true }` removes an operation.
+Operator operations follow d8ctl's rule: an operation whose `x-cli` block marks it `audience: operator`, or one excluded from MCP (`x-mcp: { exclude: true }`) without an `x-cli` block, is hidden from help, completion and `c8ctl catalog`, and refused unless you pass `--operator`. `--operator` is a boolean switch on every extension command: with it, `c8ctl <name> --help --operator` and `c8ctl catalog --operator` list these operations marked `[operator]`, and `c8ctl <name> <resource> <verb> --operator` runs one. It is a deliberate-intent gate, not authorization: the server still authorizes the call. (`extension add --operator` is no longer needed and has no effect.) `x-cli: { exclude: true }` removes an operation.
 
 An extension command sends its request body as a JSON object (`--body`, sent as `application/json`). Operations whose request body it cannot build get no command: a body offered only as another media type (multipart, form, XML, binary, text, or a vendor JSON type such as `application/merge-patch+json`), or a JSON body whose schema accepts no object (such as an array, a string, an `enum`/`const` without an object value, a `not` that excludes every object, or an `allOf`/`anyOf`/`oneOf` no branch of which allows an object, a `oneOf` with two branches that each accept every object, a required property that is forbidden — set to `false`, or missing from `properties` when `additionalProperties` is `false` — or `minProperties`/`maxProperties` no object can meet). An operation that also accepts a JSON object body, including through a media range such as `application/*` or `*/*`, keeps its command. When the content map has several matching keys, an exact `application/json` key decides, then `application/json` with parameters, then `application/*`, then `*/*`; the order of the keys does not matter.
 

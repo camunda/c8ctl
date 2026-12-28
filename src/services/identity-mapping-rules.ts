@@ -2,10 +2,7 @@
  * Identity mapping rule services: list, search, get, create, delete.
  */
 
-import {
-	type CamundaClient,
-	MappingRuleId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -13,9 +10,11 @@ import {
 	clientCall,
 	connect,
 	fetchAllPages,
+	MappingRuleId,
 	sendClientCall,
 } from "../core/index.ts";
 import { requireInput, searchBodyOf } from "./identity-common.ts";
+import { callOperation } from "./operations.ts";
 
 type MappingRule = Awaited<
 	ReturnType<CamundaClient["searchMappingRule"]>
@@ -34,7 +33,7 @@ export async function listMappingRules(
 	input: ListMappingRulesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: MappingRule[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -74,7 +73,7 @@ export async function searchMappingRules(
 	input: SearchMappingRulesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: MappingRule[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchMappingRulesRequest(input);
 	const items = await callCluster(
 		(signal) =>
@@ -94,26 +93,25 @@ export interface MappingRuleIdInput {
 	mappingRuleId: string;
 }
 
-export function getMappingRuleRequest(input: MappingRuleIdInput) {
-	return clientCall(
-		"getMappingRule",
-		{
-			mappingRuleId: brandInput(
-				"mappingRuleId",
-				input.mappingRuleId,
-				MappingRuleId.assumeExists,
-			),
-		},
-		{ waitUpToMs: 0 },
-	);
-}
-
+/** Alias of the generated `getMappingRule` operation (`callOperation`). */
 export async function getMappingRule(
 	input: MappingRuleIdInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client } = connect(input.target, ctx);
-	return sendClientCall(client, getMappingRuleRequest(input), ctx);
+	return callOperation(
+		{
+			...input,
+			operation: "getMappingRule",
+			input: {
+				mappingRuleId: brandInput(
+					"mappingRuleId",
+					input.mappingRuleId,
+					MappingRuleId.assumeExists,
+				),
+			},
+		},
+		ctx,
+	);
 }
 
 export interface CreateMappingRuleInput {
@@ -144,26 +142,29 @@ export async function createMappingRule(
 	input: CreateMappingRuleInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ mappingRuleId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, createMappingRuleRequest(input), ctx);
 	return { mappingRuleId: input.mappingRuleId };
 }
 
-export function deleteMappingRuleRequest(input: MappingRuleIdInput) {
-	return clientCall("deleteMappingRule", {
-		mappingRuleId: brandInput(
-			"mappingRuleId",
-			input.mappingRuleId,
-			MappingRuleId.assumeExists,
-		),
-	});
-}
-
+/** Alias of the generated `deleteMappingRule` operation (`callOperation`). */
 export async function deleteMappingRule(
 	input: MappingRuleIdInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ mappingRuleId: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, deleteMappingRuleRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "deleteMappingRule",
+			input: {
+				mappingRuleId: brandInput(
+					"mappingRuleId",
+					input.mappingRuleId,
+					MappingRuleId.assumeExists,
+				),
+			},
+		},
+		ctx,
+	);
 	return { mappingRuleId: input.mappingRuleId };
 }

@@ -36,6 +36,11 @@ const RESERVED_FLAG_NAMES: ReadonlySet<string> = new Set([
 /** The fields of one spec metadata operation the catalogue reads. */
 export interface ApiSpecOperation {
 	readonly operationId: string;
+	/**
+	 * The SDK client method of the operation, when the SDK names it apart
+	 * from the `operationId` (the Console SDK's `methodName`).
+	 */
+	readonly methodName?: string;
 	readonly path: string;
 	readonly method: string;
 	readonly summary?: string;
@@ -72,6 +77,8 @@ export interface ApiSpecOperation {
 		readonly aliases: readonly (readonly string[])[];
 		readonly audience: "public" | "operator";
 		readonly positional: readonly string[];
+		/** The last positional takes all remaining arguments as an array body field. */
+		readonly variadic?: boolean;
 	} | null;
 }
 
@@ -181,7 +188,10 @@ export interface ApiQueryFlag {
 export interface ApiCommand {
 	/** The spec `operationId`. */
 	readonly operationId: string;
-	/** The client method (the operationId with `XML` spelled `Xml`). */
+	/**
+	 * The client method: the operation's `methodName` when the SDK names one,
+	 * else the operationId with `XML` spelled `Xml`.
+	 */
 	readonly clientMethod: string;
 	readonly resource: string;
 	readonly verb: string;
@@ -191,6 +201,11 @@ export interface ApiCommand {
 	readonly aliases: readonly (readonly string[])[];
 	/** Path parameters, in positional order. */
 	readonly positionals: readonly string[];
+	/**
+	 * The last positional is variadic: it takes all remaining arguments and
+	 * sends them as an array body field (`x-cli.positional: [name...]`).
+	 */
+	readonly variadic?: boolean;
 	readonly queryFlags: readonly ApiQueryFlag[];
 	/** Path and query parameter documentation (empty when the source has none). */
 	readonly params: readonly ApiParamDoc[];
@@ -200,8 +215,10 @@ export interface ApiCommand {
 	readonly response?: ApiResponseShape;
 	/**
 	 * The earliest server version of each body field that states one
-	 * (including fields without a flag), by dotted path: `colour`, or
-	 * `shape.sides` for a nested field (array items share their array's path).
+	 * (including fields without a flag), by JSON Pointer (RFC 6901): `/colour`,
+	 * or `/shape/sides` for a nested field (array items share their array's
+	 * path). A pointer cannot collide when a property name contains a dot
+	 * (`/a.b` vs `/a/b`); `bodyFieldDisplay` gives the dotted form to show.
 	 */
 	readonly bodyFieldVersions?: Readonly<Record<string, string>>;
 	/** True when the operation takes a request body (`--body`). */
@@ -228,6 +245,36 @@ export interface ApiCommand {
 /** Operations the metadata excludes from CLIs (`cli: null`), with their ID. */
 export interface ApiExclusion {
 	readonly operationId: string;
+}
+
+/** A command's positionals as usage labels: `<name>`, or `<name>...` when variadic. */
+export function positionalLabels(command: {
+	readonly positionals: readonly string[];
+	readonly variadic?: boolean;
+}): string[] {
+	return command.positionals.map((p, i) =>
+		command.variadic && i === command.positionals.length - 1
+			? `<${p}>...`
+			: `<${p}>`,
+	);
+}
+
+/**
+ * The body flag that fills a variadic positional's field, when there is one:
+ * the positional and this flag are alternative inputs, so neither is
+ * required on its own.
+ */
+export function variadicBodyFlag(command: {
+	readonly positionals: readonly string[];
+	readonly variadic?: boolean;
+	readonly bodyFlags: readonly {
+		readonly field: string;
+		readonly flag: string;
+	}[];
+}): string | undefined {
+	if (!command.variadic) return undefined;
+	const field = command.positionals.at(-1);
+	return command.bodyFlags.find((f) => f.field === field)?.flag;
 }
 
 /** A command found from the words a user typed, and the leftover positionals. */
@@ -348,11 +395,13 @@ function toCommand(
 					new Set([...queryFlags, ...fileFields.map((f) => f.flag)]),
 					// A body field bound to a positional is filled by it, not a
 					// flag; a positional that fills a path or query parameter
-					// leaves a body field of the same name to its flag.
+					// leaves a body field of the same name to its flag. A variadic
+					// positional's field keeps its flag, which wins on conflict.
 				).filter(
 					(f) =>
 						SAFE_FLAG.test(f.flag) &&
 						!(
+							!(cli.variadic && f.field === cli.positional.at(-1)) &&
 							cli.positional.includes(f.field) &&
 							!op.path.includes(`{${f.field}}`) &&
 							!op.queryParams.some((q) => q.name === f.field)
@@ -367,12 +416,13 @@ function toCommand(
 		: undefined;
 	return {
 		operationId: op.operationId,
-		clientMethod: op.operationId.replace(/XML/g, "Xml"),
+		clientMethod: op.methodName ?? op.operationId.replace(/XML/g, "Xml"),
 		resource: cli.resource,
 		verb: cli.verb,
 		command: cli.command,
 		aliases: cli.aliases,
 		positionals: cli.positional,
+		...(cli.variadic && { variadic: true }),
 		queryFlags: op.queryParams.map((q, i) => ({
 			param: q.name,
 			flag: queryFlags[i],
@@ -396,8 +446,46 @@ function toCommand(
 	};
 }
 
+/** One JSON Pointer reference token: `~` as `~0`, `/` as `~1` (RFC 6901). */
+export function escapePointer(segment: string): string {
+	return segment.replace(/~/g, "~0").replace(/\//g, "~1");
+}
+
+/** The segments of a body field's JSON Pointer (`/a/b` → `["a", "b"]`). */
+export function bodyFieldSegments(pointer: string): string[] {
+	if (pointer === "") return [];
+	return pointer
+		.slice(1)
+		.split("/")
+		.map((t) => t.replace(/~1/g, "/").replace(/~0/g, "~"));
+}
+
 /**
- * The versions of the fields that state one, by dotted path. Every top-level
+ * A body field's pointer as shown to users: the dotted path (`shape.sides`),
+ * with a segment that is not a plain name quoted in brackets (`["a.b"]`,
+ * `a["b.c"]`), so a name containing a dot stays distinct from nesting.
+ */
+export function bodyFieldDisplay(pointer: string): string {
+	return bodyFieldSegments(pointer)
+		.map((seg, i) =>
+			/^[^.[\]"]+$/.test(seg)
+				? `${i === 0 ? "" : "."}${seg}`
+				: `[${JSON.stringify(seg)}]`,
+		)
+		.join("");
+}
+
+/** A record keyed by body field pointer, re-keyed for display. */
+export function bodyFieldVersionsForDisplay(
+	versions: Readonly<Record<string, string>>,
+): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(versions).map(([p, v]) => [bodyFieldDisplay(p), v]),
+	);
+}
+
+/**
+ * The versions of the fields that state one, by JSON Pointer. Every top-level
  * field that states a version is listed; a nested field only when it is newer
  * than the operation and than its nearest ancestor that states a version,
  * since using it on an older server already uses that ancestor (or the
@@ -415,13 +503,13 @@ function fieldVersions(
 		floor: string | undefined,
 	) => {
 		for (const f of list) {
-			const path = `${prefix}${f.name}`;
+			const path = `${prefix}/${escapePointer(f.name)}`;
 			const v = f.addedInVersion;
 			const newer =
 				v !== undefined &&
 				(floor === undefined || isVersionNewer(v, floor) !== false);
 			if (v && (prefix === "" || newer)) entries.push([path, v]);
-			if (f.fields) walk(f.fields, `${path}.`, newer ? v : floor);
+			if (f.fields) walk(f.fields, path, newer ? v : floor);
 		}
 	};
 	walk(fields, "", operationVersion);
@@ -436,6 +524,19 @@ function startsWith(words: readonly string[], path: readonly string[]) {
 }
 
 /** Build the command catalogue of one API from its spec metadata. */
+/**
+ * The value placeholder of a body flag, shared by the usage line and the
+ * help's body field list so they cannot drift: a union field also takes
+ * plain text (sent as a string), so it shows `json|string`.
+ */
+export function bodyFlagValueHint(f: {
+	readonly type: string;
+	readonly json?: boolean;
+}): string {
+	if (f.type === "union") return "json|string";
+	return f.json ? "json" : f.type;
+}
+
 export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 	const commands: ApiCommand[] = [];
 	const excluded: ApiExclusion[] = [];
@@ -542,14 +643,14 @@ export function createApiCatalog(source: ApiCatalogSource): ApiCatalog {
 			[
 				source.namespace,
 				...command.command,
-				...command.positionals.map((p) => `<${p}>`),
+				...positionalLabels(command),
 				...command.queryFlags.map((q) =>
 					q.required ? `--${q.flag} <value>` : `[--${q.flag} <value>]`,
 				),
 				...command.bodyFlags.map((f) =>
-					f.required
-						? `--${f.flag} <${f.json ? "json" : f.type}>`
-						: `[--${f.flag} <${f.json ? "json" : f.type}>]`,
+					f.required && f.flag !== variadicBodyFlag(command)
+						? `--${f.flag} <${bodyFlagValueHint(f)}>`
+						: `[--${f.flag} <${bodyFlagValueHint(f)}>]`,
 				),
 				...(command.hasBody ? ["[--body <json|@file>]"] : []),
 			].join(" "),
@@ -632,14 +733,17 @@ export function versionedInputs(
 		}
 		if (!isRecord(value)) return;
 		for (const [key, child] of Object.entries(value)) {
-			const path = `${prefix}${key}`;
+			const path = `${prefix}/${escapePointer(key)}`;
 			const v = Object.hasOwn(versions, path) ? versions[path] : undefined;
 			if (v && !seen.has(path)) {
 				seen.add(path);
-				out.push({ label: `body field '${path}'`, addedInVersion: v });
+				out.push({
+					label: `body field '${bodyFieldDisplay(path)}'`,
+					addedInVersion: v,
+				});
 			}
-			if (paths.some((p) => p.startsWith(`${path}.`))) {
-				walk(child, `${path}.`, depth + 1);
+			if (paths.some((p) => p.startsWith(`${path}/`))) {
+				walk(child, path, depth + 1);
 			}
 		}
 	};

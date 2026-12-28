@@ -124,7 +124,7 @@ retry: 60s
 ### The instance moved on to its user task
 
 ```sh
-c8 search ut --processInstanceKey {{piB}} --json
+c8 list ut --all --processInstanceKey {{piB}} --json
 ```
 
 retry: 60s

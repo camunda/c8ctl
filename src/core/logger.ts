@@ -5,7 +5,7 @@
 
 import { isC8ctlError } from "./c8ctl-error.ts";
 import { resolveEnvBaseUrl } from "./env-address.ts";
-import { redactUrl } from "./environment.ts";
+import { redactUrl, sanitizeTerminalText } from "./redact.ts";
 import { c8ctl } from "./runtime.ts";
 
 export type OutputMode = "text" | "json";
@@ -327,7 +327,14 @@ export class Logger {
 		}
 	}
 
+	/**
+	 * How many warnings and errors this logger has printed. The plugin loader
+	 * reads it to notice diagnostics a plugin prints while it loads (#1660).
+	 */
+	diagnostics = 0;
+
 	warn(message: string): void {
+		this.diagnostics++;
 		if (this.mode === "text") {
 			this._writeError(`⚠ ${message}`);
 		} else {
@@ -358,8 +365,17 @@ export class Logger {
 	 * Success confirmation. Hidden by `--quiet`, except that a `key` is
 	 * data (e.g. a new process instance's key): quiet text mode prints it
 	 * bare on stdout, and JSON mode keeps the record, which carries it.
+	 *
+	 * In JSON mode a record with a `key` goes to stdout and one without to
+	 * stderr. Set `dataFollows` when the command prints its data after this
+	 * record: the record then stays on stderr, so that stdout holds one JSON
+	 * document.
 	 */
-	success(message: string, key?: string | number): void {
+	success(
+		message: string,
+		key?: string | number,
+		{ dataFollows = false }: { dataFollows?: boolean } = {},
+	): void {
 		if (c8ctl.quiet && key === undefined) return;
 		if (c8ctl.quiet && this.mode === "text") {
 			this._writeLog(String(key));
@@ -371,24 +387,26 @@ export class Logger {
 			} else {
 				this._writeLog(`✓ ${message}`);
 			}
+		} else if (key !== undefined && !dataFollows) {
+			this._writeLog(JSON.stringify({ status: "success", message, key }));
 		} else {
-			if (key !== undefined) {
-				this._writeError(JSON.stringify({ status: "success", message, key }));
-			} else {
-				this._writeError(JSON.stringify({ status: "success", message }));
-			}
+			// JSON.stringify leaves out an undefined `key`.
+			this._writeError(JSON.stringify({ status: "success", message, key }));
 		}
 	}
 
 	error(message: string, error?: Error, options: { code?: string } = {}): void {
+		this.diagnostics++;
 		if (this.mode === "text") {
-			this._writeError(`✗ ${message}`);
+			// Error text can carry server or spec text: never print control
+			// sequences to the terminal.
+			this._writeError(`✗ ${sanitizeTerminalText(message)}`);
 			if (error) {
 				const urlInfo =
 					isNetworkError(error) && c8ctl.resolvedBaseUrl
 						? ` (${redactUrl(c8ctl.resolvedBaseUrl)})`
 						: "";
-				this._writeError(`  ${error.message}${urlInfo}`);
+				this._writeError(`  ${sanitizeTerminalText(error.message)}${urlInfo}`);
 			}
 			const hint = getLocalClusterHint(error);
 			if (hint) {
@@ -405,6 +423,16 @@ export class Logger {
 					output.code = error.code;
 					if (error.field !== undefined) output.field = error.field;
 					if (error.problem !== undefined) output.problem = error.problem;
+					// An unknown outcome names the operation and its attempts, so a
+					// script can check whether it was applied before retrying.
+					if (error.code === "outcome-unknown" && error.details) {
+						const { operationId, attempts } = error.details;
+						const details = {
+							...(operationId !== undefined ? { operationId } : {}),
+							...(attempts !== undefined ? { attempts } : {}),
+						};
+						if (Object.keys(details).length > 0) output.details = details;
+					}
 				}
 				if (isNetworkError(error) && c8ctl.resolvedBaseUrl) {
 					output.url = redactUrl(c8ctl.resolvedBaseUrl);
@@ -536,18 +564,31 @@ export function sortTableData<T extends Record<string, unknown>>(
 
 	const direction = sortOrder === "desc" ? -1 : 1;
 
+	// Total order: null/undefined always last; otherwise numeric
+	// values (finite, non-blank) before non-numeric ones, numbers by value,
+	// text by code unit. Ties keep input order (Array.prototype.sort is stable).
+	const rank = (v: unknown): { n: number } | { s: string } => {
+		const s = String(v);
+		const n = s.trim() === "" ? Number.NaN : Number(s);
+		return Number.isFinite(n) ? { n } : { s };
+	};
 	return [...data].sort((a, b) => {
 		const va = a[matchedKey];
 		const vb = b[matchedKey];
-		if (va === undefined || va === null) return 1;
-		if (vb === undefined || vb === null) return -1;
-		const sa = String(va);
-		const sb = String(vb);
-		// Use numeric comparison when both values are numeric strings
-		const na = Number(sa);
-		const nb = Number(sb);
-		if (!Number.isNaN(na) && !Number.isNaN(nb)) return (na - nb) * direction;
-		return (sa < sb ? -1 : sa > sb ? 1 : 0) * direction;
+		const aMissing = va === undefined || va === null;
+		const bMissing = vb === undefined || vb === null;
+		if (aMissing || bMissing)
+			return aMissing === bMissing ? 0 : aMissing ? 1 : -1;
+		const ra = rank(va);
+		const rb = rank(vb);
+		let cmp: number;
+		if ("n" in ra && "n" in rb) cmp = ra.n - rb.n;
+		else if ("n" in ra) cmp = -1;
+		else if ("n" in rb) cmp = 1;
+		else if ("s" in ra && "s" in rb)
+			cmp = ra.s < rb.s ? -1 : ra.s > rb.s ? 1 : 0;
+		else cmp = 0;
+		return cmp * direction;
 	});
 }
 

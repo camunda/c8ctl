@@ -256,6 +256,13 @@ export function findProjectRoot(
  * @param skippedExtensions - Mutable set that accumulates extensions
  *   skipped during directory walks, so the caller can log them.
  */
+/** ENOENT/ENOTDIR: the path vanished (or a parent became a file). */
+function isGone(error: unknown): boolean {
+	const code =
+		error instanceof Error && "code" in error ? error.code : undefined;
+	return code === "ENOENT" || code === "ENOTDIR";
+}
+
 async function collectResourceFiles(
 	dirPath: string,
 	collected: ResourceRef[] = [],
@@ -276,7 +283,15 @@ async function collectResourceFiles(
 		return collected;
 	}
 
-	const stat = await statPath(dirPath);
+	let stat: Awaited<ReturnType<typeof statPath>>;
+	try {
+		stat = await statPath(dirPath);
+	} catch (error) {
+		// Removed between the existence check and the stat: it is gone,
+		// like a path that never existed.
+		if (isGone(error)) return collected;
+		throw unreadableResource(dirPath, error);
+	}
 
 	// Set basePath to a directory on first call — when the initial input
 	// is a file, use its parent so findGroupRoot can walk up correctly.
@@ -317,6 +332,10 @@ async function collectResourceFiles(
 		try {
 			entries = await readdir(dirPath, { withFileTypes: true });
 		} catch (error) {
+			// A folder removed while the scan walks it (e.g. a build tool's
+			// temporary folder) is removed, not unreadable: the rest of the
+			// project still deploys.
+			if (isGone(error)) return collected;
 			throw unreadableResource(dirPath, error);
 		}
 
@@ -793,6 +812,7 @@ export async function selectResourcesForPaths(
 				entry.patterns,
 				{
 					signal,
+					onWarning: (message) => notify(`⚠️  ${message}`),
 				},
 			);
 			for (const rel of selected) {

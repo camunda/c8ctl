@@ -7,6 +7,7 @@ import { join } from "node:path";
 import {
 	ensurePluginsDir,
 	handleCommandError,
+	redactText,
 	sortTableData,
 } from "../../core/index.ts";
 import {
@@ -19,6 +20,7 @@ import {
 import { parseBetween } from "../../utils/index.ts";
 import {
 	notAPluginMessage,
+	pluginSourceUrlSpellings,
 	scanInstalledPlugins,
 	stripVersionSuffix,
 } from "../helpers/plugin-helpers.ts";
@@ -97,14 +99,29 @@ export const listPluginsCommand = defineCommand(
 				const installedVersion = isInstalled
 					? getInstalledPluginVersion(nodeModulesPath, storeName)
 					: null;
-				const sourceVersion = getVersionFromSource(plugin.source, plugin.name);
+				const knownUrls = pluginSourceUrlSpellings(plugin.source);
+				// The version parsed from a source can be the whole source URL
+				// (`alias@https://…?auth=…`), so it is redacted like Source.
+				const rawSourceVersion = getVersionFromSource(
+					plugin.source,
+					plugin.name,
+				);
+				const sourceVersion =
+					rawSourceVersion === null || rawSourceVersion === undefined
+						? rawSourceVersion
+						: redactText(rawSourceVersion, {
+								knownUrls: [
+									...knownUrls,
+									...pluginSourceUrlSpellings(rawSourceVersion),
+								],
+							});
 				installedAtMs.set(plugin.name, new Date(plugin.installedAt).getTime());
 
 				plugins.push({
 					Name: plugin.name,
 					Version: installedVersion ?? sourceVersion ?? "Unknown",
 					Status: installStatus,
-					Source: plugin.source,
+					Source: redactText(plugin.source, { knownUrls }),
 					"Installed At": new Date(plugin.installedAt).toLocaleString(),
 				});
 

@@ -547,3 +547,69 @@ describe("Cluster Plugin – runClusterSecrets", () => {
 		assert.ok(output.includes("No c8run installed locally"));
 	});
 });
+
+describe("Cluster Plugin – invalid --c8-version for local commands", () => {
+	let cacheDir: string;
+	let previousCacheDir: string | undefined;
+	let errors: string[];
+	let logs: string[];
+	let originalError: typeof console.error;
+	let originalLog: typeof console.log;
+
+	beforeEach(() => {
+		cacheDir = mkdtempSync(join(tmpdir(), "c8ctl-badversion-"));
+		previousCacheDir = process.env.C8RUN_CACHE_DIR;
+		process.env.C8RUN_CACHE_DIR = cacheDir;
+		errors = [];
+		logs = [];
+		originalError = console.error;
+		originalLog = console.log;
+		console.error = (...args: unknown[]) => {
+			errors.push(args.map(String).join(" "));
+		};
+		console.log = (...args: unknown[]) => {
+			logs.push(args.map(String).join(" "));
+		};
+	});
+
+	afterEach(() => {
+		console.error = originalError;
+		console.log = originalLog;
+		if (previousCacheDir === undefined) delete process.env.C8RUN_CACHE_DIR;
+		else process.env.C8RUN_CACHE_DIR = previousCacheDir;
+		rmSync(cacheDir, { recursive: true, force: true });
+	});
+
+	for (const command of ["secrets", "physical-tenants"]) {
+		for (const dryRun of [false, true]) {
+			for (const bad of ["../outside", "bad version"]) {
+				test(`cluster ${command} --c8-version ${JSON.stringify(bad)}${dryRun ? " --dry-run" : ""} fails cleanly with exit 1`, async () => {
+					let exitCode: number | string | null | undefined;
+					const restore = mockProcessExit((code) => {
+						exitCode = code;
+					});
+					try {
+						await assert.rejects(
+							plugin.commands.cluster(
+								[command, "--c8-version", bad, "list"],
+								{},
+								{ dryRun },
+							),
+							/exit/,
+						);
+					} finally {
+						restore();
+					}
+					assert.strictEqual(exitCode, 1);
+					const output = errors.join("\n");
+					assert.match(output, /Invalid version string/);
+					assert.doesNotMatch(output, /Unexpected error|\n\s+at /);
+					assert.ok(
+						!logs.some((l) => l.includes('"dryRun":true')),
+						"a dry run must not preview an invalid version",
+					);
+				});
+			}
+		}
+	}
+});

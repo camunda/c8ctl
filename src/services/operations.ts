@@ -306,7 +306,7 @@ export async function callOperation<Op extends ClusterOperation>(
 ): Promise<OperationResult<Op>> {
 	assertOperation(input.operation);
 	assertNoDotSegmentPathParams(specPaths.get(input.operation), input.input);
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const consistency = consistencyOf(input.operation, input.waitUpToMs);
 	const call = {
 		operation: input.operation,
@@ -366,7 +366,7 @@ export async function callOperationByName(
 	const { operation } = input;
 	if (!isClusterOperation(operation)) {
 		const spec = refreshedOperation("cluster-api", operation, input.spec, ctx);
-		const { client, defaultTenantId } = connect(input.target, ctx);
+		const { client, defaultTenantId } = await connect(input.target, ctx);
 		const completed = withTenantDefault(
 			operation,
 			input.input,
@@ -389,7 +389,7 @@ export async function callOperationByName(
 		);
 	}
 	assertNoDotSegmentPathParams(specPaths.get(operation), input.input);
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const body = withTenantDefault(
 		operation,
 		input.input,
@@ -430,7 +430,7 @@ export async function callPagedOperation<Op extends PagedOperation>(
 			{ field: "operation" },
 		);
 	}
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const completed = completeInput(
 		input.operation,
 		input.input,

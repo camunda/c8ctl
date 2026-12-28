@@ -99,8 +99,8 @@ describe("CLI behavioural: search incident --includeCalled", () => {
 		assert.match(result.stderr, /"field":"processInstanceKey"/);
 	});
 
-	test("list incident does not accept --includeCalled", async () => {
-		const result = await c8(
+	test("list incident accepts --includeCalled, like search incident", async () => {
+		const list = await c8(
 			"list",
 			"inc",
 			"--dry-run",
@@ -108,8 +108,22 @@ describe("CLI behavioural: search incident --includeCalled", () => {
 			PROCESS_INSTANCE_KEY,
 			"--includeCalled",
 		);
+		const search = await c8(
+			"search",
+			"inc",
+			"--dry-run",
+			"--processInstanceKey",
+			PROCESS_INSTANCE_KEY,
+			"--includeCalled",
+		);
 
-		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
-		assert.match(result.stderr, /--includeCalled not recognized/);
+		assert.strictEqual(list.status, 0, `stderr: ${list.stderr}`);
+		assert.doesNotMatch(list.stderr, /not recognized/);
+		const { url, body } = JSON.parse(list.stdout);
+		assert.match(url, /\/process-instances\/\d+\/incidents\/search$/);
+		assert.deepStrictEqual(
+			{ url, body },
+			(({ url, body }) => ({ url, body }))(JSON.parse(search.stdout)),
+		);
 	});
 });

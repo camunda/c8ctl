@@ -19,7 +19,7 @@ import {
 } from "../command-registry.ts";
 import {
 	extensionCatalog,
-	extensionFlags,
+	extensionCompletionFlags,
 	extensionsStamp,
 	installedExtensions,
 	reservedExtensionNames,
@@ -51,7 +51,7 @@ function registryEntries(): [string, CommandDef][] {
 					requiresResource: false,
 					resources: catalog.resources(),
 					resourceWords: catalog.operationWords(),
-					flags: extensionFlags(e),
+					flags: extensionCompletionFlags(e),
 				},
 			];
 		});
@@ -263,6 +263,54 @@ function globalValueOptions(): string[] {
 		.flatMap((f) => [`--${f.name}`, ...(f.short ? [`-${f.short}`] : [])]);
 }
 
+/**
+ * Value-taking options whose value is not a positional word when the
+ * scripts look for a verb's resource: the global ones and `help`'s own
+ * string flags (`help --output text` names no help topic).
+ */
+function positionalValueOptions(): string[] {
+	// After the verb `--version` / `-v` takes a value (the definition-version
+	// filter), unlike before it; the bash/zsh scans start after the verb.
+	return unique([...globalValueOptions(), "--version", "-v"]);
+}
+
+/**
+ * Each verb's own string flags (e.g. `cluster-api --body`, `help --output`,
+ * a flag-aware plugin's `feel --engine`),
+ * whose value is not a positional word either. Keyed by verb and alias, for
+ * every verb: an unfinished value is never a positional word.
+ */
+function verbValueOptions(
+	verbInfos: VerbInfo[],
+): { verbs: string[]; options: string[] }[] {
+	return verbInfos
+		.map((v) => {
+			const def = registryEntries().find(([verb]) => verb === v.verb)?.[1];
+			// A flag-aware plugin verb (e.g. `feel --engine`) declares its flags
+			// on the plugin, not in the registry; a built-in shadows it.
+			const plugin = def
+				? undefined
+				: getPluginCommandsInfo().find(
+						(p) => p.commandName === v.verb && !p.passthrough,
+					);
+			const flagSets = [
+				def?.flags ?? {},
+				...Object.values(def?.resourceFlags ?? {}),
+				plugin?.flags ?? {},
+			];
+			const options = flagSets.flatMap((flags) =>
+				flagEntries(flags)
+					.filter(([, f]) => f.type === "string")
+					.flatMap(([name, f]) => [
+						`--${name}`,
+						...(f.short ? [`-${f.short}`] : []),
+					]),
+			);
+			return { verbs: [v.verb, ...v.aliases], options: unique(options) };
+		})
+		.filter((e) => e.options.length > 0);
+}
+
 /** Words that end a value-taking global without a value: `--` and global flags. */
 function globalFlagTokens(): string[] {
 	return [
@@ -446,7 +494,7 @@ function generateBashCompletion(): string {
 				`  local help_resources="${helpResources.map((r) => r.name).join(" ")}"`,
 			);
 			caseBranches.push(
-				`        help)\n          COMPREPLY=( $(compgen -W "\${help_resources}" -- "\${cur}") )\n          ;;`,
+				`        ${casePattern([v.verb, ...v.aliases])})\n          COMPREPLY=( $(compgen -W "\${help_resources}" -- "\${cur}") )\n          ;;`,
 			);
 			continue;
 		}
@@ -484,6 +532,63 @@ _c8ctl_completions() {
   prev="\${COMP_WORDS[COMP_CWORD-1]}"
   words=("\${COMP_WORDS[@]}")
   cword=\${COMP_CWORD}
+
+  # Bash splits words at COMP_WORDBREAKS, so \`--profile=modeler:demo\`
+  # arrives as \`--profile\`, \`=\`, \`modeler\`, \`:\`, \`demo\`. Rejoin
+  # the pieces so each option and its value are one word, as in zsh.
+  local -a joined=()
+  # Glue only words that touch in COMP_LINE: \`--profile= help\` keeps
+  # \`help\` a word of its own. COMP_LINE may hold a preceding command
+  # (\`echo foo; c8ctl ...\`), so find where COMP_WORDS starts by peeling
+  # the words off the end of COMP_LINE (one pass, no per-character scan);
+  # if they do not line up, glue every piece.
+  local j k glue=0 jcword=0 pos=0 start=-1 rest trimmed adjacent track=0 n
+  if [[ -n \${COMP_LINE+x} ]]; then
+    # Peel from the cursor's word back, so a following command
+    # (\`c8ctl ... li<TAB>; echo done\`) does not break the alignment.
+    rest="\${COMP_LINE}"
+    k=$(( \${#COMP_WORDS[@]} - 1 ))
+    if [[ -n \${COMP_POINT+x} ]] && (( COMP_POINT <= \${#COMP_LINE} )); then
+      trimmed="\${COMP_LINE:COMP_POINT}"
+      trimmed="\${trimmed%%[[:space:];&|<>()]*}"
+      rest="\${COMP_LINE:0:COMP_POINT}\${trimmed}"
+      k=\${COMP_CWORD}
+    fi
+    for (( j = k; j >= 0; j-- )); do
+      rest="\${rest%"\${rest##*[![:space:]]}"}"
+      n=\${#COMP_WORDS[j]}
+      (( n <= \${#rest} )) || break
+      [[ "\${rest:\${#rest}-n}" == "\${COMP_WORDS[j]}" ]] || break
+      rest="\${rest:0:\${#rest}-n}"
+    done
+    (( j < 0 )) && start=\${#rest}
+  fi
+  (( start >= 0 )) && track=1 && pos=$start
+  for (( j = 0; j < \${#COMP_WORDS[@]}; j++ )); do
+    adjacent=1
+    if (( track )); then
+      rest="\${COMP_LINE:pos}"
+      trimmed="\${rest#"\${rest%%[![:space:]]*}"}"
+      (( j > 0 && \${#trimmed} != \${#rest} )) && adjacent=0
+      pos=$(( pos + \${#rest} - \${#trimmed} + \${#COMP_WORDS[j]} ))
+    fi
+    if (( j > 0 && adjacent )) && { (( glue )) || [[ \${COMP_WORDS[j]} == [=:]* ]]; }; then
+      joined[\${#joined[@]}-1]+="\${COMP_WORDS[j]}"
+    else
+      joined+=("\${COMP_WORDS[j]}")
+    fi
+    [[ \${COMP_WORDS[j]} == *[=:] ]] && glue=1 || glue=0
+    (( j == COMP_CWORD )) && jcword=$(( \${#joined[@]} - 1 ))
+  done
+  words=("\${joined[@]}")
+  cword=\${jcword}
+
+  # The current word is an option's value (\`--output=te<TAB>\`): offer
+  # files for it, never verbs, topics or resources.
+  if [[ \${words[cword]} == -*=* ]]; then
+    COMPREPLY=( $(compgen -f -- "\${cur}") )
+    return
+  fi
 
   # Commands (verbs)
   local verbs="${verbsStr}"
@@ -527,25 +632,77 @@ ${reachablePluginCmds(pluginCmds)
     esac
   fi
 
-  case \${cword} in
+  # Positional words after the verb, skipping flags and option
+  # values, so \`help --json list <TAB>\` and \`help list --json <TAB>\`
+  # find the resource as the completion query does.
+  local -a positionals=()
+  local in_value=0
+  # The verb's own value-taking options (e.g. \`cluster-api --body\`).
+  local verb_value_opts=""
+  case "\${words[verb_index]}" in
+${verbValueOptions(verbInfos)
+	.map(
+		({ verbs, options }) =>
+			`        ${casePattern(verbs)}) verb_value_opts="${options.join(" ")}" ;;`,
+	)
+	.join("\n")}
+  esac
+  # \`--output=te<TAB>\`: the current word is an option's value.
+  [[ \${words[cword]} == -*=* ]] && in_value=1
+  local i=$(( verb_index + 1 ))
+  while (( i < cword )); do
+    local takes_value=0
+    case "\${words[i]}" in
+      ${positionalValueOptions().join("|")}) takes_value=1 ;;
+    esac
+    [[ " \${verb_value_opts} " == *" \${words[i]} "* ]] && takes_value=1
+    if (( takes_value )); then
+      case "\${words[i+1]%%=*}" in
+        ${globalFlagTokens().join("|")}) (( i += 1 )) ;;
+        *) (( i + 1 == cword )) && in_value=1; (( i += 2 )) ;;
+      esac
+    elif [[ \${words[i]} == -* ]]; then
+      (( i += 1 ))
+    else
+      positionals+=("\${words[i]}"); (( i += 1 ))
+    fi
+  done
+  # Which word the cursor completes, counted from the verb rather than
+  # from \`c8ctl\`: global options before the verb (\`--version\` / \`-v\`
+  # take no value there) and options after it (\`get --version 3\`) do
+  # not move the verb or resource slot, as in the completion query (#1576).
+  local slot=3
+  if (( verb_index > cword )); then
+    # The current word is a leading global option's value.
+    return
+  elif (( verb_index == cword )); then
+    slot=1
+  elif (( ! in_value )) && (( \${#positionals[@]} == 0 )) && [[ \${cur} != -* ]]; then
+    slot=2
+  fi
+  local verb="\${words[verb_index]}"
+
+  case \${slot} in
     1)
       # Complete verbs
       COMPREPLY=( $(compgen -W "\${verbs}" -- "\${cur}") )
       ;;
     2)
       # Complete resources based on verb
-      local verb="\${words[1]}"
       case "\${verb}" in
 ${caseBranches.join("\n")}
       esac
       ;;
     *)
-      # Complete flags or files
-      local verb="\${words[1]}"
-      if (( cword == verb_index + 2 )) && [[ \${cur} != -* ]]; then
-        case "\${words[verb_index]}:\${words[verb_index+1]}" in
+      # Complete resource words, flags or files.
+      # The current word is an unfinished option value: offer no
+      # topics or resources, as the completion query does.
+      if (( verb_index < cword )) && (( ! in_value )) && [[ \${cur} != -* ]]; then
+        if (( \${#positionals[@]} == 1 )); then
+          case "\${words[verb_index]}:\${positionals[0]}" in
 ${bashResourceWordCases}
-        esac
+          esac
+        fi
       fi
       local flag_set="\${flags}"
       # If the current verb is a passthrough plugin command, restrict
@@ -636,7 +793,7 @@ function generateZshCompletion(): string {
 				(r) => `            '${r.name}:${escZsh(r.description)}'`,
 			);
 			resourceCases.push(
-				`        help)\n          resources=(\n${entries.join("\n")}\n          )\n          _describe 'resource' resources\n          ;;`,
+				`        ${casePattern([v.verb, ...v.aliases])})\n          resources=(\n${entries.join("\n")}\n          )\n          _describe 'resource' resources\n          ;;`,
 			);
 			continue;
 		}
@@ -706,24 +863,77 @@ ${pluginCaseLines.join("\n")}
     esac
   fi
 
-  case $CURRENT in
-    2)
+  # Positional words after the verb, skipping flags and option
+  # values, so \`help --json list <TAB>\` and \`help list --json <TAB>\`
+  # find the resource as the completion query does.
+  local -a positionals
+  positionals=()
+  local in_value=0
+  # The verb's own value-taking options (e.g. \`cluster-api --body\`).
+  local verb_value_opts=""
+  case "\${words[verb_index]}" in
+${verbValueOptions(verbInfos)
+	.map(
+		({ verbs, options }) =>
+			`        ${casePattern(verbs)}) verb_value_opts="${options.join(" ")}" ;;`,
+	)
+	.join("\n")}
+  esac
+  [[ \${words[CURRENT]} == -*=* ]] && in_value=1
+  local i=$(( verb_index + 1 ))
+  while (( i < CURRENT )); do
+    local takes_value=0
+    case "\${words[i]}" in
+      ${positionalValueOptions().join("|")}) takes_value=1 ;;
+    esac
+    [[ " \${verb_value_opts} " == *" \${words[i]} "* ]] && takes_value=1
+    if (( takes_value )); then
+      case "\${words[i+1]%%=*}" in
+        ${globalFlagTokens().join("|")}) (( i += 1 )) ;;
+        *) (( i + 1 == CURRENT )) && in_value=1; (( i += 2 )) ;;
+      esac
+    elif [[ \${words[i]} == -* ]]; then
+      (( i += 1 ))
+    else
+      positionals+=("\${words[i]}"); (( i += 1 ))
+    fi
+  done
+  # Which word the cursor completes, counted from the verb rather than
+  # from \`c8ctl\`: global options before the verb (\`--version\` / \`-v\`
+  # take no value there) and options after it (\`get --version 3\`) do
+  # not move the verb or resource slot, as in the completion query (#1576).
+  local slot=3
+  if (( verb_index > CURRENT )); then
+    # The current word is a leading global option's value.
+    return
+  elif (( verb_index == CURRENT )); then
+    slot=1
+  elif (( ! in_value )) && (( \${#positionals} == 0 )) && [[ \${words[CURRENT]} != -* ]]; then
+    slot=2
+  fi
+
+  case $slot in
+    1)
       _describe 'command' verbs
       ;;
-    3)
-      case "\${words[2]}" in
+    2)
+      case "\${words[verb_index]}" in
 ${resourceCases.join("\n")}
       esac
       ;;
     *)
-      if (( CURRENT == verb_index + 2 )) && [[ \${words[CURRENT]} != -* ]]; then
-        case "\${words[verb_index]}:\${words[verb_index+1]}" in
+      # The current word is an unfinished option value: offer no
+      # topics or resources, as the completion query does.
+      if (( verb_index < CURRENT )) && (( ! in_value )) && [[ \${words[CURRENT]} != -* ]]; then
+        if (( \${#positionals} == 1 )); then
+          case "\${words[verb_index]}:\${positionals[1]}" in
 ${zshResourceWordCases}
-        esac
+          esac
+        fi
       fi
       # Passthrough verbs (#366): only c8ctl globals are meaningful;
       # everything else is forwarded verbatim to the wrapped tool.
-      case "\${words[2]}" in
+      case "\${words[verb_index]}" in
 ${passthroughVerbs.map((v) => `        ${casePattern([v.verb])}) _arguments \${global_flags[@]}; return ;;`).join("\n") || "        # (no passthrough verbs registered)"}
       esac
       _arguments \${flags[@]}
@@ -883,13 +1093,14 @@ function generateFishCompletion(): string {
 	for (const v of verbInfos) {
 		if (v.verb === "help") {
 			lines.push(`# Resources for 'help' command`);
+			const helpSeen = [v.verb, ...v.aliases].join(" ");
 			for (const r of helpResources) {
 				const desc = escFish(r.description);
 				lines.push(
-					`complete -c c8ctl -n '__fish_seen_subcommand_from help' -a '${r.name}' -d '${desc}'`,
+					`complete -c c8ctl -n '__fish_seen_subcommand_from ${helpSeen}; and test (count (__c8ctl_positionals)) -eq 1' -a '${r.name}' -d '${desc}'`,
 				);
 				lines.push(
-					`complete -c c8 -n '__fish_seen_subcommand_from help' -a '${r.name}' -d '${desc}'`,
+					`complete -c c8 -n '__fish_seen_subcommand_from ${helpSeen}; and test (count (__c8ctl_positionals)) -eq 1' -a '${r.name}' -d '${desc}'`,
 				);
 			}
 			lines.push("");
@@ -923,15 +1134,16 @@ function generateFishCompletion(): string {
 		if (v.resources.length === 0) continue;
 
 		const seenFrom = [v.verb, ...v.aliases].join(" ");
+		// Only at the resource slot: options after the verb (`get --version
+		// 3`) do not move it, and a later word is not a resource (#1576).
+		const resourceSlot = `__fish_seen_subcommand_from ${seenFrom}; and test (count (__c8ctl_positionals)) -eq 1`;
 		lines.push(`# Resources for '${v.verb}' command`);
 		for (const r of v.resources) {
 			const desc = escFish(`${capitalize(v.verb)} ${resourceDisplayName(r)}`);
 			lines.push(
-				`complete -c c8ctl -n '__fish_seen_subcommand_from ${seenFrom}' -a '${r}' -d '${desc}'`,
+				`complete -c c8ctl -n '${resourceSlot}' -a '${r}' -d '${desc}'`,
 			);
-			lines.push(
-				`complete -c c8 -n '__fish_seen_subcommand_from ${seenFrom}' -a '${r}' -d '${desc}'`,
-			);
+			lines.push(`complete -c c8 -n '${resourceSlot}' -a '${r}' -d '${desc}'`);
 		}
 		lines.push("");
 	}
@@ -946,6 +1158,9 @@ function generateFishCompletion(): string {
 			"  set -l toks (commandline -opc)",
 			"  set -e toks[1]",
 			"  set -l skip 0",
+			"  set -l seen 0",
+			// The verb's own value-taking options (e.g. `cluster-api --body`).
+			"  set -l verb_opts",
 			"  for t in $toks",
 			"    if test $skip -eq 1",
 			"      set skip 0",
@@ -954,11 +1169,31 @@ function generateFishCompletion(): string {
 			"        continue",
 			"      end",
 			"    end",
+			"    if test $seen -eq 1; and contains -- $t $verb_opts",
+			"      set skip 1",
+			"      continue",
+			"    end",
 			"    switch $t",
-			`      case ${globalValueOptions().join(" ")}`,
+			// Before the verb `--version` / `-v` is boolean.
+			"      case --version -v",
+			"        if test $seen -eq 1",
+			"          set skip 1",
+			"        end",
+			`      case ${positionalValueOptions()
+				.filter((o) => o !== "--version" && o !== "-v")
+				.join(" ")}`,
 			"        set skip 1",
 			"      case '-*'",
 			"      case '*'",
+			"        if test $seen -eq 0",
+			"          switch $t",
+			...verbValueOptions(verbInfos).flatMap(({ verbs, options }) => [
+				`            case ${verbs.join(" ")}`,
+				`              set verb_opts ${options.join(" ")}`,
+			]),
+			"          end",
+			"        end",
+			"        set seen 1",
 			"        echo $t",
 			"    end",
 			"  end",
@@ -1001,15 +1236,42 @@ function sharedAliases(verbInfos: VerbInfo[]): [string, VerbInfo[]][] {
 
 /** Every (verb form, resource, words) triple of the verbs' resource words. */
 function resourceWordEntries(verbInfos: VerbInfo[]) {
-	return verbInfos.flatMap((v) =>
-		Object.entries(v.resourceWords)
-			.filter(([, words]) => words.length > 0)
-			.map(([resource, words]) => ({
-				verbs: [v.verb, ...v.aliases],
-				resource,
-				words,
-			})),
-	);
+	return [
+		...verbInfos.flatMap((v) =>
+			Object.entries(v.resourceWords)
+				.filter(([, words]) => words.length > 0)
+				.map(([resource, words]) => ({
+					verbs: [v.verb, ...v.aliases],
+					resource,
+					words,
+				})),
+		),
+		...helpTopicWordEntries(verbInfos),
+	];
+}
+
+/**
+ * `help <topic> ` words for the generated scripts: what
+ * `c8ctl complete --line "c8ctl help <topic> "` offers — a verb's
+ * resources, or the verbs that take a resource — so the shells complete
+ * the help context the same way the completion query does.
+ */
+function helpTopicWordEntries(verbInfos: VerbInfo[]) {
+	const helpInfo = verbInfos.find((v) => v.verb === "help");
+	if (!helpInfo) return [];
+	const topics = unique([
+		...verbInfos.flatMap((v) => [v.verb, ...v.aliases]),
+		...deriveHelpResources().map((r) => r.name),
+		...verbInfos.flatMap((v) => v.resources),
+	]);
+	return topics.flatMap((topic) => {
+		const words = completeTokens(["help", topic], "")
+			.candidates.filter((c) => c.kind !== "flag")
+			.map((c) => c.value);
+		return words.length > 0
+			? [{ verbs: ["help", ...helpInfo.aliases], resource: topic, words }]
+			: [];
+	});
 }
 
 function capitalize(s: string): string {
@@ -1319,13 +1581,15 @@ export function installCompletion(
  * or if the embedded version matches the running CLI version.
  * Synchronous write (~1ms for a few KB).
  */
-export function refreshCompletionsIfStale(isDryRun = false): void {
-	// Skip in dry-run mode — refresh is a side effect
-	if (isDryRun) return;
-
+/**
+ * The shells whose installed completion script is out of date (written by
+ * another version, or without a version header). Empty when none is
+ * installed or all are current.
+ */
+export function staleCompletionShells(): string[] {
 	// Use the same source of truth as generateForShell() for version headers
 	const currentVersion = completionStamp();
-
+	const stale: string[] = [];
 	// Check each shell — user may have installed for multiple shells
 	for (const shell of ["bash", "zsh", "fish"]) {
 		const filePath = getCompletionFilePath(shell);
@@ -1336,7 +1600,17 @@ export function refreshCompletionsIfStale(isDryRun = false): void {
 		} else if (installed === currentVersion) {
 			continue; // up to date
 		}
+		stale.push(shell);
+	}
+	return stale;
+}
 
+export function refreshCompletionsIfStale(isDryRun = false): void {
+	// Skip in dry-run mode — refresh is a side effect
+	if (isDryRun) return;
+
+	for (const shell of staleCompletionShells()) {
+		const filePath = getCompletionFilePath(shell);
 		// Stale — regenerate
 		try {
 			const script = generateForShell(shell);
@@ -1584,7 +1858,12 @@ export function completeTokens(
 				Object.values(table).find(
 					(d) => d.short !== undefined && d.short === name,
 				);
-			if (def?.type === "string") pendingFlag = name;
+			// Before the verb `--version` / `-v` is boolean (show the CLI
+			// version), as `splitGlobals` parses it; after the verb it takes
+			// the definition version (#1576).
+			const preVerbVersion =
+				positionals.length === 0 && def === GLOBAL_FLAGS.version;
+			if (def?.type === "string" && !preVerbVersion) pendingFlag = name;
 			continue;
 		}
 		positionals.push(token);

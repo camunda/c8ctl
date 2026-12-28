@@ -12,8 +12,6 @@ import {
 import {
 	awaitProcessInstance,
 	awaitProcessInstanceRequest,
-	cancelProcessInstance,
-	cancelProcessInstanceRequest,
 	createProcessInstance,
 	createProcessInstanceRequest,
 	getProcessInstance,
@@ -30,10 +28,6 @@ import {
 	modifyProcessInstancesRequest,
 	ProcessDefinitionKey,
 	type ProcessInstanceModificationInstruction,
-	resumeProcessInstance,
-	resumeProcessInstanceRequest,
-	suspendProcessInstance,
-	suspendProcessInstanceRequest,
 } from "../services/index.ts";
 import {
 	parseActivateFlag,
@@ -48,6 +42,10 @@ import {
 	toBatchMoveInstruction,
 	validateVersionFlag,
 } from "../utils/index.ts";
+import {
+	CREATE_INSTANCE_OUTCOME_CHECK,
+	outcomeUnknownHints,
+} from "./helpers/outcome-unknown.ts";
 
 /**
  * List process instances
@@ -81,7 +79,12 @@ export const listProcessInstancesCommand = defineServiceCommand(
 		render: ({ items }, input, scope) => ({
 			kind: "list",
 			items: items.map((pi) => ({
-				Key: `${pi.hasIncident ? "⚠ " : ""}${pi.processInstanceKey}`,
+				// The deprecated `search pi` keeps its undecorated key, so
+				// scripts can pass it on to `get` or `cancel`.
+				Key:
+					pi.hasIncident && !scope.deprecatedAlias
+						? `⚠ ${pi.processInstanceKey}`
+						: pi.processInstanceKey,
 				"Business ID": pi.businessId || "-",
 				"Process ID": pi.processDefinitionId,
 				State: pi.state,
@@ -210,13 +213,16 @@ export const createProcessInstanceCommand = defineCommand(
 
 		if (awaitCompletion) {
 			// When awaitCompletion is true, the API returns the completed process instance with variables
-			logger.success("Process instance completed", result.processInstanceKey);
+			logger.success("Process instance completed", result.processInstanceKey, {
+				dataFollows: true,
+			});
 			logger.json(result);
 		} else {
 			// When awaitCompletion is false, just show the process instance key
 			logger.success("Process instance created", result.processInstanceKey);
 		}
 	},
+	{ errorHints: outcomeUnknownHints(CREATE_INSTANCE_OUTCOME_CHECK) },
 );
 
 /**
@@ -248,69 +254,12 @@ export const awaitProcessInstanceCommand = defineCommand(
 			{},
 		);
 
-		logger.success("Process instance completed", result.processInstanceKey);
+		logger.success("Process instance completed", result.processInstanceKey, {
+			dataFollows: true,
+		});
 		logger.json(result);
 	},
-);
-
-/**
- * Cancel process instance
- */
-export const cancelProcessInstanceCommand = defineServiceCommand(
-	"cancel",
-	"process-instance",
-	{
-		toInput: (_flags, args) => ({ processInstanceKey: args.key }),
-		dryRun: {
-			command: "cancel process-instance",
-			request: cancelProcessInstanceRequest,
-		},
-		service: cancelProcessInstance,
-		render: ({ processInstanceKey }) => ({
-			kind: "success",
-			message: `Process instance ${processInstanceKey} cancelled`,
-		}),
-	},
-);
-
-/**
- * Suspend process instance
- */
-export const suspendProcessInstanceCommand = defineServiceCommand(
-	"suspend",
-	"process-instance",
-	{
-		toInput: (_flags, args) => ({ processInstanceKey: args.key }),
-		dryRun: {
-			command: "suspend process-instance",
-			request: suspendProcessInstanceRequest,
-		},
-		service: suspendProcessInstance,
-		render: ({ processInstanceKey }) => ({
-			kind: "success",
-			message: `Process instance ${processInstanceKey} suspended`,
-		}),
-	},
-);
-
-/**
- * Resume process instance
- */
-export const resumeProcessInstanceCommand = defineServiceCommand(
-	"resume",
-	"process-instance",
-	{
-		toInput: (_flags, args) => ({ processInstanceKey: args.key }),
-		dryRun: {
-			command: "resume process-instance",
-			request: resumeProcessInstanceRequest,
-		},
-		service: resumeProcessInstance,
-		render: ({ processInstanceKey }) => ({
-			kind: "success",
-			message: `Process instance ${processInstanceKey} resumed`,
-		}),
-	},
+	{ errorHints: outcomeUnknownHints(CREATE_INSTANCE_OUTCOME_CHECK) },
 );
 
 /** Run a flag-value parser, prefixing its error with the flag name. */

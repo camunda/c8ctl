@@ -37,5 +37,5 @@ export async function createClusterClient(
 	input: CreateClusterClientInput,
 	ctx: C8ctlContext = {},
 ): Promise<ClusterClient> {
-	return connect(input.target, ctx);
+	return await connect(input.target, ctx);
 }

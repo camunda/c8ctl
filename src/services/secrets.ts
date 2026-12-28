@@ -27,7 +27,7 @@ export async function listSecrets(
 	input: ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<SecretList> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { references } = await sendClientCall(
 		client,
 		listSecretsRequest(),

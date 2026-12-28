@@ -1,7 +1,7 @@
 import {
 	ensurePluginsDir,
 	handleCommandError,
-	redactUrlsInText,
+	redactText,
 } from "../../core/index.ts";
 import { addPluginToRegistry, defineCommand } from "../../framework/index.ts";
 import { npm } from "../../utils/index.ts";
@@ -13,8 +13,11 @@ import {
 	getInstalledPluginNames,
 	getPackageNameFromSourceUrl,
 	isAcceptedUrl,
+	localInstallNameOfSpec,
+	localSourceUrlOfSpec,
 	packageNameOfSpec,
 	STORE_NPM_FLAGS,
+	storeSourceUrlSpellings,
 	toNpmInstallSpec,
 } from "../helpers/plugin-helpers.ts";
 
@@ -62,14 +65,14 @@ export const loadPluginCommand = defineCommand(
 		// The source URL may carry credentials (`https://user:pw@host/…`): every
 		// message that can name it goes through this, including errors thrown
 		// after npm succeeded and JSON-escaped spellings (Windows argument checks).
-		const redactSource = (text: string): string => {
+		const safeSource = (text: string): string => {
 			if (!fromUrl) return text;
 			const known = [fromUrl, toNpmInstallSpec(fromUrl)];
 			const spellings = [
 				...known,
 				...known.map((u) => JSON.stringify(u).slice(1, -1)),
 			];
-			return redactUrlsInText(text, spellings);
+			return redactText(text, { knownUrls: spellings });
 		};
 
 		try {
@@ -91,11 +94,12 @@ export const loadPluginCommand = defineCommand(
 					// null when the source does not name its package: it may
 					// replace any registered plugin (see the guard).
 					getPackageNameFromSourceUrl(fromUrl),
+					["install", toNpmInstallSpec(fromUrl)],
 				);
 
 				// Install from URL (file://, https://, git://, etc.)
 				const installSpec = toNpmInstallSpec(fromUrl);
-				logger.info(`Loading plugin from: ${redactSource(fromUrl)}...`);
+				logger.info(`Loading plugin from: ${safeSource(fromUrl)}...`);
 				try {
 					npm({
 						args: [
@@ -105,12 +109,15 @@ export const loadPluginCommand = defineCommand(
 							pluginsDir,
 							...STORE_NPM_FLAGS,
 						],
-						stdio: "inherit",
+						filterOutput: (text) =>
+							redactText(text, {
+								knownUrls: storeSourceUrlSpellings(fromUrl),
+							}),
 					});
 				} catch (npmError) {
 					const raw =
 						npmError instanceof Error ? npmError.message : String(npmError);
-					throw new Error(redactSource(raw));
+					throw new Error(safeSource(raw));
 				}
 
 				// Extract package name from installed package
@@ -130,7 +137,7 @@ export const loadPluginCommand = defineCommand(
 					throw new Error("Failed to extract plugin name from URL");
 				}
 
-				successDetail = redactSource(fromUrl);
+				successDetail = safeSource(fromUrl);
 			} else {
 				// Install from npm registry by package name
 				if (!packageName)
@@ -148,7 +155,12 @@ export const loadPluginCommand = defineCommand(
 					flags.force,
 					named ?? undefined,
 					named,
+					["install", packageName],
 				);
+				// npm installs an unnamed source under the name in its package.json,
+				// so find that package afterwards, as for --from.
+				const existingPluginNames =
+					named === null ? getInstalledPluginNames(pluginsDir) : undefined;
 				logger.info(`Loading plugin: ${packageName}...`);
 				npm({
 					args: [
@@ -158,11 +170,41 @@ export const loadPluginCommand = defineCommand(
 						pluginsDir,
 						...STORE_NPM_FLAGS,
 					],
-					stdio: "inherit",
+					filterOutput: (text) =>
+						redactText(text, {
+							knownUrls: storeSourceUrlSpellings(packageName),
+						}),
 				});
 
-				pluginName = packageName;
-				pluginSource = packageName;
+				if (named === null && existingPluginNames) {
+					// A local path is matched and recorded as an absolute file URL,
+					// the form --from takes: npm's lockfile records it as `file:`,
+					// a Windows path like C:\\x would otherwise read as a URL scheme,
+					// and sync then works from any directory.
+					// Classified as npm does, so Git shorthand like `org/repo` stays
+					// Git even when a directory of that name exists.
+					const localUrl = localSourceUrlOfSpec(packageName);
+					// A named local spec (`alias@file:./dir`) is installed under
+					// its explicit name, whatever its manifest says; keep the name
+					// in the recorded source so sync installs it the same way.
+					const explicitName = localInstallNameOfSpec(packageName);
+					const source =
+						explicitName && localUrl
+							? `${explicitName}@${localUrl}`
+							: (localUrl ?? packageName);
+					pluginName =
+						explicitName ??
+						extractPackageNameFromUrl(source, pluginsDir, existingPluginNames);
+					if (!pluginName || pluginName.trim() === "") {
+						throw new Error(
+							`Could not determine which package npm installed for ${packageName}. Use "c8 load plugin --from <url>"`,
+						);
+					}
+					pluginSource = source;
+				} else {
+					pluginName = packageName;
+					pluginSource = packageName;
+				}
 
 				successDetail = packageName;
 			}
@@ -194,8 +236,8 @@ export const loadPluginCommand = defineCommand(
 		} catch (error) {
 			// Redact in place so the error keeps its type for handleCommandError.
 			if (fromUrl && error instanceof Error) {
-				error.message = redactSource(error.message);
-				if (error.stack) error.stack = redactSource(error.stack);
+				error.message = safeSource(error.message);
+				if (error.stack) error.stack = safeSource(error.stack);
 			}
 			handleCommandError(logger, "Failed to load plugin", error, [
 				"Check that the plugin name/URL is correct and you have network access if loading from a remote source",

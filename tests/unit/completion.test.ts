@@ -349,7 +349,9 @@ describe("Completion Module", () => {
 		assert.ok(output.includes("'upgrade:Upgrade a plugin'"));
 		assert.ok(output.includes("'downgrade:Downgrade a plugin"));
 		assert.ok(
-			output.includes("'init:Create a new plugin from TypeScript template'"),
+			output.includes(
+				"'init:Create a new plugin from the TypeScript or JavaScript template'",
+			),
 		);
 
 		// Check for flags (descriptions from registry)

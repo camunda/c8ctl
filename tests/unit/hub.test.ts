@@ -26,7 +26,12 @@ import {
 	classifyHubError,
 	createHubApiClient,
 	hubClientFetchOf,
+	hubCredentialSetName,
+	hubTokenProvider,
+	loadHubSdk,
+	toHubAuthError,
 } from "../../src/core/hub-client.ts";
+import { C8ctlError, displayRequestUrl } from "../../src/core/index.ts";
 import { createHubServiceClient } from "../../src/services/index.ts";
 import {
 	type ApiCatalog,
@@ -254,6 +259,9 @@ for (const name of Object.values(uploads).flat()) {
 }
 after(() => rmSync(uploadDir, { recursive: true, force: true }));
 
+// The Hub client tests below create clients directly.
+before(() => loadHubSdk());
+
 before(async () => {
 	server = createServer((req, res) => {
 		let body = "";
@@ -418,7 +426,10 @@ describe("hub dry run equals the request the SDK sends", () => {
 			assert.strictEqual(sent.length, 1);
 			assert.deepStrictEqual(
 				{ method: preview.method, url: preview.url },
-				{ method: sent[0].method, url: `${origin}${sent[0].url}` },
+				{
+					method: sent[0].method,
+					url: displayRequestUrl(`${origin}${sent[0].url}`),
+				},
 			);
 			assert.deepStrictEqual(preview.body, await sentBody(sent[0]));
 		});
@@ -642,8 +653,8 @@ describe("hub authentication errors", () => {
 
 	for (const status of [400, 401, 403]) {
 		test(`a token endpoint ${status} reports rejected credentials`, async () => {
-			// The SDK sends the request without a token when the token request
-			// fails, so Hub answers 401; the hint names the credentials.
+			// The SDK (0.6+) fails the request when the token request fails,
+			// without sending it to Hub; the hint names the credentials.
 			tokenFailWith = status;
 			failUnauthenticated = true;
 			// Keep the SDK's token retries but shrink their backoff: the test
@@ -658,7 +669,13 @@ describe("hub authentication errors", () => {
 			failUnauthenticated = false;
 			assert.notStrictEqual(result.status, 0);
 			const output = result.stdout + result.stderr;
-			assert.match(output, /HTTP 401.*CAMUNDA_CLIENT_ID/s);
+			assert.match(
+				output,
+				new RegExp(
+					`rejected the API client credentials \\(HTTP ${status}\\).*CAMUNDA_CLIENT_ID`,
+					"s",
+				),
+			);
 			assert.ok(!output.includes("client-secret-must-not-leak"), output);
 		});
 	}
@@ -766,6 +783,34 @@ describe("hub Console credential set", () => {
 		});
 	}
 
+	for (const [set, extra] of [
+		["Console", () => ({ ...consoleBlock(), ...clusterClient() })],
+		["CAMUNDA_CLIENT_*", () => clusterClient()],
+		["no", () => ({})],
+	] as const) {
+		test(`--verbose with CAMUNDA_AUTH_STRATEGY=NONE and the ${set} set says no authentication is used`, async () => {
+			const result = await hubInfo(
+				{
+					...extra(),
+					CAMUNDA_OAUTH_URL: `${origin}/oauth/token`,
+					CAMUNDA_AUTH_STRATEGY: "NONE",
+				},
+				"--verbose",
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			const output = result.stdout + result.stderr;
+			assert.match(
+				result.stderr,
+				/Hub credentials: none \(CAMUNDA_AUTH_STRATEGY=NONE: no authentication is used\)/,
+			);
+			assert.doesNotMatch(output, /Hub credentials: the Console set/);
+			assert.doesNotMatch(output, /Hub credentials: CAMUNDA_CLIENT_\*/);
+			assert.ok(!output.includes(CONSOLE_SECRET), output);
+			assert.ok(!output.includes(CLUSTER_SECRET), output);
+			assert.strictEqual(tokenRequests.length, 0);
+		});
+	}
+
 	for (const json of [false, true]) {
 		test(`half a Console pair is a configuration error with the hint, and no secret${json ? " (--json)" : ""}`, async () => {
 			const { CAMUNDA_CONSOLE_CLIENT_ID: _, ...half } = consoleBlock();
@@ -850,6 +895,36 @@ describe("hub token request failures", () => {
 		});
 	}
 
+	/** The 0.6 shape: an outer error with `status`, wrapping the 0.5 shape. */
+	function nestedTokenFetchFailed(status: number): Error {
+		const inner = tokenFetchFailed(
+			Object.assign(new Error(`HTTP ${status}`), { status }),
+		);
+		Object.assign(inner, { status });
+		const outer = new Error("TOKEN_FETCH_FAILED: wrapped", { cause: inner });
+		Object.assign(outer, { code: "TOKEN_FETCH_FAILED", status });
+		return outer;
+	}
+
+	for (const status of [400, 401, 403]) {
+		test(`a nested token endpoint ${status} is unauthorized with the credentials hint`, () => {
+			const error = classifyHubError(nestedTokenFetchFailed(status));
+			assert.strictEqual(error.code, "unauthorized");
+			assert.match(
+				error.message,
+				new RegExp(`HTTP ${status}.*CAMUNDA_CLIENT_ID`, "s"),
+			);
+			assert.strictEqual(error.cause, undefined);
+		});
+	}
+
+	test("a nested token failure without a status is connection-failed", () => {
+		const inner = tokenFetchFailed(new Error("ECONNREFUSED"));
+		const outer = new Error("TOKEN_FETCH_FAILED: wrapped", { cause: inner });
+		Object.assign(outer, { code: "TOKEN_FETCH_FAILED" });
+		assert.strictEqual(classifyHubError(outer).code, "connection-failed");
+	});
+
 	for (const status of [400, 401, 403]) {
 		test(`callHub reports a token endpoint ${status} as unauthorized`, async () => {
 			await assert.rejects(
@@ -900,6 +975,105 @@ describe("hub token request failures", () => {
 			error.message,
 			/Cannot reach the OAuth token endpoint.*CAMUNDA_OAUTH_URL/s,
 		);
+	});
+});
+
+describe("hub request failures", () => {
+	for (const [status, code] of [
+		[401, "unauthorized"],
+		[403, "forbidden"],
+	] as const) {
+		test(`a Hub ${status} is ${code} without response detail`, () => {
+			const error = classifyHubError(
+				Object.assign(new Error("http"), {
+					status,
+					detail: "Bearer secret-token",
+				}),
+			);
+			assert.strictEqual(error.code, code);
+			assert.match(error.message, new RegExp(`HTTP ${status}`));
+			assert.strictEqual(error.cause, undefined);
+			assert.strictEqual(error.problem, undefined);
+		});
+
+		test(`toHubAuthError turns a ${code} C8ctlError into the Hub error`, () => {
+			const error = toHubAuthError(
+				new C8ctlError(code, "echo Bearer secret-token"),
+			);
+			assert.ok(error instanceof C8ctlError);
+			assert.strictEqual(error.code, code);
+			assert.doesNotMatch(error.message, /secret-token/);
+		});
+	}
+
+	test("toHubAuthError keeps other errors", () => {
+		const other = new C8ctlError("not-found", "gone");
+		assert.strictEqual(toHubAuthError(other), other);
+		const plain = new Error("x");
+		assert.strictEqual(toHubAuthError(plain), plain);
+	});
+
+	test("an unreachable Hub is connection-failed and names CAMUNDA_HUB_ADDRESS", () => {
+		const error = classifyHubError(
+			new TypeError("fetch failed", {
+				cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }),
+			}),
+		);
+		assert.strictEqual(error.code, "connection-failed");
+		assert.match(error.message, /Cannot reach Hub: .*CAMUNDA_HUB_ADDRESS/s);
+	});
+
+	test("a C8ctlError is passed through and other failures keep their class", () => {
+		const own = new C8ctlError("cancelled", "stop");
+		assert.strictEqual(classifyHubError(own), own);
+		const error = classifyHubError(
+			Object.assign(new Error("missing"), { status: 404 }),
+		);
+		assert.strictEqual(error.code, "not-found");
+	});
+
+	test("there is no signed-in user token provider yet", () => {
+		assert.strictEqual(hubTokenProvider(), undefined);
+	});
+
+	test("hubCredentialSetName names the set the SDK chose, never a value", () => {
+		const base = {
+			CAMUNDA_HUB_ADDRESS: "https://hub.example.com",
+			CAMUNDA_OAUTH_URL: "https://login.example.com/oauth/token",
+		};
+		const consoleSet = createHubApiClient({
+			env: {
+				...base,
+				CAMUNDA_CONSOLE_CLIENT_ID: "console-id",
+				CAMUNDA_CONSOLE_CLIENT_SECRET: "console-value",
+			},
+		});
+		assert.match(
+			hubCredentialSetName(consoleSet),
+			/^the Console set \(CAMUNDA_CONSOLE_CLIENT_\*\)$/,
+		);
+		const clientSet = createHubApiClient({
+			env: {
+				...base,
+				CAMUNDA_CLIENT_ID: "client-id",
+				CAMUNDA_CLIENT_SECRET: "client-value",
+			},
+		});
+		assert.strictEqual(hubCredentialSetName(clientSet), "CAMUNDA_CLIENT_*");
+		for (const strategy of ["NONE", "none"]) {
+			const none = createHubApiClient({
+				env: {
+					...base,
+					CAMUNDA_AUTH_STRATEGY: strategy,
+					CAMUNDA_CONSOLE_CLIENT_ID: "console-id",
+					CAMUNDA_CONSOLE_CLIENT_SECRET: "console-value",
+				},
+			});
+			assert.strictEqual(
+				hubCredentialSetName(none),
+				"none (CAMUNDA_AUTH_STRATEGY=NONE: no authentication is used)",
+			);
+		}
 	});
 });
 
@@ -1013,17 +1187,18 @@ describe("hub help and completion", () => {
 });
 
 describe("embedded Hub client log level", () => {
-	const level = (client: HubClient) => client.getConfig().logLevel;
-	test("is silent without ctx.env (services never print)", () => {
-		assert.strictEqual(level(createHubServiceClient({}, {})), "silent");
+	const level = async (client: Promise<HubClient>) =>
+		(await client).getConfig().logLevel;
+	test("is silent without ctx.env (services never print)", async () => {
+		assert.strictEqual(await level(createHubServiceClient({}, {})), "silent");
 	});
-	test("an explicit ctx.sdkLogLevel wins, with or without env", () => {
+	test("an explicit ctx.sdkLogLevel wins, with or without env", async () => {
 		assert.strictEqual(
-			level(createHubServiceClient({}, { sdkLogLevel: "warn" })),
+			await level(createHubServiceClient({}, { sdkLogLevel: "warn" })),
 			"warn",
 		);
 		assert.strictEqual(
-			level(
+			await level(
 				createHubServiceClient(
 					{},
 					{ env: { CAMUNDA_SDK_LOG_LEVEL: "debug" }, sdkLogLevel: "error" },
@@ -1032,9 +1207,9 @@ describe("embedded Hub client log level", () => {
 			"error",
 		);
 	});
-	test("with ctx.env and no level, the env's level applies", () => {
+	test("with ctx.env and no level, the env's level applies", async () => {
 		assert.strictEqual(
-			level(
+			await level(
 				createHubServiceClient({}, { env: { CAMUNDA_SDK_LOG_LEVEL: "debug" } }),
 			),
 			"debug",

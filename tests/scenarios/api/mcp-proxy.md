@@ -80,6 +80,50 @@ exit: 1
 Connecting to remote MCP server at: http://test-cluster/mcp/processes
 ```
 
+### A scheme-less address never prints its credentials or query
+
+```sh
+CAMUNDA_BASE_URL= CAMUNDA_AUTH_STRATEGY=NONE CAMUNDA_REST_ADDRESS="//u:pw ScenarioPw1@127.0.0.1:59999/x?tok=@ScenarioTok1" c8 mcp-proxy --verbose --poll-interval 0
+```
+
+exit: 1
+
+```expect contains stderr
+config.hydrated
+```
+
+```expect not-contains stderr
+ScenarioPw1
+```
+
+```expect not-contains stderr
+ScenarioTok1
+```
+
+```expect not-contains stdout
+ScenarioTok1
+```
+
+### The OAuth URL never prints its credentials or query
+
+```sh
+CAMUNDA_BASE_URL= CAMUNDA_AUTH_STRATEGY=OAUTH CAMUNDA_CLIENT_ID=cid CAMUNDA_CLIENT_SECRET=csecret CAMUNDA_OAUTH_URL=http://u:ScenarioPw2@127.0.0.1:59997/token?k=ScenarioTok2 CAMUNDA_REST_ADDRESS=http://127.0.0.1:59998 c8 mcp-proxy --verbose --poll-interval 0
+```
+
+exit: 1
+
+```expect not-contains stderr
+ScenarioPw2
+```
+
+```expect not-contains stderr
+ScenarioTok2
+```
+
+```expect not-contains stdout
+ScenarioTok2
+```
+
 ## Phase 3: against a cluster
 
 ### manual: The proxy starts and lists the tools

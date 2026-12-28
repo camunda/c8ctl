@@ -1,0 +1,8 @@
+{
+	"ratios": {
+		"--version": 3.07,
+		"help": 9.84,
+		"list pi --dry-run": 13.53,
+		"cluster-api process-instances search --dry-run": 13.25
+	}
+}

@@ -29,8 +29,10 @@ import type {
 } from "../core/index.ts";
 import {
 	assertNoDotSegmentOperationParams,
+	displayRequestPreview,
 	getLogger,
 	handleCommandError,
+	isC8ctlError,
 	type Logger,
 	restAddressExactForProfile,
 	restBaseUrlForProfile,
@@ -38,9 +40,16 @@ import {
 	sortTableData,
 } from "../core/index.ts";
 import {
+	callOperationByName,
+	callOperationRequest,
+} from "../services/index.ts";
+import {
 	COMMAND_REGISTRY,
 	type CommandDef,
+	commandRegistryEntries,
 	type FlagDef,
+	isKnownResource,
+	type OperationCommandDef,
 	type PositionalDef,
 } from "./command-registry.ts";
 
@@ -289,6 +298,11 @@ export interface CommandContext {
 	profile: string | undefined;
 	/** Whether --yes was set (skip confirmation prompts). */
 	yes: boolean;
+	/**
+	 * Set when a deprecated command runs through its replacement: the
+	 * replacement keeps the deprecated command's output (e.g. plain keys).
+	 */
+	deprecatedAlias?: boolean;
 }
 
 // ─── CommandHandler ──────────────────────────────────────────────────────────
@@ -364,6 +378,28 @@ export type AnyCommandHandler = CommandHandler<keyof Registry, string>;
  * );
  * ```
  */
+/** Options of `defineCommand`. */
+export interface CommandOptions {
+	/**
+	 * Hints printed after the error message of a failed command, e.g. how
+	 * to check whether a create whose outcome is unknown was applied.
+	 * Returns `undefined` for the framework's default hints.
+	 */
+	errorHints?(error: unknown): string[] | undefined;
+}
+
+/**
+ * The default hints for an `outcome-unknown` error: the request was sent
+ * but its answer was lost, so it may have been applied.
+ */
+function outcomeUnknownHints(error: unknown): string[] | undefined {
+	if (!isC8ctlError(error) || error.code !== "outcome-unknown")
+		return undefined;
+	return [
+		"The request may have been applied: the cluster's answer was lost. Check the cluster before you retry it.",
+	];
+}
+
 export function defineCommand<V extends keyof Registry, R extends string>(
 	verb: V,
 	resource: R,
@@ -372,6 +408,7 @@ export function defineCommand<V extends keyof Registry, R extends string>(
 		flags: InferFlags<ResolvedFlags<V, R>>,
 		args: InferPositionals<ResolvedPositionals<V, R>>,
 	) => Promise<CommandResult | undefined>,
+	options: CommandOptions = {},
 ): CommandHandler<V, R> {
 	// Widen to CommandDef so optional properties are accessible regardless of which verb V is
 	const entry: CommandDef = COMMAND_REGISTRY[verb];
@@ -420,25 +457,46 @@ export function defineCommand<V extends keyof Registry, R extends string>(
 			//     resource for verbs like `completion` that register against
 			//     "install" for typing convenience but dispatch many resources).
 			//   - resourceless verb → omit the resource segment entirely.
+			//   - free-text form (`search <text>`) → the positional is the
+			//     user's text, not a resource: omit it too.
+			const freeText =
+				Object.hasOwn(entry.resourceFlags ?? {}, "") &&
+				!isKnownResource(entry, ctx.resource);
 			const enumerated =
 				(entry.resources?.length ?? 0) > 0 &&
-				entry.errorsNameResource !== false;
+				entry.errorsNameResource !== false &&
+				!freeText;
 			const errorResource = enumerated ? ctx.resource.replace(/-/g, " ") : "";
 			const errorPrefix = errorResource
 				? `Failed to ${verb} ${errorResource}`
 				: `Failed to ${verb}`;
-			handleCommandError(ctx.logger, errorPrefix, error);
+			handleCommandError(
+				ctx.logger,
+				errorPrefix,
+				error,
+				options.errorHints?.(error) ?? outcomeUnknownHints(error),
+			);
 		}
 	};
-	const handler_ = { verb, resource, execute };
-	Object.defineProperty(handler_, DEFINE_COMMAND_MARKER, {
+	return brandHandler<CommandHandler<V, R>>({ verb, resource, execute });
+}
+
+/**
+ * Stamp the `defineCommand` brand on a handler as a non-enumerable own
+ * property, so it doesn't appear in `Object.keys`, spreads, or JSON output
+ * but is still detectable by `isDefinedCommand` via `Object.hasOwn`.
+ */
+function brandHandler<H extends AnyCommandHandler>(
+	handler: Omit<H, typeof DEFINE_COMMAND_MARKER>,
+): H {
+	Object.defineProperty(handler, DEFINE_COMMAND_MARKER, {
 		value: true,
 		enumerable: false,
 		writable: false,
 		configurable: false,
 	});
 	// biome-ignore lint/plugin: framework-internal assertion — brand stamped via defineProperty above to satisfy CommandHandler's required marker
-	return handler_ as CommandHandler<V, R>;
+	return handler as H;
 }
 
 // ─── deserializeFlags ────────────────────────────────────────────────────────
@@ -650,7 +708,7 @@ export function renderResult(result: CommandResult, ctx: CommandContext): void {
 			break;
 		case "dryRun":
 			// --fields meant for the response must not empty the preview.
-			logger.json(result.info, { fields: "preview" });
+			logger.json(displayRequestPreview(result.info), { fields: "preview" });
 			break;
 		case "info":
 			// An info result is the command's answer (e.g. "no form").
@@ -816,6 +874,7 @@ export type CommandScope = Pick<
 	| "version"
 	| "resource"
 	| "positionals"
+	| "deprecatedAlias"
 >;
 
 /**
@@ -850,6 +909,8 @@ export interface ServiceBinding<
 	): Promise<Output>;
 	/** Render the result for the terminal (table, JSON, message). */
 	render(output: Output, input: Input, scope: CommandScope): CommandResult;
+	/** Hints printed after the error message (see `CommandOptions`). */
+	errorHints?(error: unknown): string[] | undefined;
 }
 
 /**
@@ -875,20 +936,175 @@ export function defineServiceCommand<
 	resource: R,
 	binding: ServiceBinding<V, R, Input, Output>,
 ): CommandHandler<V, R> {
-	return defineCommand(verb, resource, async (ctx, flags, args) => {
-		const input = binding.toInput(flags, args, ctx);
-		if (binding.dryRun) {
-			const dr = ctx.dryRun({
-				command: binding.dryRun.command,
-				profile: ctx.profile,
-				...binding.dryRun.request(input, ctx.tenantId),
-			});
-			if (dr) return dr;
+	return defineCommand(
+		verb,
+		resource,
+		async (ctx, flags, args) => {
+			const input = binding.toInput(flags, args, ctx);
+			if (binding.dryRun) {
+				const dr = ctx.dryRun({
+					command: binding.dryRun.command,
+					profile: ctx.profile,
+					...binding.dryRun.request(input, ctx.tenantId),
+				});
+				if (dr) return dr;
+			}
+			const output = await binding.service(
+				{ ...input, ...clusterInputOf(ctx) },
+				{},
+			);
+			return binding.render(output, input, ctx);
+		},
+		binding.errorHints ? { errorHints: binding.errorHints } : {},
+	);
+}
+
+// ─── Operation commands (registry-declared) ────────────────────────────────
+
+/**
+ * The input of an operation command: its defaults, then each declared
+ * positional and flag that was given, under its operation input field
+ * (a flag with a parser gives the parsed value).
+ */
+export function operationInputOf(
+	def: OperationCommandDef,
+	flags: Readonly<Record<string, unknown>>,
+	args: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+	const input: Record<string, unknown> = { ...def.defaults };
+	for (const [name, field] of Object.entries(def.positionals ?? {})) {
+		if (args[name] !== undefined) input[field] = args[name];
+	}
+	for (const [name, mapping] of Object.entries(def.flags ?? {})) {
+		if (flags[name] === undefined) continue;
+		if (typeof mapping === "string") {
+			input[mapping] = flags[name];
+			continue;
 		}
-		const output = await binding.service(
-			{ ...input, ...clusterInputOf(ctx) },
+		const value = mapping.parse(flags[name]);
+		if (value !== undefined) input[mapping.field] = value;
+	}
+	return input;
+}
+
+/**
+ * The handler of a command declared with `resourceOperations` in the
+ * registry: builds the operation input from positionals and flags,
+ * previews it with `callOperationRequest` on `--dry-run`, else sends it
+ * with the generated service and renders the result.
+ */
+export function defineOperationCommand(
+	verb: keyof Registry,
+	resource: string,
+): AnyCommandHandler {
+	const entry: CommandDef = COMMAND_REGISTRY[verb];
+	const def = entry.resourceOperations?.[resource];
+	if (!def) {
+		throw new Error(
+			`${verb} ${resource} declares no operation in the registry`,
+		);
+	}
+	return defineCommand(verb, resource, async (ctx, flags, args) => {
+		const input = operationInputOf(def, { ...flags }, { ...args });
+		if (ctx.isDryRun) {
+			const { method, url, body } = callOperationRequest(
+				{ operation: def.operation, input },
+				ctx.tenantId,
+				{
+					restAddress: restBaseUrlForProfile(ctx.profile),
+					restAddressExact: restAddressExactForProfile(ctx.profile),
+				},
+			);
+			return {
+				kind: "dryRun",
+				info: {
+					dryRun: true,
+					command: def.dryRunCommand ?? `${verb} ${resource}`,
+					method,
+					url,
+					...(body !== undefined && { body }),
+				},
+			};
+		}
+		const result = await callOperationByName(
+			{ ...clusterInputOf(ctx), operation: def.operation, input },
 			{},
 		);
-		return binding.render(output, input, ctx);
+		return def.render
+			? def.render(result, input)
+			: { kind: "get", data: result };
 	});
+}
+
+/**
+ * Dispatch entries (`verb:resource` → handler) for every command the
+ * registry backs with a generated operation.
+ */
+export function operationCommandEntries(): [string, AnyCommandHandler][] {
+	return commandRegistryEntries().flatMap(([verb, entry]) =>
+		isRegistryVerb(verb)
+			? Object.keys(entry.resourceOperations ?? {}).map(
+					(resource): [string, AnyCommandHandler] => [
+						`${verb}:${resource}`,
+						defineOperationCommand(verb, resource),
+					],
+				)
+			: [],
+	);
+}
+
+/**
+ * The dispatch entries of the deprecated resources declared in the
+ * registry (`deprecatedResources`): each key runs the handler of its
+ * replacement (`wrap` gets it from the dispatch map) after a deprecation
+ * notice on stderr, never on stdout or in `--json` output.
+ */
+export function deprecatedCommandEntries(): {
+	key: string;
+	replacementKey: string;
+	wrap: (target: AnyCommandHandler) => AnyCommandHandler;
+}[] {
+	return commandRegistryEntries().flatMap(([verb, entry]) =>
+		Object.entries(entry.deprecatedResources ?? {}).map(([resource, def]) => ({
+			key: `${verb}:${resource}`,
+			replacementKey: `${def.replacement.verb}:${def.replacement.resource}`,
+			wrap: (target: AnyCommandHandler): AnyCommandHandler => {
+				const execute: AnyCommandHandler["execute"] = async (
+					ctx,
+					rawValues,
+					rawArgs,
+				) => {
+					ctx.logger.warn(deprecationNotice(verb, resource, def.usage));
+					// Override without spreading: the context's `client` and
+					// `tenantId` are lazy getters, and a spread would call them
+					// (building the SDK client even for --dry-run).
+					const replacementCtx: CommandContext = Object.create(ctx, {
+						deprecatedAlias: { value: true, enumerable: true },
+						...(def.replacement.all
+							? { all: { value: true, enumerable: true } }
+							: {}),
+					});
+					await target.execute(replacementCtx, rawValues, rawArgs);
+				};
+				return brandHandler<AnyCommandHandler>({
+					verb: target.verb,
+					resource: target.resource,
+					execute,
+				});
+			},
+		})),
+	);
+}
+
+/** The notice a deprecated command prints on stderr. */
+export function deprecationNotice(
+	verb: string,
+	resource: string,
+	usage: string,
+): string {
+	return `'c8ctl ${verb} ${resource}' is deprecated and will be removed in the next major version. Use '${usage}' with the same flags instead.`;
+}
+
+function isRegistryVerb(verb: string): verb is keyof Registry {
+	return Object.hasOwn(COMMAND_REGISTRY, verb);
 }

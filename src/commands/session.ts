@@ -15,6 +15,7 @@ import {
 	setOutputMode,
 } from "../core/index.ts";
 import { defineCommand, select } from "../framework/index.ts";
+import { profilePickerDescription } from "../utils/index.ts";
 
 /**
  * Set active profile
@@ -130,7 +131,10 @@ export const useProfileCommand = defineCommand(
 				message: "Which profile do you want to use?",
 				options: profiles.map((p) => ({
 					label: p.name,
-					description: `${p.baseUrl || "(no URL)"}${p.name.startsWith(MODELER_PREFIX) ? " (Modeler)" : ""}`,
+					description: profilePickerDescription(
+						p.baseUrl,
+						p.name.startsWith(MODELER_PREFIX),
+					),
 					value: p.name,
 				})),
 				initialIndex: defaultIndex,

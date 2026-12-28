@@ -6,10 +6,6 @@ import { defineServiceCommand } from "../framework/index.ts";
 import {
 	createGroup,
 	createGroupRequest,
-	deleteGroup,
-	deleteGroupRequest,
-	getGroup,
-	getGroupRequest,
 	searchGroups,
 	searchGroupsRequest,
 } from "../services/index.ts";
@@ -68,16 +64,6 @@ export const searchIdentityGroupsCommand = defineServiceCommand(
 );
 
 /**
- * Get a single group by groupId
- */
-export const getIdentityGroupCommand = defineServiceCommand("get", "group", {
-	toInput: (_flags, args) => ({ groupId: args.groupId }),
-	dryRun: { command: "get group", request: getGroupRequest },
-	service: getGroup,
-	render: (group) => ({ kind: "get", data: group }),
-});
-
-/**
  * Create a new group
  */
 export const createIdentityGroupCommand = defineServiceCommand(
@@ -93,23 +79,6 @@ export const createIdentityGroupCommand = defineServiceCommand(
 		render: (_result, input) => ({
 			kind: "success",
 			message: `Group '${input.name}' created`,
-		}),
-	},
-);
-
-/**
- * Delete a group by groupId
- */
-export const deleteIdentityGroupCommand = defineServiceCommand(
-	"delete",
-	"group",
-	{
-		toInput: (_flags, args) => ({ groupId: args.groupId }),
-		dryRun: { command: "delete group", request: deleteGroupRequest },
-		service: deleteGroup,
-		render: (_result, input) => ({
-			kind: "success",
-			message: `Group '${input.groupId}' deleted`,
 		}),
 	},
 );

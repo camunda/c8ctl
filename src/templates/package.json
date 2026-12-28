@@ -12,14 +12,15 @@
     "AGENTS.md"
   ],
   "engines": {
-    "c8ctl": "*"
+    "c8ctl": "{{C8CTL_RANGE}}"
   },
   "scripts": {
     "build": "tsc",
-    "watch": "tsc --watch"
+    "watch": "tsc --watch",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@camunda8/cli": "*",
+    "@camunda8/cli": "{{C8CTL_RANGE}}",
     "@types/node": "^22.0.0",
     "typescript": "^5.0.0"
   }

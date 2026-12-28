@@ -187,3 +187,47 @@ export function testConcurrencyArgs(flags: string[], cpus: number): string[] {
 	);
 	return chosen ? [] : [`--test-concurrency=${Math.max(1, cpus)}`];
 }
+
+/**
+ * A warning for a local whole-suite run at low concurrency, or
+ * `undefined` when none is due. The full suite is hours of file time; on a
+ * one- or two-file-at-a-time run it holds the host for a long time, while CI's
+ * shards are the full-suite gate. It only warns and never refuses.
+ */
+export function slowRunWarning(options: {
+	concurrency: number;
+	namedFiles: number;
+	ci: boolean;
+	sharded: boolean;
+	durations: Durations;
+	files: string[];
+}): string | undefined {
+	const { concurrency, namedFiles, ci, sharded, durations, files } = options;
+	if (ci || sharded || namedFiles > 0 || concurrency > 2) return undefined;
+	const known = Object.values(durations).sort((a, b) => a - b);
+	const median = known.length > 0 ? known[Math.floor(known.length / 2)] : 0;
+	const total = files.reduce((sum, file) => {
+		const name = file.split(/[\\/]/).at(-1) ?? file;
+		return sum + (durations[name] ?? median);
+	}, 0);
+	const minutes = Math.round(total / Math.max(1, concurrency) / 60);
+	return (
+		`Running all ${files.length} unit test files with --test-concurrency=${concurrency}: ` +
+		`estimated wall time about ${minutes} min (from tests/unit/test-durations.json).\n` +
+		"CI's shards run the full suite. To run only the files for your change:\n" +
+		"  node --experimental-strip-types scripts/run-unit-tests.ts tests/unit/<file>.test.ts [...]"
+	);
+}
+
+/** The `--test-concurrency` value the run uses. */
+export function effectiveConcurrency(flags: string[], cpus: number): number {
+	const all = [...flags, ...testConcurrencyArgs(flags, cpus)];
+	for (let i = 0; i < all.length; i++) {
+		const flag = all[i];
+		if (flag.startsWith("--test-concurrency=")) {
+			return Number(flag.slice("--test-concurrency=".length)) || 1;
+		}
+		if (flag === "--test-concurrency") return Number(all[i + 1]) || 1;
+	}
+	return Math.max(1, cpus);
+}

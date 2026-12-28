@@ -1,0 +1,9 @@
+
+Next steps:
+  1. cd {{PLUGIN_DIR}}
+  2. npm install
+  3. npm run typecheck
+  4. c8ctl load plugin --from file://${PWD}
+  5. c8ctl hello
+
+Edit c8ctl-plugin.js to add your plugin logic.

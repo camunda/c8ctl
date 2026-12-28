@@ -54,10 +54,10 @@ COMMAND_DISPATCH   →  wiring (maps "verb:resource" to handler)
 
 Key components:
 
-- `src/framework/command-registry.ts` — single source of truth: all commands are declared here with flags, resources, help text, validation, and shell completions
+- `src/framework/command-registry.ts` — single source of truth: assembles `COMMAND_REGISTRY` (flags, resources, help text, validation, and shell completions) from the group modules in `src/framework/registry/` and keeps the registry's public exports. **A new command's declaration goes in its group's module** (`read`, `mutating`, `assignment`, `operational`, `profiles-plugins`, `session`, `utility`); shared types, global and search flags live in `registry/common.ts`, reusable per-resource flag sets and positionals in `registry/flags.ts`, and the generated API namespaces' flags in `registry/api-catalog.ts`. Module order in `COMMAND_REGISTRY_MODULES` fixes help, completion and docs order
 - `src/command-dispatch.ts` — maps `"verb:resource"` keys to handler functions (composition root, top-level)
 - `src/framework/command-framework.ts` — provides `defineCommand()`, the `CommandContext` type, and the `createDryRun()` factory behind `ctx.dryRun()`
-- `src/index.ts` — CLI entry point; parses arguments, resolves profiles, routes to handlers (composition root, top-level)
+- `src/index.ts` — CLI entry point; enables the compile cache, then dynamically imports `src/cli.ts`, which parses arguments, resolves profiles and routes to handlers (both composition root, top-level)
 - `src/core/config.ts` — profile and session state: stores credentials, active profile, active tenant, output mode
 - `src/core/logger.ts` — text/JSON output rendering; `isRecord()` type guard lives here
 - `src/core/runtime.ts` — global runtime singleton (`c8ctl`) exposed to plugins; `getUserDataDir()` resolution
@@ -92,7 +92,7 @@ The four barreled layers — `core`, `utils`, `services`, `framework` — each e
 - **Rule A — cross-layer imports go through the barrel.** A file importing *into* a barreled layer must target `../core/index.ts`, never a deep file like `../core/logger.ts`. This holds for `commands/**` and the composition root alike.
 - **Rule B — intra-layer imports stay direct.** A file *within* a barreled layer imports its siblings by direct path (`./logger.ts`), never via its own barrel — this keeps module-eval order obvious and avoids self-referential cycles. (The barrel file re-exporting siblings via `./file.ts` is itself an intra-layer direct import, so it is allowed.)
 
-`commands/` is deliberately **not** barreled: nothing imports it cross-layer except the composition root, which is allowed to reach deep command files (it eager-loads every handler in `command-dispatch.ts`). To widen a barreled layer's public surface, add the symbol's source file to that layer's `index.ts`.
+`commands/` is deliberately **not** barreled: nothing imports it cross-layer except the composition root, which is allowed to reach deep command files (`command-dispatch.ts` maps each key to a loader that imports its handler on first use, so a run evaluates only the command it executes, #1494). To widen a barreled layer's public surface, add the symbol's source file to that layer's `index.ts`.
 
 Two conventions worth internalising:
 
@@ -133,12 +133,13 @@ Per-invocation request state — whether `--dry-run` / `--verbose` were passed �
 - **When you write a hand-written cluster service** (one module per resource, e.g. `src/services/incidents.ts`), follow these rules:
   - Name it after the command: `listIncidents`, `getIncident`, `resolveIncident`.
   - Input = the command's parameters (plain, serializable) plus `ClusterInput` (`target`, optional `tenantId`). Connect with `connect(input.target, ctx)`; the tenant is `input.tenantId ?? defaultTenantId`.
-  - Go through `callCluster(() => …, ctx)` for every request, so failures become `C8ctlError`s (`connection-failed`, `unauthorized`, `forbidden`, `not-found`, `request-rejected`, …) and `ctx.signal` cancels the request (`cancelled`; nothing is sent after an abort). A paged request passes the signal it receives on: `callCluster((signal) => fetchAllPages(…, signal), ctx)`. Cancelling a mutation that was already sent does not undo it.
+  - Go through `callCluster(() => …, ctx)` for every request, so failures become `C8ctlError`s (`connection-failed`, `unauthorized`, `forbidden`, `not-found`, `request-rejected`, `outcome-unknown` for a create whose answer was lost, …) and `ctx.signal` cancels the request (`cancelled`; nothing is sent after an abort). A paged request passes the signal it receives on: `callCluster((signal) => fetchAllPages(…, signal), ctx)`. Cancelling a mutation that was already sent does not undo it.
   - Return the SDK's objects: `{ items }` for lists, the object for gets, a small result (e.g. the key) for mutations. Keep today's `limit` behavior (`fetchAllPages`).
   - Invalid input throws `C8ctlError("invalid-input", <the CLI's message>, { field })`. For an SDK branded type (`ProcessDefinitionKey`, `BusinessId`, …) use `brandInput(field, value, Brand.assumeExists)` (`src/core/input.ts`): a value the SDK rejects becomes `invalid-input` for `field`.
   - `--dry-run` previews come from the operation catalogue, as `callOperationRequest` builds them (`{ method, url, body }` for an operation and its input). A hand-written service that needs a preview exposes the operation and input it sends, so the preview and the real request cannot drift; do not hand-assemble `{ method, endpoint, body }`.
   - Export the service and its input types from `src/internal/index.ts`.
 - **Commands over services.** A single-request command is `defineServiceCommand(verb, resource, { toInput, dryRun, service, render })` in `src/commands/`: `toInput` maps flags, positionals and context; `render(output, input, scope)` turns the result into a `CommandResult` and keeps the CLI's columns and messages. A command that does more than one service call (prompts, several requests, its own output) stays a plain `defineCommand` handler and calls the service with `{ ...input, ...clusterInputOf(ctx) }` and an empty context: `clusterInputOf(ctx)` is the client the CLI resolved and the active tenant. Example: `run` creates its instance with `createProcessInstance`.
+- **Pass-through commands are registry entries, not handlers**. A curated command that only maps flags and positionals to one operation and renders the result is declared in its verb's registry module with `resourceOperations`, and gets no handler, no service and no dispatch line: `resolve: { …, resourceOperations: { incident: { operation: "resolveIncident", positionals: { key: "incidentKey" }, render: (_result, input) => ({ kind: "success", message: … }) } } }`. `positionals` and `flags` map names to operation input fields (path, query or body); a flag may map to `{ field, parse }` to convert its value (e.g. `--variables` JSON, an integer), and `defaults` gives fields their value when no flag sets it (`fail job`'s `retries: 0` and default message); `render` (default `{ kind: "get", data: result }`) keeps the text output; `dryRunCommand` (default `<verb> <resource>`) names the preview. `defineOperationCommand` (`src/framework/command-framework.ts`) sends it with the generated service (`callOperationByName`, i.e. `callOperation` for an operation named in the registry, with `clusterInputOf(ctx)` and the default tenant from `withTenantDefault`) and previews `--dry-run` with `callOperationRequest`, so preview and request cannot drift; `operationCommandEntries()` adds every such command to `COMMAND_DISPATCH`. Help, completion and validation come from the registry as for any command. This is the default for any new pass-through command; `get incident` and `resolve incident` were the pilots (`tests/unit/incidents-golden.test.ts`); `cancel`/`suspend`/`resume process-instance`, `complete user-task`/`job`, `fail job`, `get topology` and `get`/`delete` of the identity resources followed, pinned by `tests/unit/pass-throughs-golden.test.ts` (re-record with `C8CTL_GOLDEN_RECORD=1` only for an intended output change). Commands that shape input or results, validate, route between operations or take several steps stay handlers (`delete resource`, whose preview omits the empty body; `publish`/`correlate message`, `update job`, identity `create`, `list` and `assign`/`unassign`). A service name hosts already import from `@camunda8/cli/internal` (e.g. `getIncident`) stays as a thin alias over `callOperation`.
 - **Profile services** (`src/services/profiles.ts`): `listProfiles`, `getProfile`, `addProfile`, `updateProfile`, `removeProfile`. They read and write `profiles.json` in `ctx.dataDir` and Modeler connections in `ctx.modelerDir` (read-only); an explicit dir is never created by a read. Results are `ProfileSummary`s: no secrets (client secret, password, header values; `hasClientSecret` and `hasPassword` only say whether one is stored), and `ref` is what a host passes as `target.profile` (`modeler:<connection id>` for a Modeler connection). Every profile created gets an `id`, kept across renames and by `addProfile` with `replace`; a host may pass its own (e.g. to keep the ids of imported connections), and `updateProfile` sets one only on a profile without it (profiles from before ids were generated). A host may also store a `targetType` and the Operate and Tasklist URLs with a profile. A profile with a Modeler connection's id takes that connection over: the `modeler:` entry is no longer listed, and `modeler:<name or id>` resolves to the profile. Once the Modeler imported its connections (`connectionManagerPlugin.c8connectionsImported` in its `settings.json`), c8ctl offers none of the old copy: a `modeler:` name resolves only to a profile that took it over. `updateProfile` keeps stored fields it does not know, e.g. ones a newer c8ctl added. `addProfile` fails with `profile-exists` unless `replace: true`; `updateProfile` keeps the fields an update leaves out (secrets included), removes the ones set to `null`, and renames on a new `name`; changing or removing a `modeler:` profile is `invalid-input`. Session state (`use`, `which`, the active profile) and prompts stay in the CLI: `remove profile` clears the session's active profile itself.
 - **Plugins are CLI surfaces.** A default plugin command is a CLI wrapper like a core command: it parses its arguments, prompts and renders, and the work it shares with hosts is a core service it calls (examples: `feel evaluate` on the cluster calls `evaluateExpression`; `setup` starts its first process instance with `createProcessInstance`). A plugin never calls an operation on an SDK client itself. `build:plugins` loads `src/` from `dist/` in plugin bundles instead of inlining a copy, so a plugin and the core share one `C8ctlError`. Onboarding journeys (`setup`, `modeler install`, `skills install`, `mcp install`) stay plugin-only.
 
@@ -284,33 +285,32 @@ refactor(auth): simplify token refresh jitter logic
 
 #### Always-green policy
 
-Before every AI-assisted session, verify CI is green:
-
-```bash
-npm test
-```
+Before every AI-assisted session, verify the baseline is green: CI on the base branch, plus the fast local checks below.
 
 Warnings are fatal. Do not suppress a warning to make a build pass.
 Do not treat any failure as pre-existing or unrelated without explicit confirmation from the engineer.
 
+The local gate before a commit or push is the fast set; CI's parallel shards are the full-suite gate:
+
 ```bash
-# Verify baseline -> always green (always run before an AI-assisted session)
-npm test
-
-# Fast inner loop (unit tests only) to iterate quickly
-npm run test:unit
-
-# Full pipeline before committing the change
-npm run build && npm test
+# Local gate before a commit or push
+npm run build
+npm run typecheck
+npx biome check
+npm run check:architecture
+# unit test files for the changed code and its direct callers
+node --experimental-strip-types scripts/run-unit-tests.ts tests/unit/<file>.test.ts [...]
 ```
+
+The full local unit suite (`npm test`, i.e. `npm run test:unit`) is optional: run it only on a host with many free cores (see [Running tests while iterating](#running-tests-while-iterating--targeted-files-first-the-full-suite-in-ci)). It is hours of file time, and one or two files at a time hold a host for hours.
 
 Never skip the lint and type-check steps before pushing.
 
 - develop on Node.js 26 LTS and respect [.nvmrc](.nvmrc): the release tooling (`semantic-release` 26 and its plugins) needs Node 26.13 or later, and CI's lint, typecheck, architecture and release jobs run on 26. c8ctl itself still supports Node 22.20+ and 24.5+ (`engines`; 22.20 is the first with OpenSSL 3.5 post-quantum TLS), and the unit and integration matrix keeps testing 22, 24 and 26, so don't use an API newer than Node 22 in `src/` (`@types/node` stays on 22 to catch that). On Node 22 or 24, `npm ci` warns `EBADENGINE` for the release tools; that is expected
 - this is a native Node.js project running TS files
 - there is no build step for development. Only compile for test purposes or release.
-- run `npm run build` before `npm test` — this enables the full test suite and prevents build-dependent tests from being skipped. It also catches compilation and type errors early.
-- on changes, make sure all tests pass and a build via `npm run build` works without errors
+- run `npm run build` before running unit tests — this prevents build-dependent tests from being skipped. It also catches compilation and type errors early.
+- on changes, make sure `npm run build` works without errors and the targeted unit tests pass; CI runs the full suite
 
 #### Integration tests are opt-in — never against whatever answers on localhost:8080
 
@@ -341,13 +341,14 @@ Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's sec
 - Do not weaken the gate in the workflow (`mode: report`, a lower bar, an `if:` that skips it). `tests/unit/release-security-gate.test.ts` guards this.
 - Fix an alert, or dismiss a false positive or tolerable risk in the Security tab with a reason.
 - The `SECURITY_GATE_OVERRIDE_*` repository variables are for hotfixes only, and only a maintainer sets them.
+- `dependabot-ignore-manifests` excludes Dependabot alerts from manifests whose dependencies are not in the npm package. Today that is only `site/package-lock.json` (the docs site). Never add the root `package-lock.json` or any manifest whose dependencies ship with the CLI.
 
 #### Local checks
 
 - `npm run typecheck` — runs `tsc --noEmit -p tsconfig.check.json` over `src/` and `tests/`
 - `npx biome check --fix` — lints and formats `src/` and `tests/` per `biome.json` (includes the `no-unsafe-type-assertion` plugin)
 - `npm run check:layering` — runs the architectural layering guard (`tests/unit/layering-import-boundary.test.ts`) in isolation: layer-direction rules plus the per-layer barrel rules (#414/#424). Fast (~1s); use it to check import boundaries without running the whole unit suite.
-- `npm run test:unit` — fast unit tests (no live Camunda required)
+- `npm run test:unit` — the full unit suite (no live Camunda required, but hours of file time; optional locally, see below). Pass file names to run only those
 - `npm run check:architecture` — runs all architecture guards in seconds: the layering guard, the SDK boundary (`tests/unit/sdk-boundary.test.ts`), the services boundary (`tests/unit/services-boundary.test.ts`) and no runtime-global reads in handlers (`tests/unit/no-runtime-global-reads-in-handlers.test.ts`). CI runs it in its own fast `Architecture` job, alongside lint and typecheck and required through the `Tests passed` gate.
 - `.githooks/pre-commit` — on commit, runs biome on staged files and typechecks a temporary tsconfig scoped to the staged set (transitive imports are still resolved). When any `src/` or `default-plugins/` file is staged it also runs the architecture guards (`check:architecture`) against the working tree, so boundary regressions are caught at commit time instead of in CI. Skips biome, tsc, or the guard individually if the toolchain is not installed locally.
 
@@ -355,12 +356,13 @@ Publishing (`.github/workflows/release.yml`) is gated on camunda/sdk-infra's sec
 
 Both `test:unit` and `test:integration` preload `tests/utils/isolate-user-data-dir.ts` via `--import`, which points `C8CTL_DATA_DIR` at a throwaway temp directory (per test subprocess). Several tests create, overwrite and delete `profiles.json`, `session.json` and `plugins.json`; without this preload they would wipe the developer's saved profiles and active-profile selection. Any test code that deletes or overwrites files in `getUserDataDir()` must call `assertIsolatedUserDataDir()` from that module first. `tests/unit/user-data-dir-isolation.test.ts` fails if the preload is dropped. When running a test file directly, pass `--import ./tests/utils/isolate-user-data-dir.ts`.
 
-#### Running tests while iterating — targeted files first, the full suite once
+#### Running tests while iterating — targeted files first, the full suite in CI
 
 The full unit suite is large: the per-file seconds in `tests/unit/test-durations.json` add up to about 9,300 s (~2.6 h) of file time, mostly CLI subprocesses (`c8()`). The runner runs `os.availableParallelism()` files at once, so the wall time is roughly that total divided by the cores: about 15 min on 10 free cores, over an hour on 2. On a busy host it is longer still, because the subprocesses wait on disk and CPU (a `c8 help` that takes 2 s of CPU can take 10–15 s of wall time on a loaded host). The slowest files (`element-template-update-*`, `element-template`, `extensions`, `dry-run-matches-request`, `hub`, `mcp-install`) take 4–9 min each on CI.
 
 - **While iterating, run only the test files for the code you changed:** `node --experimental-strip-types scripts/run-unit-tests.ts tests/unit/<file>.test.ts [...]` (it adds the isolation preload; run `npm run build:dist` first if the test uses `dist/`). `npm run check:architecture` covers the boundary guards in seconds.
-- **Run the full `npm test` once at the end**, before opening the PR.
+- **Before a push, run the local gate** (build, typecheck, Biome, `npm run check:architecture`, and the unit test files for the changed code and its direct callers). CI's shards run the full suite; a full local `npm test` is optional and only worth it on a host with many free cores.
+- When the runner is asked for the whole suite outside CI with a concurrency of 1 or 2, it prints the estimated wall time from `test-durations.json` and the command for running named files. It only warns.
 - `--test-concurrency=<n>` overrides the number of files run at once; on a small or shared host, fewer can be faster than more.
 - Each file is stopped and reported by name once it runs longer than `C8CTL_TEST_FILE_TIMEOUT_MS` (default 20 min, `0` = off; `tests/utils/file-timeout.ts`), so a stuck file fails instead of holding the run. `--test-timeout` bounds single tests, not files.
 
@@ -378,6 +380,11 @@ node --experimental-strip-types scripts/run-unit-tests.ts --update-durations uni
 `tests/unit/shard-plan.test.ts` fails if the recorded durations no longer split the suite into six shards within 2× of each other.
 
 Keep slow tests fast without making them weaker: wait for a real signal (an output line, a pidfile) and stop the process there instead of waiting out a timeout, and shrink retry backoffs through their settings (`CAMUNDA_OAUTH_RETRY_BASE_DELAY_MS`, `C8CTL_C8RUN_DOWNLOAD_RETRY_DELAY_MS`). `c8()` subprocesses share a Node compile cache (`NODE_COMPILE_CACHE`, set in `tests/utils/cli.ts`), and `mapConcurrent` (`tests/utils/concurrency.ts`) runs a per-item subprocess check a few at a time.
+
+#### Coverage and skip-count ratchets
+
+- **Coverage.** The `Coverage ratchet` job in `test.yml` runs every unit test once with Node's coverage (`scripts/coverage-ratchet.ts`) and fails if a file under `src/` or `default-plugins/` falls more than 0.5 points of line coverage below `tests/unit/coverage-baseline.json`. Only in-process coverage counts (tests that spawn the CLI add nothing), so the baseline is a floor, not a target. When coverage rises, or a drop is intended and explained in the PR, refresh it: `node --experimental-strip-types scripts/coverage-ratchet.ts --update`, or from the job's `coverage-lcov` artifact with `--from lcov.info --update`.
+- **Skips.** Every `{ skip }` / `{ todo }` option and `.skip(` / `.todo(` call in a test file must be on `tests/unit/skip-sites.json` with its exact count (`tests/unit/skip-sites-ratchet.test.ts`). The list only shrinks: make a test run instead of skipping it, lower the count when you remove a skip, and add an entry only for a skip review agrees on (e.g. behaviour that does not exist on a platform). In CI each unit shard writes its tests/skipped/todo totals to the job summary.
 
 #### Test process isolation — `--experimental-test-isolation=none` for integration tests
 
@@ -447,6 +454,7 @@ Load behaviour depends on the Claude Code and harness version (see [the instruct
 - consult [CONTEXT.md](CONTEXT.md) for CLI structure, resource aliases, and agent flags
 - consult the [`docs/`](docs/) pages for command usage patterns — these are the single source of truth for user docs and are synced to camunda-docs
 - consult [PLUGIN-HELP.md](PLUGIN-HELP.md) when working on the plugin system
+- the `@camunda8/orchestration-cluster-api` version is part of the plugin contract: `c8ctl.createClient()` returns that SDK's client and plugins type-check against `@camunda8/cli` (never a separately pinned SDK). Bump it in a `fix(plugin-sdk): …` commit whose body names the new SDK version (Renovate does this), so the release notes tell plugin authors; never mark it breaking. `npm run check:plugin-types` (CI, `build` job) packs c8ctl and checks the published types, both `init plugin` scaffolds and `tests/fixtures/plugin-types/` (see PLUGIN-HELP.md)
 
 ### TypeScript conventions
 
@@ -500,7 +508,7 @@ function createUser({ name, email, age }: { name: string; email: string; age: nu
 
 - **red/green refactor for new behaviour and bug fixes** — write the failing test first, then the minimal production change that makes it pass. The test serves two roles simultaneously: it encodes the acceptance criteria for the change, and it becomes a permanent regression guard. Writing the test first proves it can actually detect the defect or the missing behaviour; if a test passes before the production change lands, it isn't guarding anything. For bug fixes, scope the test to the defect *class*, not just the instance, so the same category of bug can't recur in a sibling code path
 - behaviour tests are the regression guard — during behaviour-preserving refactors, do not modify behaviour tests. If a test fails, the production code is usually wrong, not the test. If a change intentionally modifies observable behaviour (for example CLI output, help text, or exit codes), update the affected behaviour tests and explicitly document and justify the intended behaviour change in the PR
-- between refactors, always run `npm run typecheck` (`tsc --noEmit -p tsconfig.check.json`, covering `src/` and `tests/`), `npx biome check`, and `npm run test:unit` to verify correctness
+- between refactors, always run `npm run typecheck` (`tsc --noEmit -p tsconfig.check.json`, covering `src/` and `tests/`), `npx biome check`, `npm run check:architecture` and the unit test files for the changed code and its direct callers to verify correctness (the full suite runs in CI)
 
 #### There are no flaky tests
 

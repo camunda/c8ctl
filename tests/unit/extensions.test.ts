@@ -27,7 +27,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { C8ctlError } from "../../src/core/index.ts";
+import {
+	C8ctlError,
+	redactRequestUrl as redactUrl,
+	redactText as redactUrls,
+} from "../../src/core/index.ts";
 import {
 	specOperations,
 	specServerUrl,
@@ -42,7 +46,6 @@ import {
 	resolveExtensionCall,
 	setExtensionEndpoint,
 } from "../../src/services/extensions.ts";
-import { redactUrl, redactUrls } from "../../src/services/raw-request.ts";
 import { c8WithOptions, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -1294,13 +1297,262 @@ describe("extension lifecycle through the CLI", () => {
 		assert.deepStrictEqual(requests, []);
 	});
 
-	test("operator operations are hidden unless added with --operator", async () => {
+	test("operator operations are hidden and refused without --operator", async () => {
 		await ok("extension", "add", "billing", "--spec", FIXTURE);
 		const help = await ok("billing", "--help");
 		assert.doesNotMatch(help.stdout, /invoice delete/);
-		await ok("extension", "add", "ops", "--spec", FIXTURE, "--operator");
-		const opsHelp = await ok("ops", "--help");
-		assert.match(opsHelp.stdout, /invoice delete/);
+		assert.match(help.stdout, /pass --operator/);
+		const opsHelp = await ok("billing", "--help", "--operator");
+		assert.match(opsHelp.stdout, /invoice delete.*\[operator\]/);
+	});
+
+	/**
+	 * The audience rule of d8ctl (`d8ctl help extensions`): an operation with
+	 * `x-cli.audience: operator`, or one excluded from MCP (`x-mcp.exclude`)
+	 * without an `x-cli` block, is hidden from help, completion and catalog
+	 * and refused unless `--operator` is passed; a public one always runs.
+	 */
+	describe("audience gate (d8ctl parity)", () => {
+		const AUDIENCE = resolve(dirname(FIXTURE), "audience.yaml");
+		const gated = [
+			["run", "cancel"],
+			["run", "purge"],
+		];
+
+		test("help, completion and catalog hide operator operations", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const help = (await ok("ops", "--help")).stdout;
+			assert.match(help, /runs search/);
+			assert.doesNotMatch(help, /run cancel|run purge/);
+			const completion = (await ok("completion", "bash")).stdout;
+			assert.match(completion, /local ops_resources="runs"\n/);
+			// Operator-only flags and their operation ids stay out of completions.
+			for (const shell of ["bash", "zsh", "fish"]) {
+				const out = (await ok("completion", shell)).stdout;
+				assert.doesNotMatch(out, /cancelRun|purgeRun/, shell);
+			}
+			const catalog: {
+				namespaces: { name: string; commands: { command: string }[] }[];
+			} = JSON.parse((await json("catalog", "--namespace", "ops")).stdout);
+			assert.deepStrictEqual(
+				catalog.namespaces[0]?.commands.map((c) => c.command),
+				["ops runs search"],
+			);
+		});
+
+		test("operator operations are refused without --operator", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			for (const words of gated) {
+				const result = await run("ops", ...words, "r1", "--dry-run");
+				assert.strictEqual(result.status, 1, words.join(" "));
+				assert.match(
+					`${result.stdout}${result.stderr}`,
+					/operator command; pass --operator/,
+				);
+			}
+			assert.deepStrictEqual(requests, []);
+			await ok("ops", "runs", "search", "--dry-run");
+		});
+
+		test("--operator lists and runs them", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const help = (await ok("ops", "--help", "--operator")).stdout;
+			assert.match(help, /run cancel.*\[operator\]/);
+			assert.match(help, /run purge.*\[operator\]/);
+			for (const words of gated) {
+				const result = await ok(
+					"ops",
+					...words,
+					"r1",
+					"--operator",
+					"--dry-run",
+				);
+				assert.match(result.stdout, /"dryRun": true/);
+			}
+			const catalog: {
+				namespaces: {
+					commands: { command: string; audience: string }[];
+				}[];
+			} = JSON.parse(
+				(await json("catalog", "--namespace", "ops", "--operator")).stdout,
+			);
+			assert.deepStrictEqual(
+				catalog.namespaces[0]?.commands.map((c) => [c.command, c.audience]),
+				[
+					["ops run cancel", "operator"],
+					["ops run purge", "operator"],
+					["ops runs search", "public"],
+				],
+			);
+			const text = (await ok("catalog", "--namespace", "ops", "--operator"))
+				.stdout;
+			assert.match(text, /ops run cancel.*\[operator\]/);
+		});
+
+		test("'help <extension>' honours --operator like '<extension> --help'", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			for (const words of [[], ["run"], ["run", "cancel"]]) {
+				const viaFlag = (await ok("ops", ...words, "--help", "--operator"))
+					.stdout;
+				const viaHelp = (await ok("help", "ops", ...words, "--operator"))
+					.stdout;
+				assert.strictEqual(viaHelp, viaFlag, words.join(" "));
+				assert.match(viaHelp, /run cancel/);
+				const viaFlagJson = (
+					await ok("ops", ...words, "--help", "--json", "--operator")
+				).stdout;
+				const viaHelpJson = (
+					await ok("help", "ops", ...words, "--json", "--operator")
+				).stdout;
+				assert.strictEqual(viaHelpJson, viaFlagJson, words.join(" "));
+			}
+			// Without --operator both forms hide the operator commands.
+			const plainFlag = (await ok("ops", "--help")).stdout;
+			const plainHelp = (await ok("help", "ops")).stdout;
+			assert.strictEqual(plainHelp, plainFlag);
+			assert.doesNotMatch(plainHelp, /run cancel|run purge/);
+		});
+
+		test("'help <extension> --json --fields --operator' matches '<extension> --help'", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const viaFlag = (
+				await ok("ops", "--help", "--json", "--fields", "--operator")
+			).stdout;
+			const viaHelp = (
+				await ok("help", "ops", "--json", "--fields", "--operator")
+			).stdout;
+			assert.strictEqual(viaHelp, viaFlag);
+		});
+
+		test("'help <extension>' keeps a --fields filter given before the verb", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const viaFlag = (
+				await ok(
+					"--json",
+					"--fields",
+					"next",
+					"ops",
+					"--help",
+					"--fields",
+					"--operator",
+				)
+			).stdout;
+			const viaHelp = (
+				await ok(
+					"--json",
+					"--fields",
+					"next",
+					"help",
+					"ops",
+					"--fields",
+					"--operator",
+				)
+			).stdout;
+			assert.strictEqual(viaHelp, viaFlag);
+			assert.deepStrictEqual(Object.keys(JSON.parse(viaHelp)), ["next"]);
+		});
+
+		test("--operator JSON help links keep --operator", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const root: { next: string[] } = JSON.parse(
+				(await ok("ops", "--help", "--json", "--operator")).stdout,
+			);
+			assert.ok(root.next.includes("c8ctl ops run --help --json --operator"));
+			const resource: { next: string[]; commands: unknown[] } = JSON.parse(
+				(await ok("ops", "run", "--help", "--json", "--operator")).stdout,
+			);
+			assert.strictEqual(resource.commands.length, 2);
+			assert.ok(
+				resource.next.includes("c8ctl ops run cancel --help --json --operator"),
+			);
+			const plain: { next: string[] } = JSON.parse(
+				(await ok("ops", "--help", "--json")).stdout,
+			);
+			assert.ok(plain.next.every((n) => !n.includes("--operator")));
+			const notes: { notes?: string[] } = JSON.parse(
+				(await ok("ops", "--help", "--json")).stdout,
+			);
+			assert.ok(
+				notes.notes?.some((n) => /2 hidden; pass --operator/.test(n)),
+				JSON.stringify(notes.notes),
+			);
+		});
+
+		test("a public operation rejects a flag only an operator operation has", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const result = await run(
+				"ops",
+				"runs",
+				"search",
+				"--force",
+				"true",
+				"--dry-run",
+			);
+			assert.match(`${result.stdout}${result.stderr}`, /force/);
+			assert.strictEqual(result.status, 1);
+			assert.deepStrictEqual(requests, []);
+		});
+
+		test("a parameter named operator gets --query-operator, not the switch", async () => {
+			await ok(
+				"extension",
+				"add",
+				"ops",
+				"--spec",
+				AUDIENCE,
+				"--base-url",
+				`http://127.0.0.1:${port}/api`,
+			);
+			requests.length = 0;
+			const result = await ok(
+				"ops",
+				"runs",
+				"search",
+				"--query-operator",
+				"alice",
+				"--operator",
+			);
+			// The request sent carries the parameter; a preview shows no query.
+			assert.ok(
+				requests.some((r) => /[?&]operator=alice(?:&|$)/.test(r.url ?? "")),
+				`${JSON.stringify(requests)} ${result.stdout}`,
+			);
+		});
+
+		test("update rebuilds a legacy cache without operator commands from the cached spec", async () => {
+			await ok("extension", "add", "ops", "--spec", AUDIENCE);
+			const extDir = join(dataDir, "extensions", "ops");
+			const gen = join(
+				extDir,
+				readFileSync(join(extDir, "current"), "utf8").trim(),
+			);
+			const opsPath = join(gen, "operations.json");
+			const legacy = JSON.parse(readFileSync(opsPath, "utf8")).map(
+				(op: { cli?: { audience?: string } | null }) =>
+					op.cli?.audience === "operator" ? { ...op, cli: null } : op,
+			);
+			writeFileSync(opsPath, JSON.stringify(legacy));
+			const before = await run(
+				"ops",
+				"run",
+				"cancel",
+				"r1",
+				"--operator",
+				"--dry-run",
+			);
+			assert.strictEqual(before.status, 1);
+
+			await ok("extension", "update", "ops");
+			const after = await ok(
+				"ops",
+				"run",
+				"cancel",
+				"r1",
+				"--operator",
+				"--dry-run",
+			);
+			assert.match(after.stdout, /"dryRun": true/);
+		});
 	});
 
 	test("a URL spec resolves a relative server against the spec URL", async () => {
@@ -1673,6 +1925,22 @@ describe("extension lifecycle through the CLI", () => {
 		assert.strictEqual(requests[0]?.url, "/api/invoices");
 	});
 
+	test("list --json never restores a credential in a dropped terminal sequence", async () => {
+		const link = `\u001b]8;;https://u:CANARY@other.example/\u0007x\u001b]8;;\u0007`;
+		const added = await run(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			FIXTURE,
+			"--base-url",
+			`http://127.0.0.1:${port}/api${link}`,
+		);
+		if (added.status !== 0) return; // rejected at add time: nothing stored
+		const listed = await ok("extension", "list", "--json");
+		assert.ok(!listed.stdout.includes("CANARY"), listed.stdout);
+	});
+
 	test("remove deletes the cache and the commands", async () => {
 		await ok("extension", "add", "billing", "--spec", FIXTURE);
 		const completion = await ok("completion", "bash");
@@ -1962,6 +2230,36 @@ describe("extension lifecycle through the CLI", () => {
 			assert.match(valueless.stderr, /needs a value/, flag);
 			assert.strictEqual(requests.length, before, `${flag}: nothing is sent`);
 		}
+		// A cache written before nullability was recorded (no `nullable` on
+		// its fields) keeps accepting JSON null, as before.
+		const extDir = join(dataDir, "extensions", "widgets");
+		const gen = join(
+			extDir,
+			readFileSync(join(extDir, "current"), "utf8").trim(),
+		);
+		const opsPath = join(gen, "operations.json");
+		const stripNullable = (v: unknown): unknown =>
+			Array.isArray(v)
+				? v.map(stripNullable)
+				: v !== null && typeof v === "object"
+					? Object.fromEntries(
+							Object.entries(v)
+								.filter(([k]) => k !== "nullable")
+								.map(([k, x]) => [k, stripNullable(x)]),
+						)
+					: v;
+		const ops = JSON.parse(readFileSync(opsPath, "utf8")).map(
+			(op: { requestBodyFields?: unknown }) =>
+				op.requestBodyFields === undefined
+					? op
+					: { ...op, requestBodyFields: stripNullable(op.requestBodyFields) },
+		);
+		writeFileSync(opsPath, JSON.stringify(ops));
+		await ok("widgets", "labels", "create", "red", "--opts", "null");
+		assert.deepStrictEqual(JSON.parse(requests.at(-1)?.body ?? ""), {
+			name: "red",
+			opts: null,
+		});
 		// The positional's field is not offered as a flag too.
 		const help = await json("widgets", "labels", "create", "--help");
 		const [entry] = JSON.parse(help.stdout).commands;
@@ -1991,6 +2289,14 @@ describe("extension lifecycle through the CLI", () => {
 				"allyes",
 			],
 		);
+		// A union flag also takes plain text: the usage line says so, as the
+		// field list does.
+		assert.match(JSON.parse(help.stdout).usage, /\[--value <json\|string>\]/);
+		const textHelp = (await run("widgets", "labels", "create", "--help"))
+			.stdout;
+		assert.match(textHelp, /\[--value <json\|string>\]/);
+		assert.match(textHelp, /--value <json\|string> {2}union/);
+		assert.match(textHelp, /\[--note <string>\]/);
 	});
 
 	test("body field flags merge into the body; --body wins (#1192)", async () => {
@@ -2101,6 +2407,8 @@ describe("extension lifecycle through the CLI", () => {
 			);
 			assert.strictEqual(rejected.status, 1, args.join(" "));
 			assert.match(rejected.stderr, /outside the range c8ctl can send exactly/);
+			// The literal is never echoed: it may be an unquoted secret.
+			assert.ok(!rejected.stderr.includes("9007199254740993"), args.join(" "));
 			assert.match(
 				rejected.stderr,
 				/beyond ±9007199254740991 only with at most 15 significant digits/,
@@ -2532,6 +2840,180 @@ describe("extension lifecycle through the CLI", () => {
 		);
 	});
 
+	/** A spec with `start batch <issues>...` over an array body field. */
+	function batchSpec(positional: string[], issues: unknown = STRINGS) {
+		return widgetSpec(undefined, {
+			"/batches": {
+				post: {
+					operationId: "startBatch",
+					"x-cli": { command: ["start", "batch"], positional },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: {
+									type: "object",
+									required: ["issues"],
+									properties: {
+										mode: { type: "string" },
+										issues,
+										planOnly: { type: "boolean" },
+									},
+								},
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+	}
+	const STRINGS = { type: "array", items: { type: "string" } };
+
+	test("a variadic last positional binds every remaining argument as an array", async () => {
+		servedSpec = batchSpec(["issues..."]);
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "widgets", "--spec", spec);
+		await ok("widgets", "start", "batch", "o/r#1", "o/r#2", "o/r#3");
+		await ok("widgets", "start", "batch", "--planOnly", "true", "o/r#1");
+		await ok(
+			"widgets",
+			"start",
+			"batch",
+			"o/r#1",
+			"--planOnly",
+			"true",
+			"o/r#2",
+		);
+		// The field's flag still works and wins over the arguments.
+		await ok("widgets", "start", "batch", "--issues", '["o/r#9"]');
+		await ok("widgets", "start", "batch", "o/r#1", "--issues", '["o/r#9"]');
+		assert.deepStrictEqual(
+			requests.map((r) => JSON.parse(r.body)),
+			[
+				{ issues: ["o/r#1", "o/r#2", "o/r#3"] },
+				{ planOnly: true, issues: ["o/r#1"] },
+				{ planOnly: true, issues: ["o/r#1", "o/r#2"] },
+				{ issues: ["o/r#9"] },
+				{ issues: ["o/r#9"] },
+			],
+		);
+		// No argument is a usage error, sent nowhere.
+		const before = requests.length;
+		const none = await run("widgets", "start", "batch");
+		assert.strictEqual(none.status, 1);
+		assert.match(none.stderr, /Missing <issues>\.\.\./);
+		assert.match(
+			none.stderr,
+			/Usage: c8ctl widgets start batch <issues>\.\.\./,
+		);
+		assert.strictEqual(requests.length, before);
+		// Help shows it as `<issues>...`, with its flag as an alternative:
+		// neither input is required on its own.
+		const help = await ok("help", "widgets", "start", "batch");
+		assert.match(help.stdout, /<issues>\.\.\./);
+		assert.match(help.stdout, /\[--issues <[^>]+>\]/);
+		assert.match(
+			help.stdout,
+			/<issues>\.\.\. \(required unless --issues is given\)/,
+		);
+		assert.match(help.stdout, /--issues <[^>]+> \(or <issues>\.\.\.\)/);
+		assert.doesNotMatch(help.stdout, /--issues <[^>]+> \(required\)/);
+	});
+
+	test("a variadic array field beyond the documented field cap is accepted", async () => {
+		const properties: Record<string, unknown> = {};
+		for (let i = 0; i < 600; i++) properties[`f${i}`] = { type: "string" };
+		properties.issues = STRINGS;
+		servedSpec = widgetSpec(undefined, {
+			"/batches": {
+				post: {
+					operationId: "startBatch",
+					"x-cli": { command: ["start", "batch"], positional: ["issues..."] },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: { type: "object", properties },
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		});
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "widgets", "--spec", spec);
+		await ok("widgets", "start", "batch", "a", "b");
+		assert.deepStrictEqual(JSON.parse(requests.at(-1)?.body ?? ""), {
+			issues: ["a", "b"],
+		});
+	});
+
+	test("a variadic array field wrapped in allOf or nullable is accepted", async () => {
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		for (const issues of [
+			{ allOf: [STRINGS], description: "wrapped" },
+			{ type: ["array", "null"], items: { type: "string" } },
+		]) {
+			servedSpec = batchSpec(["issues..."], issues);
+			await ok("extension", "add", "widgets", "--spec", spec);
+			await ok("widgets", "start", "batch", "a", "b");
+			assert.deepStrictEqual(JSON.parse(requests.at(-1)?.body ?? ""), {
+				issues: ["a", "b"],
+			});
+			await ok("extension", "remove", "widgets");
+		}
+	});
+
+	test("a variadic positional after fixed ones; non-variadic stays strict", async () => {
+		servedSpec = batchSpec(["mode", "issues..."]);
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		await ok("extension", "add", "widgets", "--spec", spec);
+		await ok("widgets", "start", "batch", "fast", "a", "b");
+		assert.deepStrictEqual(JSON.parse(requests.at(-1)?.body ?? ""), {
+			mode: "fast",
+			issues: ["a", "b"],
+		});
+		const missing = await run("widgets", "start", "batch", "fast");
+		assert.strictEqual(missing.status, 1);
+		assert.match(missing.stderr, /Missing <issues>\.\.\./);
+
+		servedSpec = batchSpec(["mode"]);
+		await ok("extension", "add", "widgets", "--spec", spec, "--force");
+		const extra = await run("widgets", "start", "batch", "fast", "a");
+		assert.strictEqual(extra.status, 1);
+		assert.match(extra.stderr, /Unexpected argument\(s\)/);
+		const help = await ok("help", "widgets", "start", "batch");
+		assert.doesNotMatch(help.stdout, /\.\.\./);
+	});
+
+	test("a misplaced or non-array variadic marker is rejected", async () => {
+		const spec = `http://127.0.0.1:${port}/spec.json`;
+		const cases: [string[], unknown, RegExp][] = [
+			[["issues...", "mode"], STRINGS, /only allowed on the last positional/],
+			[["mode", "..."], STRINGS, /must be a non-empty name/],
+			[
+				["mode..."],
+				STRINGS,
+				/"mode" must bind a request-body field of type array/,
+			],
+			[
+				["issues..."],
+				{ type: "string" },
+				/must bind a request-body field of type array/,
+			],
+		];
+		for (const [positional, issues, error] of cases) {
+			servedSpec = batchSpec(positional, issues);
+			const result = await run("extension", "add", "widgets", "--spec", spec);
+			assert.notStrictEqual(result.status, 0, positional.join(" "));
+			assert.match(
+				`${result.stdout}${result.stderr}`,
+				error,
+				positional.join(" "),
+			);
+		}
+	});
+
 	test("an operation path without a leading '/' gets no command", async () => {
 		servedSpec = widgetSpec(undefined, {
 			".attacker.test/collect": {
@@ -2692,6 +3174,44 @@ describe("extension lifecycle through the CLI", () => {
 		await ok("billing", "invoices", "search");
 		assert.strictEqual(
 			requests[0]?.auth,
+			`Basic ${Buffer.from("u:p").toString("base64")}`,
+		);
+	});
+
+	test("a flag-shaped --profile value is a missing value, as at import time", async () => {
+		await ok(
+			"add",
+			"profile",
+			"dev",
+			"--baseUrl",
+			`http://127.0.0.1:${port}/v2`,
+		);
+		await ok(
+			"extension",
+			"add",
+			"billing",
+			"--spec",
+			"/v2/openapi.json",
+			"--profile",
+			"dev",
+		);
+		const file = join(dataDir, "profiles.json");
+		const stored = JSON.parse(readFileSync(file, "utf8"));
+		stored.profiles.push({
+			name: "-x",
+			baseUrl: `http://127.0.0.1:${port}/v2`,
+			username: "u",
+			password: "p",
+		});
+		writeFileSync(file, JSON.stringify(stored));
+		await ok("use", "profile", "dev");
+		// `--profile -x`: -x is flag-shaped, so the active profile is used.
+		await ok("billing", "invoices", "search", "--profile", "-x");
+		assert.strictEqual(requests[0]?.auth, undefined);
+		// `--profile=-x` still selects the profile named -x.
+		await ok("billing", "invoices", "search", "--profile=-x");
+		assert.strictEqual(
+			requests[1]?.auth,
 			`Basic ${Buffer.from("u:p").toString("base64")}`,
 		);
 	});
@@ -3219,22 +3739,6 @@ describe("extension lifecycle through the CLI", () => {
 			const result = await run("extension", "add", name, "--spec", FIXTURE);
 			assert.notStrictEqual(result.status, 0, name);
 		}
-	});
-
-	test("re-adding with --operator refreshes the completion stamp", async () => {
-		await ok("extension", "add", "billing", "--spec", FIXTURE);
-		const before = (await ok("completion", "bash")).stdout.split("\n")[0];
-		await ok(
-			"extension",
-			"add",
-			"billing",
-			"--spec",
-			FIXTURE,
-			"--force",
-			"--operator",
-		);
-		const after = (await ok("completion", "bash")).stdout.split("\n")[0];
-		assert.notStrictEqual(before, after);
 	});
 });
 
@@ -4117,4 +4621,83 @@ describe("a malformed stored extensions map fails closed", () => {
 			);
 		});
 	}
+});
+
+describe("extension specs: variadic last positional (in process)", () => {
+	const STRINGS = { type: "array", items: { type: "string" } };
+	const batchDoc = (positional: string[], issues: unknown = STRINGS) => ({
+		openapi: "3.1.0",
+		info: { title: "t", version: "1" },
+		servers: [{ url: "http://example.test" }],
+		components: {
+			schemas: {
+				Base: {
+					type: "object",
+					properties: { tags: { $ref: "#/components/schemas/Tags" } },
+				},
+				Tags: STRINGS,
+			},
+		},
+		paths: {
+			"/batches": {
+				post: {
+					operationId: "startBatch",
+					"x-cli": { command: ["start", "batch"], positional },
+					requestBody: {
+						content: {
+							"application/json": {
+								schema: {
+									allOf: [
+										{ $ref: "#/components/schemas/Base" },
+										{
+											type: "object",
+											properties: { mode: { type: "string" }, issues },
+										},
+									],
+								},
+							},
+						},
+					},
+					responses: { "200": { description: "ok" } },
+				},
+			},
+		},
+	});
+
+	test("marks the operation variadic and strips the marker", async () => {
+		const cases: [string[], unknown, string][] = [
+			[["issues..."], STRINGS, "issues"],
+			[["mode", "issues..."], { allOf: [STRINGS] }, "issues"],
+			[
+				["issues..."],
+				{ type: ["array", "null"], items: { type: "string" } },
+				"issues",
+			],
+			[["tags..."], STRINGS, "tags"],
+		];
+		for (const [positional, issues, field] of cases) {
+			const [op] = await specOperations(batchDoc(positional, issues));
+			assert.ok(op?.cli);
+			assert.strictEqual(op.cli.variadic, true);
+			assert.strictEqual(op.cli.positional?.at(-1), field);
+		}
+		const [plain] = await specOperations(batchDoc(["mode"]));
+		assert.strictEqual(plain?.cli?.variadic, undefined);
+	});
+
+	test("rejects a misplaced, bare or non-array marker", async () => {
+		const cases: [string[], unknown, RegExp][] = [
+			[["issues...", "mode"], STRINGS, /only allowed on the last positional/],
+			[["mode", "..."], STRINGS, /must be a non-empty name/],
+			[
+				["mode..."],
+				STRINGS,
+				/"mode" must bind a request-body field of type array/,
+			],
+			[["issues..."], { type: "string" }, /must bind a request-body field/],
+		];
+		for (const [positional, issues, error] of cases) {
+			await assert.rejects(specOperations(batchDoc(positional, issues)), error);
+		}
+	});
 });

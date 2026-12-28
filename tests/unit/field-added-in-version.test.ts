@@ -14,6 +14,9 @@ import { after, before, describe, test } from "node:test";
 import { apiDetailJson } from "../../src/framework/index.ts";
 import {
 	type ApiSpecOperation,
+	bodyFieldDisplay,
+	bodyFieldSegments,
+	bodyFieldVersionsForDisplay,
 	createApiCatalog,
 	isVersionNewer,
 	versionedInputs,
@@ -127,13 +130,13 @@ describe("field-level addedInVersion in the catalog", () => {
 				["parts", undefined],
 			],
 		);
-		// Nested fields by dotted path; a nested field not newer than the
+		// Nested fields by JSON Pointer; a nested field not newer than the
 		// operation or its versioned ancestor is implied, so left out.
 		assert.deepStrictEqual(command.bodyFieldVersions, {
-			name: "8.6",
-			colour: "8.10",
-			"shape.sides": "8.9",
-			"parts.size": "8.12",
+			"/name": "8.6",
+			"/colour": "8.10",
+			"/shape/sides": "8.9",
+			"/parts/size": "8.12",
 		});
 	});
 
@@ -205,7 +208,7 @@ describe("field-level addedInVersion in the catalog", () => {
 		const bound = {
 			...command,
 			positionals: ["name"],
-			bodyFieldVersions: { name: "8.12" },
+			bodyFieldVersions: { "/name": "8.12" },
 		} satisfies typeof command;
 		assert.deepStrictEqual(
 			versionedInputs(bound, { query: {}, params: { name: "x" } }),
@@ -245,9 +248,9 @@ describe("field-level addedInVersion in the catalog", () => {
 				},
 			],
 			bodyFieldVersions: {
-				name: "8.11",
-				code: "8.13",
-				tagId: "8.14",
+				"/name": "8.11",
+				"/code": "8.13",
+				"/tagId": "8.14",
 			},
 		} satisfies typeof command;
 		assert.deepStrictEqual(
@@ -260,6 +263,96 @@ describe("field-level addedInVersion in the catalog", () => {
 				{ label: "body field 'name'", addedInVersion: "8.11" },
 			],
 		);
+	});
+
+	test("a dotted property name and a nested field keep their own versions", () => {
+		const schemas = {
+			DottedRequest: {
+				type: "object",
+				properties: {
+					"a.b": { type: "integer" },
+					a: { $ref: "#/components/schemas/Inner" },
+					"x/y": { type: "integer" },
+					"t~u": { type: "integer" },
+				},
+				"x-properties-added-in-version": [
+					{ propertyName: "a.b", addedInVersion: "8.11" },
+					{ propertyName: "x/y", addedInVersion: "8.13" },
+					{ propertyName: "t~u", addedInVersion: "8.14" },
+				],
+			},
+			Inner: {
+				type: "object",
+				properties: { b: { type: "integer" } },
+				"x-properties-added-in-version": [
+					{ propertyName: "b", addedInVersion: "8.12" },
+				],
+			},
+		};
+		const [dottedOp] = withSpecMetadataDocs(
+			[
+				{
+					...OPERATION,
+					operationId: "createDotted",
+					requestBodySchemaRef: "DottedRequest",
+					successResponseSchemaRef: "DottedRequest",
+				},
+			],
+			schemas,
+		);
+		const [built] = createApiCatalog({
+			namespace: "test-api",
+			operations: [dottedOp],
+			versionProduct: "Camunda",
+		}).commands();
+		assert.deepStrictEqual(built.bodyFieldVersions, {
+			"/a.b": "8.11",
+			"/a/b": "8.12",
+			"/x~1y": "8.13",
+			"/t~0u": "8.14",
+		});
+		const dotted = { ...built, positionals: [] } satisfies typeof command;
+		assert.deepStrictEqual(
+			versionedInputs(dotted, {
+				query: {},
+				body: { "a.b": 1, a: { b: 2 }, "x/y": 3, "t~u": 4 },
+			}),
+			[
+				{ label: `body field '["a.b"]'`, addedInVersion: "8.11" },
+				{ label: "body field 'a.b'", addedInVersion: "8.12" },
+				{ label: "body field 'x/y'", addedInVersion: "8.13" },
+				{ label: "body field 't~u'", addedInVersion: "8.14" },
+			],
+		);
+		assert.deepStrictEqual(
+			versionedInputs(dotted, { query: {}, body: { a: { b: 2 } } }),
+			[{ label: "body field 'a.b'", addedInVersion: "8.12" }],
+		);
+		assert.deepStrictEqual(
+			versionedInputs(dotted, { query: {}, body: { "a.b": 1 } }),
+			[{ label: `body field '["a.b"]'`, addedInVersion: "8.11" }],
+		);
+		assert.deepStrictEqual(
+			bodyFieldVersionsForDisplay(dotted.bodyFieldVersions ?? {}),
+			{
+				'["a.b"]': "8.11",
+				"a.b": "8.12",
+				"x/y": "8.13",
+				"t~u": "8.14",
+			},
+		);
+		// Help labels: the nested field under its displayed path; the top-level
+		// dotted name is a body flag, so help lists it with the flags instead;
+		// names that cannot be flags (`/`, `~`) stay in the nested list.
+		const detail = apiDetailJson({ ...dotted, addedInVersion: "8.6" });
+		assert.deepStrictEqual(
+			"nestedBodyFieldsAddedInVersion" in detail
+				? detail.nestedBodyFieldsAddedInVersion
+				: undefined,
+			{ "a.b": "8.12", "x/y": "8.13", "t~u": "8.14" },
+		);
+		assert.strictEqual(bodyFieldDisplay("/a/b.c/d"), 'a["b.c"].d');
+		assert.deepStrictEqual(bodyFieldSegments("/a~1b/~0c"), ["a/b", "~c"]);
 	});
 
 	test("isVersionNewer compares on the segments the field names", () => {

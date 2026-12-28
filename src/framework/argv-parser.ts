@@ -30,12 +30,14 @@
 import { parseArgs } from "node:util";
 import {
 	COMMAND_REGISTRY_BY_VERB,
+	commandRegistryEntries,
 	type FlagDef,
 	GLOBAL_FLAGS,
 	getCommandDef,
 	lookupCommandDef,
 	resolveAlias,
 	resolveVerbAlias,
+	resourceFlagBucket,
 	VERB_ALIASES,
 } from "./command-registry.ts";
 
@@ -160,8 +162,12 @@ function protectFlagLikeValues({
 	options: ParseOptions;
 }): string[] {
 	const out = [...args];
+	// Mirrors Node's `parseArgs`: an explicit `short` alias wins, otherwise a
+	// single-character option name (`x: { type: "string" }`) is its own short
+	// form (`-xdev` is `x = "dev"`).
 	const nameForShort = (char: string): string | undefined =>
-		Object.entries(options).find(([, o]) => o.short === char)?.[0];
+		Object.entries(options).find(([, o]) => o.short === char)?.[0] ??
+		(Object.hasOwn(options, char) ? char : undefined);
 	for (let i = 0; i < out.length - 1; i++) {
 		const token = out[i];
 		if (token === "--") break;
@@ -174,10 +180,42 @@ function protectFlagLikeValues({
 			token[1] !== "-"
 		) {
 			name = nameForShort(token[1]);
+		} else if (token.length > 2 && token.startsWith("-") && token[1] !== "-") {
+			// A short-flag cluster (`-abv`): `parseArgs` splits it into
+			// single flags, and a string flag inside it takes the rest of the
+			// cluster as its value. Only a string flag in the LAST position
+			// takes the next token, so protect that case by appending
+			// NO_VALUE as the inline value. Token positions are preserved.
+			for (let c = 1; c < token.length; c++) {
+				const short = nameForShort(token[c]);
+				if (short === undefined || options[short]?.type !== "string") continue;
+				if (
+					c === token.length - 1 &&
+					isKnownFlagToken({ token: out[i + 1], options })
+				) {
+					out[i] = `${token}${NO_VALUE}`;
+				} else if (c === token.length - 1) {
+					// The next token is this flag's value: never rewrite it.
+					i++;
+				}
+				break;
+			}
+			continue;
 		}
 		if (name === undefined || options[name]?.type !== "string") continue;
+		// `--profile -5` always selects the profile `-5`, even when a plugin
+		// declares `5` as a short alias: the import-time pass cannot see the
+		// plugin's flags, so both passes must read a dash-digit as the value.
+		if (name === "profile" && /^-\d/.test(out[i + 1])) {
+			i++;
+			continue;
+		}
 		if (isKnownFlagToken({ token: out[i + 1], options })) {
 			out[i] = `--${name}=${NO_VALUE}`;
+		} else {
+			// The next token is consumed as this flag's value (`--profile -5v`):
+			// skip it so it is not itself scanned and rewritten as a flag.
+			i++;
 		}
 	}
 	return out;
@@ -350,9 +388,7 @@ export function stage2Options({
 	addOptions({ target: options, defs: def.flags });
 	// Same plural fallback `detectUnknownFlags` applies, so a flag accepted
 	// there without a warning is also parsed here.
-	const bucket =
-		def.resourceFlags?.[resource] ??
-		def.resourceFlags?.[resource.replace(/s$/, "")];
+	const bucket = resourceFlagBucket(def, resource);
 	if (bucket) addOptions({ target: options, defs: bucket });
 	return options;
 }
@@ -412,6 +448,17 @@ export function parseVerbArgs({
 // ─── Raw-argv helpers for plugin commands ────────────────────────────────────
 
 /**
+ * For a plugin verb, a `--profile` followed by a token of this shape (`--x`,
+ * or a lone non-digit short `-x`) counts as given without a value: the
+ * token is the next flag, not the profile name. Shared by the profile
+ * selection in `main()` and by `stripGlobalFlags`, so the forwarded argv
+ * agrees with the profile that was selected.
+ */
+export function isFlagShapedProfileValue(value: string): boolean {
+	return /^(?:--.|-[^\d-]$)/.test(value);
+}
+
+/**
  * Strip GLOBAL_FLAGS (and the value of any string-typed global flag) from
  * the argv tail forwarded to a passthrough plugin handler.
  * GLOBAL_FLAGS already affect the c8ctl runtime via their regular handling in
@@ -457,7 +504,14 @@ export function stripGlobalFlags(argv: readonly string[]): string[] {
 			const eq = tok.indexOf("=");
 			const name = eq >= 0 ? tok.slice(2, eq) : tok.slice(2);
 			if (booleanFlags.has(name) || stringFlags.has(name)) {
-				if (eq < 0 && stringFlags.has(name) && argv[i + 1] !== "--") i++; // consume value, never the terminator
+				if (
+					eq < 0 &&
+					stringFlags.has(name) &&
+					i + 1 < argv.length &&
+					argv[i + 1] !== "--" &&
+					!(name === "profile" && isFlagShapedProfileValue(argv[i + 1]))
+				)
+					i++; // consume value, never the terminator nor a flag-shaped next token after --profile
 				i++;
 				continue;
 			}
@@ -580,22 +634,6 @@ type TypedFlagDefs = Record<
 	{ type: string; short?: string } | undefined
 >;
 
-function findFlagType({
-	defs,
-	name,
-}: {
-	defs: TypedFlagDefs;
-	name: string;
-}): string | undefined {
-	if (Object.hasOwn(defs, name)) return defs[name]?.type;
-	return Object.values(defs).find((d) => d?.short === name)?.type;
-}
-
-/** Quote a token for display only when it needs it. */
-function display(token: string): string {
-	return /\s/.test(token) ? JSON.stringify(token) : token;
-}
-
 /** `--help/-h, --version/-v, --profile, ...` for one-line reference. */
 function globalFlagSummary(): string {
 	return Object.entries(GLOBAL_FLAGS)
@@ -607,92 +645,50 @@ function globalFlagSummary(): string {
 }
 
 /**
- * Does the command that `argv` (minus the misplaced flag) dispatches to
- * declare `flag` with `type`? Verifies a correction instead of guessing one.
+ * The declared name of a flag token (`--name`, `--name=…`, `-x`, `-x…`), or
+ * `undefined` when no built-in command, global or loaded plugin declares it.
+ * Only the name is returned: an attached value (`=…`, or anything after a
+ * short option letter) is never part of it.
  */
-function commandDeclares({
-	argv,
-	pluginFlags,
-	name,
-	type,
-}: {
-	argv: readonly string[];
-	pluginFlags: Record<string, TypedFlagDefs>;
-	name: string;
-	type: string;
-}): boolean {
-	const { verb, rest } = splitGlobals(argv);
-	if (!verb) return false;
-	if (getCommandDef(verb)) {
-		const parsed = parseVerbArgs({ rawVerb: verb, rest });
-		const defs = stage2Options({
-			verb: parsed.verb,
-			resource: parsed.normalizedResource,
-		});
-		return findFlagType({ defs, name }) === type;
+function declaredFlagName(
+	token: string,
+	pluginFlags: Record<string, TypedFlagDefs>,
+): { label: string; takesValue: boolean } | undefined {
+	const long = token.startsWith("--");
+	const name = long
+		? token.slice(2).split("=")[0]
+		: token.length >= 2 && token[0] === "-" && token[1] !== "-"
+			? token[1]
+			: undefined;
+	if (name === undefined || name === "") return undefined;
+	const all: Record<string, object | undefined>[] = [GLOBAL_FLAGS];
+	for (const [, def] of commandRegistryEntries()) {
+		all.push(def.flags, ...Object.values(def.resourceFlags ?? {}));
 	}
-	const defs = Object.hasOwn(pluginFlags, verb) ? pluginFlags[verb] : undefined;
-	return defs !== undefined && findFlagType({ defs, name }) === type;
-}
-
-/**
- * The corrected command line for a single misplaced flag, or `undefined`
- * when it cannot be verified. The flag may be boolean (only its token
- * moves) or take a value (the next token moves with it); a hypothesis is
- * accepted only when the command it leaves behind declares the flag with
- * that type.
- */
-function suggestOrder({
-	argv,
-	flag,
-	pluginFlags,
-}: {
-	argv: readonly string[];
-	flag: MisplacedFlag;
-	pluginFlags: Record<string, TypedFlagDefs>;
-}): string | undefined {
-	const hypotheses: { type: string; width: number }[] = [
-		{ type: "boolean", width: 1 },
-		...(flag.inlineValue || flag.index + 1 >= argv.length
-			? []
-			: [{ type: "string", width: 2 }]),
-	];
-	for (const { type, width } of hypotheses) {
-		const moved = argv.slice(flag.index, flag.index + width);
-		const remaining = [
-			...argv.slice(0, flag.index),
-			...argv.slice(flag.index + width),
-		];
-		// `--name=value` is a string flag spelled in one token.
-		const effectiveType = flag.inlineValue ? "string" : type;
-		if (
-			commandDeclares({
-				argv: remaining,
-				pluginFlags,
-				name: flag.name,
-				type: effectiveType,
-			})
-		) {
-			// Before a `--` after the verb, past which it would be a positional.
-			const { rest } = splitGlobals(remaining);
-			const cut = rest.includes("--")
-				? remaining.length - rest.length + rest.indexOf("--")
-				: remaining.length;
-			const corrected = [
-				...remaining.slice(0, cut),
-				...moved,
-				...remaining.slice(cut),
-			];
-			return `c8ctl ${corrected.map(display).join(" ")}`;
+	all.push(...Object.values(pluginFlags));
+	let found = false;
+	let takesValue = false;
+	for (const defs of all) {
+		for (const [flagName, def] of Object.entries(defs)) {
+			const short =
+				def && "short" in def && typeof def.short === "string"
+					? def.short
+					: undefined;
+			if (long ? flagName !== name : short !== name) continue;
+			found = true;
+			const type = def && "type" in def ? def.type : undefined;
+			if (type !== "boolean") takesValue = true;
 		}
 	}
-	return undefined;
+	if (!found) return undefined;
+	return { label: long ? `--${name}` : `-${name}`, takesValue };
 }
 
 /**
- * Error text for non-global flags placed before the command. Names the
- * surface (globals before the command, command flags after it) and, when it
- * can be verified, shows the corrected order.
+ * Error text for non-global flags placed before the command. It prints no
+ * command-line token except the name of the first misplaced flag, and that
+ * only when it is a declared flag; values are never printed, so no spelling
+ * of a credential can leak through the hint.
  */
 export function describeMisplacedFlags({
 	argv,
@@ -703,21 +699,22 @@ export function describeMisplacedFlags({
 	misplaced: readonly MisplacedFlag[];
 	pluginFlags: Record<string, TypedFlagDefs>;
 }): string {
-	const names = misplaced.map((m) =>
-		m.token.startsWith("--") ? `--${m.name}` : `-${m.name}`,
-	);
-	const list = names.join(", ");
-	const head =
-		misplaced.length === 1
-			? `Flag ${list} is not a global flag; command-specific flags go after the command`
-			: `Flags ${list} are not global flags; command-specific flags go after the command`;
-	const suggestion =
-		misplaced.length === 1
-			? suggestOrder({ argv, flag: misplaced[0], pluginFlags })
-			: undefined;
-	if (suggestion) return `${head}. Did you mean: ${suggestion}`;
+	const first = misplaced[0];
+	const flag =
+		first === undefined
+			? undefined
+			: declaredFlagName(
+					`${(argv[first.index] ?? "").startsWith("--") ? "--" : "-"}${first.name}`,
+					pluginFlags,
+				);
+	const usage = flag
+		? `${flag.label}${flag.takesValue ? " <value>" : ""}`
+		: "<flag>";
+	const head = flag
+		? `Flag ${flag.label} must come after the command`
+		: "Flag must come after the command";
 	return (
-		`${head}: c8ctl <command> [args] ${names[0]}. ` +
+		`${head}: c8ctl <command> [arguments] ${usage}. ` +
 		`Only global flags may come before the command (${globalFlagSummary()}). ` +
 		`Run "c8ctl help <command>" to see a command's flags.`
 	);

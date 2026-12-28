@@ -13,6 +13,7 @@ import { isRecord } from "../../core/index.ts";
 import {
 	type ApiCatalog,
 	clusterApiCatalog,
+	consoleApiCatalog,
 	hubApiCatalog,
 	sanitizeTerminalText,
 } from "../../utils/index.ts";
@@ -35,7 +36,7 @@ import {
 
 /** A namespace of commands in the catalog. */
 export interface CatalogNamespace {
-	/** "built-in", "plugins", "cluster-api", "hub", or an extension's name. */
+	/** "built-in", "plugins", "cluster-api", "hub", "console", or an extension's name. */
 	name: string;
 	kind: "built-in" | "plugin" | "api" | "extension";
 	commands: unknown[];
@@ -51,10 +52,12 @@ export interface CatalogFilter {
 	namespace?: string;
 	/** Keep only commands on this resource (any alias). */
 	resource?: string;
+	/** Include extensions' operator-audience operations (`--operator`). */
+	operator?: boolean;
 }
 
 /** Namespaces that live in the registry but are listed on their own. */
-const API_NAMESPACES = new Set(["cluster-api", "hub"]);
+const API_NAMESPACES = new Set(["cluster-api", "hub", "console"]);
 
 function canonicalOf(resource: string): string {
 	return RESOURCE_ALIASES[resource] ?? resource;
@@ -127,7 +130,7 @@ function apiCommands(catalog: ApiCatalog, resource: string | undefined) {
 
 /** Build the full catalog, optionally narrowed to one namespace or resource. */
 export function buildCatalog(filter: CatalogFilter = {}): CatalogJson {
-	const { namespace, resource } = filter;
+	const { namespace, resource, operator } = filter;
 	const namespaces: CatalogNamespace[] = [];
 	const wants = (name: string) => namespace === undefined || namespace === name;
 	if (wants("built-in")) {
@@ -158,13 +161,23 @@ export function buildCatalog(filter: CatalogFilter = {}): CatalogJson {
 			commands: apiCommands(hubApiCatalog, resource),
 		});
 	}
+	if (wants("console")) {
+		namespaces.push({
+			name: "console",
+			kind: "api",
+			commands: apiCommands(consoleApiCatalog, resource),
+		});
+	}
 	for (const extension of reachableExtensions()) {
 		const name = extension.manifest.name;
 		if (!wants(name)) continue;
 		namespaces.push({
 			name,
 			kind: "extension",
-			commands: apiCommands(extensionCatalog(extension), resource),
+			commands: apiCommands(
+				extensionCatalog(extension, { operator }),
+				resource,
+			),
 		});
 	}
 	return { version: getVersion(), namespaces };
@@ -177,6 +190,7 @@ export function catalogNamespaceNames(): string[] {
 		"plugins",
 		"cluster-api",
 		"hub",
+		"console",
 		...reachableExtensions().map((e) => e.manifest.name),
 	];
 }
@@ -187,9 +201,9 @@ export function catalogText(catalog: CatalogJson): string {
 	for (const ns of catalog.namespaces) {
 		lines.push(`${ns.name} (${ns.commands.length})`);
 		for (const entry of ns.commands) {
-			const { command, description, summary } = describeEntry(entry);
+			const { command, description, summary, operator } = describeEntry(entry);
 			lines.push(
-				`  ${command}${description || summary ? `  ${description || summary}` : ""}`,
+				`  ${command}${description || summary ? `  ${description || summary}` : ""}${operator ? " [operator]" : ""}`,
 			);
 		}
 		lines.push("");
@@ -203,6 +217,7 @@ function describeEntry(entry: unknown): {
 	command: string;
 	description: string;
 	summary: string;
+	operator: boolean;
 } {
 	const text = (key: string): string => {
 		const value = isRecord(entry) ? entry[key] : undefined;
@@ -213,5 +228,6 @@ function describeEntry(entry: unknown): {
 		command: command.startsWith("c8ctl ") ? command : `c8ctl ${command}`,
 		description: text("description"),
 		summary: text("summary"),
+		operator: text("audience") === "operator",
 	};
 }

@@ -13,11 +13,7 @@ import type {
 	ProcessInstanceModificationTerminateInstruction,
 	SourceElementInstruction,
 } from "@camunda8/orchestration-cluster-api";
-import {
-	ElementId,
-	ElementInstanceKey,
-} from "@camunda8/orchestration-cluster-api";
-import { isRecord } from "../../core/index.ts";
+import { ElementId, ElementInstanceKey, isRecord } from "../../core/index.ts";
 
 /**
  * Extract process ID from BPMN file content.

@@ -24,10 +24,11 @@ import {
 } from "../../src/framework/command-framework.ts";
 
 describe("COMMAND_DISPATCH structural invariant (#290)", () => {
-	test("every dispatch entry is produced by defineCommand()", () => {
+	test("every dispatch entry is produced by defineCommand()", async () => {
 		const offenders: string[] = [];
 
-		for (const [key, handler] of COMMAND_DISPATCH) {
+		for (const [key, load] of COMMAND_DISPATCH) {
+			const handler = await load();
 			if (!isDefinedCommand(handler)) {
 				offenders.push(key);
 			}
@@ -85,10 +86,11 @@ describe("COMMAND_DISPATCH structural invariant (#290)", () => {
 		assert.strictEqual(isDefinedCommand(inheriting), false);
 	});
 
-	test("the brand stamped by defineCommand is non-enumerable", () => {
+	test("the brand stamped by defineCommand is non-enumerable", async () => {
 		// Pick any dispatch entry — the brand should exist as an own property
 		// but be invisible to `Object.keys`, spread, and `JSON.stringify`.
-		const [, sample] = [...COMMAND_DISPATCH][0];
+		const [, load] = [...COMMAND_DISPATCH][0];
+		const sample = await load();
 		assert.ok(Object.hasOwn(sample, DEFINE_COMMAND_MARKER));
 		const descriptor = Object.getOwnPropertyDescriptor(
 			sample,

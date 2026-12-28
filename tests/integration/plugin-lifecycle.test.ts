@@ -23,6 +23,21 @@ import { getExecErrorOutput, getExecField, isRecord } from "../utils/guards.ts";
 // or exit status. Keep enough headroom for loaded workers.
 const PLUGIN_TEST_TIMEOUT = 30_000;
 
+/**
+ * Fixture plugin loads run the built CLI (`npm run build:dist`), not
+ * `src/index.ts`: Node 22's WebAssembly type stripper intermittently crashes
+ * (`ERR_INTERNAL_ASSERTION: memory access out of bounds` in parseTypeScript)
+ * before any CLI code runs. Plain JavaScript never reaches the stripper.
+ */
+const BUILT_CLI = "dist/index.js";
+
+before(() => {
+	assert.ok(
+		existsSync(BUILT_CLI),
+		`${BUILT_CLI} is missing: run \`npm run build:dist\` before the integration tests`,
+	);
+});
+
 function loadFixturePlugin({
 	source,
 	dataDir,
@@ -33,7 +48,7 @@ function loadFixturePlugin({
 	try {
 		return execFileSync(
 			process.execPath,
-			["src/index.ts", "load", "plugin", "--from", source],
+			[BUILT_CLI, "load", "plugin", "--from", source],
 			{
 				cwd: process.cwd(),
 				stdio: "pipe",
@@ -188,7 +203,7 @@ describe("Plugin Lifecycle Integration Tests", () => {
 			// Load the plugin using c8ctl load command with file: protocol
 			execFileSync(
 				"node",
-				["src/index.ts", "load", "plugin", "--from", `file:${testPluginDir}`],
+				[BUILT_CLI, "load", "plugin", "--from", `file:${testPluginDir}`],
 				{
 					cwd: process.cwd(),
 					stdio: "pipe",
@@ -392,13 +407,7 @@ describe("Plugin Lifecycle Integration Tests", () => {
 
 			execFileSync(
 				"node",
-				[
-					"src/index.ts",
-					"load",
-					"plugin",
-					"--from",
-					`file:${runtimePluginDir}`,
-				],
+				[BUILT_CLI, "load", "plugin", "--from", `file:${runtimePluginDir}`],
 				{
 					cwd: process.cwd(),
 					stdio: "pipe",
@@ -731,7 +740,7 @@ export const commands = {
 			// Step 4: Load the plugin
 			execFileSync(
 				"node",
-				["src/index.ts", "load", "plugin", "--from", `file:${scaffoldDir}`],
+				[BUILT_CLI, "load", "plugin", "--from", `file:${scaffoldDir}`],
 				{
 					cwd: process.cwd(),
 					stdio: "pipe",
@@ -866,7 +875,7 @@ export const commands = {
 			// Load the plugin
 			execFileSync(
 				"node",
-				["src/index.ts", "load", "plugin", "--from", `file:${conflictDir}`],
+				[BUILT_CLI, "load", "plugin", "--from", `file:${conflictDir}`],
 				{
 					cwd: process.cwd(),
 					stdio: "pipe",
@@ -979,13 +988,7 @@ export const commands = {
 
 			execFileSync(
 				"node",
-				[
-					"src/index.ts",
-					"load",
-					"plugin",
-					"--from",
-					`file:${fileSourcePluginDir}`,
-				],
+				[BUILT_CLI, "load", "plugin", "--from", `file:${fileSourcePluginDir}`],
 				{
 					cwd: process.cwd(),
 					stdio: "pipe",
@@ -1098,13 +1101,7 @@ export const commands = {
 
 			execFileSync(
 				"node",
-				[
-					"src/index.ts",
-					"load",
-					"plugin",
-					"--from",
-					`file:${fileSourcePluginDir}`,
-				],
+				[BUILT_CLI, "load", "plugin", "--from", `file:${fileSourcePluginDir}`],
 				{
 					cwd: process.cwd(),
 					stdio: "pipe",
@@ -1344,7 +1341,7 @@ export const commands = {
 		try {
 			execFileSync(
 				"node",
-				["src/index.ts", "load", "plugin", "--from", `file:${pluginDir}`],
+				[BUILT_CLI, "load", "plugin", "--from", `file:${pluginDir}`],
 				{
 					cwd: process.cwd(),
 					stdio: "pipe",

@@ -5,7 +5,7 @@
 import assert from "node:assert";
 import { describe, test } from "node:test";
 import { parseArgs } from "node:util";
-import { resolveProcessDefinitionId } from "../../src/index.ts";
+import { resolveProcessDefinitionId } from "../../src/cli.ts";
 
 /**
  * Mirrors the relevant subset of the parseArgs config from src/index.ts.

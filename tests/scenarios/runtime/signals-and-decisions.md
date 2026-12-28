@@ -82,7 +82,7 @@ c8 cancel pi {{signalPi}}
 ### Search by process definition lists the started instance
 
 ```sh
-c8 search pi --processDefinitionId scenario-runtime-signal --json
+c8 list pi --all --processDefinitionId scenario-runtime-signal --json
 ```
 
 retry: 60s

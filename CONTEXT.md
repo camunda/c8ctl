@@ -26,6 +26,10 @@ c8ctl help          # get structured JSON command reference
 - `c8ctl output text` → human-readable table output
 - In JSON mode: operational messages (info/warn/success/error) go to **stderr**;
   data output goes to **stdout**
+- The key of a created resource is data: `create pi --json` and `run --json` write
+  `{"status":"success","message":…,"key":…}` to **stdout**. `deploy`, `await pi` and
+  `create pi --awaitCompletion` print their result as JSON there instead, and their
+  success record goes to stderr
 - `c8ctl --version` (or `-v`) always writes its result to **stdout**: `c8ctl v<version>` in text mode, or `{"status":"info","message":"c8ctl v<version>"}` in JSON mode. It exits 0, ignores `--fields`, and does not change the saved preference.
 - Exit code 1 + JSON error on stderr on failure
 
@@ -56,7 +60,7 @@ Field matching is **case-insensitive**.
 
 ```sh
 c8ctl list pi --fields Key,State,processDefinitionId
-c8ctl search pd --fields Key,processDefinitionId,name | jq .
+c8ctl list pd --fields Key,processDefinitionId,name | jq .
 ```
 
 Use this to reduce context window size when parsing output programmatically.
@@ -87,7 +91,7 @@ c8ctl help list     # returns the list verb level (its resources) as JSON
 ```
 
 Help has levels (root → verb → verb + resource → generated operation), in
-either word order (`search pi --help`, `help pi search`). Every JSON level has
+either word order (`search vars --help`, `help vars search`). Every JSON level has
 `level`, `command`, `usage`, `description`, optional `children`, `flags`
 (each with a `scope`), `examples`, `notes`, and `next`: the exact
 `c8ctl … --help --json` commands for the level below. `--help --json` applies
@@ -153,7 +157,7 @@ Use `c8ctl help mcp-proxy` for full setup and configuration details.
 ## Error Handling
 
 - In JSON mode, errors emit `{"status":"error","message":"..."}` to stderr
-- Classified errors also carry a stable `code` (e.g. `profile-not-found`, `invalid-config`, `no-deployable-files`, `connection-failed`, `deployment-rejected`, `invalid-spec`, `extension-not-found`), and when known the input `field` and the cluster's RFC 9457 `problem`. Branch on `code`, not on the message text
+- Classified errors also carry a stable `code` (e.g. `profile-not-found`, `invalid-config`, `no-deployable-files`, `connection-failed`, `deployment-rejected`, `outcome-unknown` (a create was sent but its answer was lost, so it may have been applied; check before retrying), `invalid-spec`, `extension-not-found`), and when known the input `field` and the cluster's RFC 9457 `problem`. Branch on `code`, not on the message text
 - Exit code 1 on error, 0 on success (including `--dry-run`)
 - Warnings emit `{"status":"warning","message":"..."}` to stderr
 

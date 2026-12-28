@@ -258,6 +258,25 @@ describe("resolveSteps (cross id)", () => {
 		assert.strictEqual(refusal, null);
 		assert.deepStrictEqual(steps, []);
 	});
+
+	test("refuses a target recipe with no change entry for the applied id", () => {
+		const elsewhere = withRecipe(template("new", 1, ["c"]), {
+			kind: "change",
+			sourceTemplateId: "other",
+			paths: [{ from: "b", to: "c" }],
+		});
+		const { steps, refusal } = resolveSteps({
+			appliedId: "old",
+			appliedVersion: 2,
+			target: elsewhere,
+			templates: [...catalog.slice(0, 2), elsewhere],
+		});
+		assert.deepStrictEqual(steps, []);
+		assert.strictEqual(
+			refusal,
+			'wrong source ID: the recipe has no change entry for "old"',
+		);
+	});
 });
 
 describe("findSuccessors", () => {
@@ -1518,6 +1537,29 @@ describe("implicit update to the recipe floor", () => {
 		assert.deepStrictEqual(
 			findSuccessors([target], "old", 1, lineage(1, 2)),
 			[],
+		);
+	});
+});
+
+describe("resolveSteps (different id, no change entry)", () => {
+	test("refuses a target recipe that has no entry for the applied id", () => {
+		const old = template("old", 1, ["a"]);
+		const target = withRecipe(template("new", 1, ["b"]), {
+			kind: "upgrade",
+			sourceTemplateId: "new",
+			toVersion: 1,
+			paths: [{ from: "b", to: "b" }],
+		});
+		const { steps, refusal } = resolveSteps({
+			appliedId: "old",
+			appliedVersion: 1,
+			target,
+			templates: [old, target],
+		});
+		assert.deepStrictEqual(steps, []);
+		assert.strictEqual(
+			refusal,
+			'wrong source ID: the recipe has no change entry for "old"',
 		);
 	});
 });

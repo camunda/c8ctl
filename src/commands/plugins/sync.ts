@@ -4,7 +4,11 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { ensurePluginsDir, handleCommandError } from "../../core/index.ts";
+import {
+	ensurePluginsDir,
+	handleCommandError,
+	redactText,
+} from "../../core/index.ts";
 import {
 	defineCommand,
 	getRegisteredPlugins,
@@ -15,8 +19,10 @@ import {
 	adoptLimboPlugin,
 	assertNoUnknownSourcePlugins,
 	NotAPluginError,
+	pluginSourceUrlSpellings,
 	STORE_NPM_FLAGS,
 	scanInstalledPlugins,
+	storeSourceUrlSpellings,
 	stripVersionSuffix,
 	toNpmInstallSpec,
 } from "../helpers/plugin-helpers.ts";
@@ -55,7 +61,9 @@ export const syncPluginsCommand = defineCommand(
 
 		logger.info(`Found ${registeredPlugins.length} registered plugin(s):`);
 		for (const plugin of registeredPlugins) {
-			logger.info(`  - ${plugin.name} (${plugin.source})`);
+			logger.info(
+				`  - ${plugin.name} (${redactText(plugin.source, { knownUrls: pluginSourceUrlSpellings(plugin.source) })})`,
+			);
 		}
 		logger.info("");
 
@@ -114,6 +122,8 @@ export const syncPluginsCommand = defineCommand(
 						pluginsDir,
 						flags.force,
 						stripVersionSuffix(plugin.name),
+						undefined,
+						["install", toNpmInstallSpec(plugin.source)],
 					);
 					npm({
 						args: [
@@ -123,7 +133,10 @@ export const syncPluginsCommand = defineCommand(
 							pluginsDir,
 							...STORE_NPM_FLAGS,
 						],
-						stdio: "inherit",
+						filterOutput: (text) =>
+							redactText(text, {
+								knownUrls: storeSourceUrlSpellings(plugin.source),
+							}),
 					});
 					if (!isC8ctlPluginPackage(packageDir)) {
 						throw new NotAPluginError(plugin.name);
@@ -135,10 +148,12 @@ export const syncPluginsCommand = defineCommand(
 					failedCount++;
 					failures.push({
 						plugin: plugin.name,
-						error:
+						error: redactText(
 							installError instanceof Error
 								? installError.message
 								: String(installError),
+							{ knownUrls: pluginSourceUrlSpellings(plugin.source) },
+						),
 					});
 				}
 			} catch (error) {
@@ -146,7 +161,10 @@ export const syncPluginsCommand = defineCommand(
 				failedCount++;
 				failures.push({
 					plugin: plugin.name,
-					error: error instanceof Error ? error.message : String(error),
+					error: redactText(
+						error instanceof Error ? error.message : String(error),
+						{ knownUrls: pluginSourceUrlSpellings(plugin.source) },
+					),
 				});
 			}
 

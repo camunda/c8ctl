@@ -6,10 +6,6 @@ import { defineServiceCommand } from "../framework/index.ts";
 import {
 	createTenant,
 	createTenantRequest,
-	deleteTenant,
-	deleteTenantRequest,
-	getTenant,
-	getTenantRequest,
 	searchTenants,
 	searchTenantsRequest,
 } from "../services/index.ts";
@@ -68,16 +64,6 @@ export const searchIdentityTenantsCommand = defineServiceCommand(
 );
 
 /**
- * Get a single tenant by tenantId
- */
-export const getIdentityTenantCommand = defineServiceCommand("get", "tenant", {
-	toInput: (_flags, args) => ({ tenant: args.tenantId }),
-	dryRun: { command: "get tenant", request: getTenantRequest },
-	service: getTenant,
-	render: (tenant) => ({ kind: "get", data: tenant }),
-});
-
-/**
  * Create a new tenant
  */
 export const createIdentityTenantCommand = defineServiceCommand(
@@ -93,23 +79,6 @@ export const createIdentityTenantCommand = defineServiceCommand(
 		render: (_result, input) => ({
 			kind: "success",
 			message: `Tenant '${input.tenant}' created`,
-		}),
-	},
-);
-
-/**
- * Delete a tenant by tenantId
- */
-export const deleteIdentityTenantCommand = defineServiceCommand(
-	"delete",
-	"tenant",
-	{
-		toInput: (_flags, args) => ({ tenant: args.tenantId }),
-		dryRun: { command: "delete tenant", request: deleteTenantRequest },
-		service: deleteTenant,
-		render: (_result, input) => ({
-			kind: "success",
-			message: `Tenant '${input.tenant}' deleted`,
 		}),
 	},
 );

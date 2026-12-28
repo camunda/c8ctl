@@ -2,7 +2,7 @@
 Next steps:
   1. cd {{PLUGIN_DIR}}
   2. npm install
-  3. npm run build
+  3. npm run build (npm run typecheck to type-check only)
   4. c8ctl load plugin --from file://${PWD}
   5. c8ctl hello
 

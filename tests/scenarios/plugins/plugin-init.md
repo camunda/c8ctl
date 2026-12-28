@@ -65,6 +65,20 @@ c8 init plugin aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Plugin scaffolding created successfully!
 ```
 
+### --js creates a type-checked JavaScript scaffold
+
+```sh
+c8 init plugin js-plugin --js
+```
+
+```expect contains
+Plugin scaffolding created successfully!
+```
+
+```expect contains
+npm run typecheck
+```
+
 ## Phase 2: errors
 
 ### An existing directory is not overwritten

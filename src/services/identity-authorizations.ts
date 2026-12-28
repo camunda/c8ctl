@@ -2,15 +2,15 @@
  * Identity authorization services: list, search, get, create, delete.
  */
 
-import {
-	AuthorizationKey,
-	type CamundaClient,
-	type OwnerTypeEnum,
-	type PermissionTypeEnum,
-	type ResourceTypeEnum,
+import type {
+	CamundaClient,
+	OwnerTypeEnum,
+	PermissionTypeEnum,
+	ResourceTypeEnum,
 } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
+	AuthorizationKey,
 	brandInput,
 	callCluster,
 	clientCall,
@@ -19,6 +19,7 @@ import {
 	sendClientCall,
 } from "../core/index.ts";
 import { searchBodyOf } from "./identity-common.ts";
+import { callOperation } from "./operations.ts";
 
 type Authorization = Awaited<
 	ReturnType<CamundaClient["searchAuthorizations"]>
@@ -37,7 +38,7 @@ export async function listAuthorizations(
 	input: ListAuthorizationsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Authorization[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -87,7 +88,7 @@ export async function searchAuthorizations(
 	input: SearchAuthorizationsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Authorization[]; authorizationsEnabled?: boolean }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchAuthorizationsRequest(input);
 	let authorizationsEnabled: boolean | undefined;
 	const items = await callCluster(
@@ -121,26 +122,25 @@ export interface AuthorizationKeyInput {
 	authorizationKey: string;
 }
 
-export function getAuthorizationRequest(input: AuthorizationKeyInput) {
-	return clientCall(
-		"getAuthorization",
-		{
-			authorizationKey: brandInput(
-				"authorizationKey",
-				input.authorizationKey,
-				AuthorizationKey.assumeExists,
-			),
-		},
-		{ waitUpToMs: 0 },
-	);
-}
-
+/** Alias of the generated `getAuthorization` operation (`callOperation`). */
 export async function getAuthorization(
 	input: AuthorizationKeyInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client } = connect(input.target, ctx);
-	return sendClientCall(client, getAuthorizationRequest(input), ctx);
+	return callOperation(
+		{
+			...input,
+			operation: "getAuthorization",
+			input: {
+				authorizationKey: brandInput(
+					"authorizationKey",
+					input.authorizationKey,
+					AuthorizationKey.assumeExists,
+				),
+			},
+		},
+		ctx,
+	);
 }
 
 export interface CreateAuthorizationInput {
@@ -165,25 +165,28 @@ export async function createAuthorization(
 	input: CreateAuthorizationInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	return sendClientCall(client, createAuthorizationRequest(input), ctx);
 }
 
-export function deleteAuthorizationRequest(input: AuthorizationKeyInput) {
-	return clientCall("deleteAuthorization", {
-		authorizationKey: brandInput(
-			"authorizationKey",
-			input.authorizationKey,
-			AuthorizationKey.assumeExists,
-		),
-	});
-}
-
+/** Alias of the generated `deleteAuthorization` operation (`callOperation`). */
 export async function deleteAuthorization(
 	input: AuthorizationKeyInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ authorizationKey: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, deleteAuthorizationRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "deleteAuthorization",
+			input: {
+				authorizationKey: brandInput(
+					"authorizationKey",
+					input.authorizationKey,
+					AuthorizationKey.assumeExists,
+				),
+			},
+		},
+		ctx,
+	);
 	return { authorizationKey: input.authorizationKey };
 }

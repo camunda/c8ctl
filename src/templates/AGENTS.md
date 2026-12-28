@@ -51,10 +51,17 @@ Methods:
 - `c8ctl.getModelerDataDir()`
 - `c8ctl.npm({ args, stdout?, stdio? })`
 
+## Type-checking against the c8ctl that runs the plugin
+
+`c8ctl.createClient()` returns the SDK client (`@camunda8/orchestration-cluster-api`) that the running c8ctl ships. Type-check every SDK call against `@camunda8/cli` (the devDependency, pinned to the c8ctl that scaffolded this plugin), never against a separately installed or pinned SDK: a different SDK version has different signatures, and the mismatch only shows up at runtime.
+
+- Run `npm run typecheck` after every change. A JavaScript plugin keeps `// @ts-check` at the top of each file and types the runtime with `/** @type {import('@camunda8/cli/runtime').C8ctlPluginRuntime} */ (globalThis.c8ctl)`.
+- When you raise the `@camunda8/cli` devDependency, raise `engines.c8ctl` with it, and re-run `npm run typecheck`: a c8ctl release that bumps the SDK can change the signatures of SDK calls.
+
 ## Development Loop
 
 1. Install dependencies: `npm install`
-2. Build plugin: `npm run build`
+2. Build plugin: `npm run build` (TypeScript) / type-check: `npm run typecheck`
 3. Load from local folder: `c8ctl load plugin --from file://${PWD}`
 4. Verify command is available: `c8ctl <plugin>`
 5. Execute plugin command: `c8ctl <plugin> <commands>`
@@ -74,7 +81,7 @@ Methods:
 
 Before considering a change complete:
 
-1. Build succeeds: `npm run build`
+1. Type-check succeeds: `npm run typecheck` (and `npm run build` for a TypeScript plugin)
 2. Plugin loads: `c8ctl load plugin --from file://${PWD}`
 3. Command appears in help: `c8ctl help`
 4. Command executes with expected output

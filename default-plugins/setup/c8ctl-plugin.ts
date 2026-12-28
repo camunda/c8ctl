@@ -981,8 +981,12 @@ function withBufferedOutput(
 			},
 		},
 		success: {
-			value: (message: string, key?: string | number) => {
-				aroundPassthrough(() => logger.success(message, key));
+			value: (
+				message: string,
+				key?: string | number,
+				options?: { dataFollows?: boolean },
+			) => {
+				aroundPassthrough(() => logger.success(message, key, options));
 			},
 		},
 	});

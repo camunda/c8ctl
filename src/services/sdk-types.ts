@@ -6,6 +6,9 @@ export type {
 	ProcessInstanceModificationInstruction,
 	suspendProcessDefinitionsInput,
 } from "@camunda8/orchestration-cluster-api";
+// The values are core's local copies (`core/brands.ts`, checked against the
+// SDK by `tests/unit/registry-brands.test.ts`), so loading the services layer
+// does not evaluate the SDK.
 export {
 	ClusterVariableKindEnum,
 	ClusterVariableScopeEnum,
@@ -15,4 +18,4 @@ export {
 	ProcessDefinitionKey,
 	ResourceTypeEnum,
 	TenantId,
-} from "@camunda8/orchestration-cluster-api";
+} from "../core/index.ts";

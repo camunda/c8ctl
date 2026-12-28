@@ -8,17 +8,16 @@
  * fetch larger pages and filter the results here.
  */
 
-import {
-	type ElementInstanceResult,
-	type ElementInstanceWaitStateResult,
-	type IncidentResult,
-	type JobSearchResult,
-	type MessageSubscriptionResult,
-	type ProcessDefinitionResult,
-	ProcessInstanceKey,
-	type ProcessInstanceResult,
-	type UserTaskResult,
-	type VariableSearchResult,
+import type {
+	ElementInstanceResult,
+	ElementInstanceWaitStateResult,
+	IncidentResult,
+	JobSearchResult,
+	MessageSubscriptionResult,
+	ProcessDefinitionResult,
+	ProcessInstanceResult,
+	UserTaskResult,
+	VariableSearchResult,
 } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
@@ -28,6 +27,7 @@ import {
 	connect,
 	DEFAULT_PAGE_SIZE,
 	fetchAllPages,
+	ProcessInstanceKey,
 } from "../core/index.ts";
 import {
 	betweenFilterEntry,
@@ -75,6 +75,11 @@ export interface SearchProcessDefinitionsInput {
 	iname?: string;
 	/** Maximum number of results. Default: all. */
 	limit?: number;
+	/**
+	 * Keep the server's order: send no sort and do not reorder, so the
+	 * server decides which definitions a limit keeps. Default: newest first.
+	 */
+	serverOrder?: boolean;
 }
 
 export function searchProcessDefinitionsRequest(
@@ -88,6 +93,12 @@ export function searchProcessDefinitionsRequest(
 	if (input.name) filter.name = toStringFilter(input.name);
 	if (input.version !== undefined) filter.version = input.version;
 	if (input.key) filter.processDefinitionKey = input.key;
+	if (input.serverOrder) {
+		return {
+			operation: "searchProcessDefinitions" as const,
+			body: { filter },
+		};
+	}
 	return {
 		operation: "searchProcessDefinitions" as const,
 		// Newest first, so that a limit keeps the newest definitions.
@@ -101,12 +112,12 @@ export function searchProcessDefinitionsRequest(
 	};
 }
 
-/** Newest first: by version, then by key, both descending. */
+/** Newest first: by version, then by key, both descending (unless `serverOrder`). */
 export async function searchProcessDefinitions(
 	input: SearchProcessDefinitionsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ProcessDefinitionResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchProcessDefinitionsRequest(
 		input,
 		input.tenantId ?? defaultTenantId,
@@ -126,7 +137,7 @@ export async function searchProcessDefinitions(
 		ctx,
 	);
 
-	if (items.length) {
+	if (items.length && !input.serverOrder) {
 		items = [...items].sort((left, right) => {
 			const versionDelta =
 				(Number(right.version) || 0) - (Number(left.version) || 0);
@@ -207,7 +218,7 @@ export async function searchProcessInstances(
 	input: SearchProcessInstancesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ProcessInstanceResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchProcessInstancesRequest(
 		input,
 		input.tenantId ?? defaultTenantId,
@@ -280,7 +291,7 @@ export async function searchUserTasks(
 	input: SearchUserTasksInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: UserTaskResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchUserTasksRequest(
 		input,
 		input.tenantId ?? defaultTenantId,
@@ -328,6 +339,8 @@ export interface SearchIncidentsInput {
 	iid?: string;
 	/** Creation time range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
 	between?: string;
+	/** Date field `between` filters on. Incidents support only `creationTime`. */
+	dateField?: string;
 	/** Also the incidents of the process and decision instances that
 	 *  `processInstanceKey` called. Requires `processInstanceKey`. */
 	includeCalled?: boolean;
@@ -373,7 +386,14 @@ export function searchIncidentsRequest(
 	if (input.processDefinitionId) {
 		filter.processDefinitionId = toStringFilter(input.processDefinitionId);
 	}
-	applyBetween(filter, { between: input.between }, "creationTime");
+	if (input.dateField?.trim() && input.dateField !== "creationTime") {
+		throw new C8ctlError(
+			"invalid-input",
+			`Invalid --dateField value "${input.dateField}" for incidents: the only supported date field is creationTime`,
+			{ field: "dateField" },
+		);
+	}
+	applyBetween(filter, input, "creationTime");
 	if (input.includeCalled) {
 		// Camunda 8.8 accepts no filter on this endpoint, not even an empty one.
 		return {
@@ -389,7 +409,7 @@ export async function searchIncidents(
 	input: SearchIncidentsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: IncidentResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchIncidentsRequest(
 		input,
 		input.tenantId ?? defaultTenantId,
@@ -489,7 +509,7 @@ export async function searchJobs(
 	input: SearchJobsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: JobSearchResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchJobsRequest(input, input.tenantId ?? defaultTenantId);
 	const caseInsensitive = !!input.itype;
 	// If c8ctl filters the items itself, fetch all and limit the matches.
@@ -572,7 +592,7 @@ export async function searchVariables(
 	input: SearchVariablesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: VariableSearchResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const {
 		query: { truncateValues },
 		body: { filter },
@@ -657,7 +677,7 @@ export async function searchWaitStates(
 	input: SearchWaitStatesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ElementInstanceWaitStateResult[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchWaitStatesRequest(input);
 	const items = await callCluster(
 		(signal) =>
@@ -708,7 +728,7 @@ export async function searchElementInstances(
 	input: SearchElementInstancesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ElementInstanceResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchElementInstancesRequest(
 		input,
 		input.tenantId ?? defaultTenantId,
@@ -769,7 +789,7 @@ export async function searchMessageSubscriptions(
 	input: SearchMessageSubscriptionsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: MessageSubscriptionResult[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const { body } = searchMessageSubscriptionsRequest(
 		input,
 		input.tenantId ?? defaultTenantId,

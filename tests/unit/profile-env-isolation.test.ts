@@ -4,7 +4,7 @@
  */
 
 import assert from "node:assert";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, before, beforeEach, describe, test } from "node:test";
 import {
 	cliSdkEnv,
 	createClient,
@@ -12,6 +12,7 @@ import {
 	restAddressExactForProfile,
 } from "../../src/core/client.ts";
 import { addProfile, resolveTenantId } from "../../src/core/config.ts";
+import { loadClusterSdk } from "../../src/core/index.ts";
 import { c8ctl } from "../../src/core/runtime.ts";
 import { createClusterClient } from "../../src/services/index.ts";
 import { assertIsolatedUserDataDir } from "../utils/isolate-user-data-dir.ts";
@@ -28,6 +29,9 @@ const LEAKING_ENV: Record<string, string> = {
 	CAMUNDA_REST_ADDRESS_EXACT: "true",
 	CAMUNDA_OAUTH_TIMEOUT_MS: "1234",
 };
+
+// The tests call createClient directly, which needs the loaded SDK.
+before(() => loadClusterSdk());
 
 describe("selected profile ignores CAMUNDA_* env vars", () => {
 	let saved: Record<string, string | undefined>;
@@ -123,6 +127,64 @@ describe("selected profile ignores CAMUNDA_* env vars", () => {
 			}),
 			{ CAMUNDA_SDK_LOG_LEVEL: "debug", PATH: "/bin" },
 		);
+	});
+
+	test("profileSdkEnv keeps the Falcon worker transport settings", () => {
+		assert.deepStrictEqual(
+			profileSdkEnv({
+				CAMUNDA_WORKER_TRANSPORT: "auto",
+				CAMUNDA_FALCON_CONNECT_TIMEOUT_MS: "5000",
+				CAMUNDA_SDK_VALIDATION: "res:strict",
+			}),
+			{
+				CAMUNDA_WORKER_TRANSPORT: "auto",
+				CAMUNDA_FALCON_CONNECT_TIMEOUT_MS: "5000",
+			},
+		);
+	});
+});
+
+describe("plugin host client can use Falcon under a Basic-auth profile", () => {
+	const keys = [
+		"CAMUNDA_WORKER_TRANSPORT",
+		"CAMUNDA_FALCON_CONNECT_TIMEOUT_MS",
+		"CAMUNDA_SDK_VALIDATION",
+	];
+	let saved: Record<string, string | undefined>;
+	let savedProfile: string | undefined;
+
+	beforeEach(() => {
+		assertIsolatedUserDataDir();
+		saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+		savedProfile = c8ctl.activeProfile;
+		process.env.CAMUNDA_WORKER_TRANSPORT = "falcon";
+		process.env.CAMUNDA_FALCON_CONNECT_TIMEOUT_MS = "4321";
+		// A shell-level response-validation setting would silently disable
+		// Falcon; a profile's client must not pick it up.
+		process.env.CAMUNDA_SDK_VALIDATION = "res:strict";
+		addProfile({
+			name: "falcon-basic",
+			baseUrl: "http://nano-host:8080",
+			username: "demo",
+			password: "demo",
+		});
+		c8ctl.activeProfile = "falcon-basic";
+	});
+
+	afterEach(() => {
+		for (const k of keys) {
+			if (saved[k] === undefined) delete process.env[k];
+			else process.env[k] = saved[k];
+		}
+		c8ctl.activeProfile = savedProfile;
+	});
+
+	test("createClient() passes the transport settings and leaves response validation off", () => {
+		const config = createClient().getConfig();
+		assert.strictEqual(config.auth.strategy, "BASIC");
+		assert.strictEqual(config.falcon?.transport, "falcon");
+		assert.strictEqual(config.falcon?.connectTimeoutMs, 4321);
+		assert.strictEqual(config.validation.res, "none");
 	});
 });
 

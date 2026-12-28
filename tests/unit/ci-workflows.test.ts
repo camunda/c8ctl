@@ -126,6 +126,9 @@ describe("CI workflows (#669)", () => {
 		assert.match(tested, /status=success/);
 		assert.match(tested, /head_sha=\$SHA/);
 		assert.match(tested, /SHA: \$\{\{ github\.sha \}\}/);
+		// Fall back to the full path unless the run tested exactly this SHA.
+		assert.match(tested, /"\$run_sha" = "\$SHA"/);
+		assert.match(tested, /gh-readonly-queue\/\*/);
 		const suite = jobBlock(workflow, "test");
 		assert.match(suite, /uses: \.\/\.github\/workflows\/test\.yml/);
 		assert.match(

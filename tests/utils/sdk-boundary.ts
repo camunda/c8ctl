@@ -25,6 +25,7 @@
 
 import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { operations as consoleOperations } from "@camunda8/console-api/operations";
 import { operations as hubOperations } from "@camunda8/hub-api/operations";
 import { operations as clusterOperations } from "@camunda8/orchestration-cluster-api/operations";
 import ts from "typescript-compiler-api";
@@ -39,6 +40,8 @@ export const CLIENT_FACTORIES: ReadonlySet<string> = new Set([
 	"createCamundaClient",
 	"createHubApiClient",
 	"createHubClient",
+	"createConsoleApiClient",
+	"createConsoleClient",
 	"CamundaClient",
 	"HubClient",
 ]);
@@ -47,6 +50,7 @@ export const CLIENT_FACTORIES: ReadonlySet<string> = new Set([
 export const SDK_OPERATIONS: ReadonlySet<string> = new Set([
 	...Object.keys(clusterOperations),
 	...Object.keys(hubOperations),
+	...Object.keys(consoleOperations),
 ]);
 
 export interface Violation {
@@ -296,6 +300,7 @@ export function findDynamicClientCalls(
 const REQUEST_WRAPPERS: ReadonlySet<string> = new Set([
 	"callCluster",
 	"callHub",
+	"callConsole",
 ]);
 
 /** Helpers that send a request through a client (`src/core/client-call.ts`). */

@@ -26,7 +26,11 @@ export const catalogCommand = defineCommand(
 				);
 			}
 		}
-		const catalog = buildCatalog({ namespace, resource });
+		const catalog = buildCatalog({
+			namespace,
+			resource,
+			operator: flags.operator === true,
+		});
 		if (ctx.logger.mode === "json") {
 			return { kind: "get", data: catalog };
 		}

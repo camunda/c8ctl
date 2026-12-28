@@ -23,7 +23,11 @@ import {
 	resolve,
 	sep,
 } from "node:path";
-import { normalizeToError, SilentError } from "../core/index.ts";
+import {
+	normalizeToError,
+	SilentError,
+	sanitizeTerminalText,
+} from "../core/index.ts";
 import { defineCommand } from "../framework/index.ts";
 import {
 	ALL_DEPLOYABLE_EXTENSIONS,
@@ -87,6 +91,10 @@ const DEBOUNCE_DELAY = 200; // ms to wait after last fs event before deploying
  */
 export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	const { logger } = ctx;
+	// File and folder names reach the terminal: strip their control sequences
+	// in text mode. JSON output escapes them, so it keeps the real names.
+	const forText = (value: string) =>
+		logger.mode === "text" ? sanitizeTerminalText(value) : value;
 
 	// Parse --extensions / --all-extensions flags into an array of extensions.
 	// --extensions merges with the defaults (same semantics as deploy).
@@ -228,6 +236,22 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 	let resolvedPatterns: string[] = [];
 	// `commit: false` is detection only (the nameless-event check): it
 	// must not replace the patterns a queued or running deploy uses.
+	// Unreadable folders skipped during selection. Selection is
+	// re-run on every change, discovery poll and deploy, so each warning is
+	// printed once per watch session, in the same form `deploy` prints it.
+	const shownSelectionWarnings = new Set<string>();
+	const firstShowing = (notice: string): boolean => {
+		if (shownSelectionWarnings.has(notice)) return false;
+		shownSelectionWarnings.add(notice);
+		return true;
+	};
+	/** Drops repeats of a skipped-folder warning from deploy notices. */
+	const filterDeployNotice = (notice: string): boolean =>
+		!notice.startsWith("⚠️  Skipping ") || firstShowing(notice);
+	const onSelectionWarning = (message: string): void => {
+		const notice = `⚠️  ${message}`;
+		if (firstShowing(notice)) logMessage(notice);
+	};
 	const resolveSelection = async (
 		root: string,
 		commit = true,
@@ -240,7 +264,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					"Restart `c8 watch --project` to watch the default resource scan.",
 			);
 		}
-		const files = await resolveDeployResources(root, state.patterns);
+		const files = await resolveDeployResources(root, state.patterns, {
+			onWarning: onSelectionWarning,
+		});
 		if (commit) resolvedPatterns = state.patterns;
 		return files;
 	};
@@ -271,7 +297,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				// Keep the patterns even if they select nothing yet (--force),
 				// so startup discovery can still find the first matching file.
 				resolvedPatterns = state.patterns;
-				selected = await resolveDeployResources(projectRoot, state.patterns);
+				selected = await resolveDeployResources(projectRoot, state.patterns, {
+					onWarning: onSelectionWarning,
+				});
 			}
 			const root = projectRoot;
 			selectedIdentities = new Set(
@@ -485,7 +513,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 			]),
 		);
 		logger.info(
-			`\n🔄 Change detected: ${reported.join(", ")} — deploying ${next.length} selected resource(s)`,
+			`\n🔄 Change detected: ${forText(reported.join(", "))} — deploying ${next.length} selected resource(s)`,
 		);
 		recentlyDeployed.set(root, Date.now());
 		// Record what this deploy reads, so a later startup-poll report of
@@ -510,6 +538,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				continueOnUserError: true,
 				signal: ac.signal,
 				verbose: ctx.verbose,
+				filterNotice: filterDeployNotice,
 				plan: [{ kind: "descriptor", path: root, patterns: resolvedPatterns }],
 				onSubmitted: (hashes) => {
 					deployedFingerprints.clear();
@@ -616,12 +645,14 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				{
 					onBadEntry: (failedPath, error) => {
 						logger.warn(
-							`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+							forText(
+								`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+							),
 						);
 					},
 					onHealthy: () => {
 						if (shuttingDown) return;
-						logger.info(`👁️  Watching ${path} again`);
+						logger.info(`👁️  Watching ${forText(path)} again`);
 						// Changes inside the bad entries produced no events:
 						// reconcile so they are deployed now.
 						onRecovered();
@@ -669,7 +700,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				});
 				if (rearmWarned) {
 					rearmWarned = false;
-					logger.info(`👁️  Watching ${path} again`);
+					logger.info(`👁️  Watching ${forText(path)} again`);
 				}
 			} catch (error) {
 				// A system limit is not a missing file: retrying hides it.
@@ -688,7 +719,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!missing && !rearmWarned) {
 					rearmWarned = true;
 					logger.warn(
-						`⚠️  Cannot watch ${path}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+						forText(
+							`⚠️  Cannot watch ${path}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+						),
 					);
 				}
 				const timer = setTimeout(() => {
@@ -712,7 +745,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					logger.error("Watcher error", error);
 				});
 				if (warned) {
-					logger.info(`👁️  Watching ${path} again`);
+					logger.info(`👁️  Watching ${forText(path)} again`);
 					warned = false;
 					// Changes made while the watch was down produced no events:
 					// reconcile so they are deployed now.
@@ -731,7 +764,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!options.recursive || resolve(failedPath) === path) throw error;
 				if (!warned) {
 					logger.warn(
-						`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+						forText(
+							`⚠️  Cannot watch ${failedPath}: ${error instanceof Error ? error.message : String(error)}. Retrying until it is fixed.`,
+						),
 					);
 					warned = true;
 				}
@@ -755,10 +790,26 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		if (!options.recursive) {
 			rearmIfReplaced.set(path, () => {
 				if (closed || shuttingDown || current === undefined) return;
-				const identity = fileIdentity();
+				let identity: string | undefined;
+				try {
+					const s = statSync(path, { bigint: true });
+					identity = `${s.dev}:${s.ino}`;
+				} catch (error) {
+					// A missing file is left to the `rename` path. Any other
+					// failure (a symlink loop, no permission) means the path was
+					// replaced by something that cannot be watched: re-arm, so
+					// the failure is reported even if no native `rename` event
+					// arrives (macOS may drop it).
+					const missing =
+						error instanceof Error &&
+						"code" in error &&
+						error.code === "ENOENT";
+					if (!missing) rearm();
+					return;
+				}
 				// Replaced by a save (new inode): the native watch still follows
-				// the old file. A missing file is left to the `rename` path.
-				if (identity !== undefined && identity !== armedOn) rearm();
+				// the old file.
+				if (identity !== armedOn) rearm();
 			});
 		}
 		return {
@@ -821,6 +872,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				verbose: ctx.verbose,
 				loadDeployAlways: serverSupportsExtensions,
 				extensionList: effectiveExtensions,
+				filterNotice: filterDeployNotice,
 				...extra,
 				onSubmitted: (submitted) => {
 					lastSubmitted = submitted;
@@ -878,7 +930,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		const root = watchedRoot ?? target;
 		if (root !== target && hasSymlinkBelow(root, target)) return;
 		logger.info(
-			`\n🔄 Redeploying ${target} to catch changes missed while not watching`,
+			`\n🔄 Redeploying ${forText(target)} to catch changes missed while not watching`,
 		);
 		// Listing files can fail (e.g. .c8ignore became unreadable or a
 		// directory): report it like a failed deploy instead of letting the
@@ -983,7 +1035,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!missingTargets.has(target)) {
 					missingTargets.add(target);
 					logger.info(
-						`⚠️  ${basename(target)} no longer exists; waiting for it to reappear`,
+						`⚠️  ${forText(basename(target))} no longer exists; waiting for it to reappear`,
 					);
 				}
 				return [];
@@ -1559,7 +1611,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 				if (!projectMode && !existsSync(fullPath)) {
 					if (!missingTargets.has(fullPath)) {
 						missingTargets.add(fullPath);
-						logger.info(`⚠️  File deleted, skipping: ${basename(file)}`);
+						logger.info(
+							`⚠️  File deleted, skipping: ${forText(basename(file))}`,
+						);
 					}
 					return;
 				}
@@ -1628,7 +1682,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 					return;
 				}
 
-				logger.info(`\n🔄 Change detected: ${basename(file)}`);
+				logger.info(`\n🔄 Change detected: ${forText(basename(file))}`);
 				recentlyDeployed.set(debounceKey, Date.now());
 
 				// In project mode, deploy the entire project root instead
@@ -1651,6 +1705,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 						verbose: ctx.verbose,
 						loadDeployAlways: serverSupportsExtensions,
 						extensionList: effectiveExtensions,
+						filterNotice: filterDeployNotice,
 						onSubmitted: (submitted) => {
 							lastSubmitted = submitted;
 							drifted = submittedDiffers(
@@ -1797,6 +1852,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		discoveryAbort = discoveryAc;
 		resolveDeployResources(root, resolvedPatterns, {
 			signal: discoveryAc.signal,
+			onWarning: onSelectionWarning,
 		})
 			.then((files) => {
 				discoveredSelection = files;
@@ -1925,7 +1981,9 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		// (fs.watch backends differ per platform — inotify on Linux,
 		// FSEvents on macOS, ReadDirectoryChangesW on Windows) and the
 		// file event is silently lost.
-		logger.info(`👁️  Watching for changes in: ${resolvedPaths.join(", ")}`);
+		logger.info(
+			`👁️  Watching for changes in: ${forText(resolvedPaths.join(", "))}`,
+		);
 		if (descriptorMode) {
 			logger.info(
 				`📋 Monitoring ${selected.length} resource(s) selected by "deployResources" in camunda.json`,
@@ -1937,7 +1995,7 @@ export const watchCommand = defineCommand("watch", "", async (ctx, flags) => {
 		}
 		if (projectMode && projectRoot) {
 			logger.info(
-				`📦 Project mode: deploying all resources from ${projectRoot}`,
+				`📦 Project mode: deploying all resources from ${forText(projectRoot)}`,
 			);
 		}
 		if (flags.force) {

@@ -5,7 +5,7 @@ fixtures: simple.bpmn
 
 # List, search and get process definitions
 
-After a deployment, the definition shows up in `list pd` and `search pd`, and
+After a deployment, the definition shows up in `list pd`, and
 `get pd` reads it (or its BPMN XML) by key. Searches are eventually
 consistent, so the steps that read the search index retry.
 
@@ -66,30 +66,22 @@ c8 list pd --sortBy Key --asc
 {{pdKey}}
 ```
 
-### search pd by process ID
+### list pd by process ID
 
 ```sh
-c8 search pd --bpmnProcessId simple-process
+c8 list pd --bpmnProcessId simple-process
 ```
 
 retry: 60s
 
 ```expect contains
-Searching Process Definitions where 'Process Definition ID' = "simple-process"
-```
-
-```expect contains
 {{pdKey}}
 ```
 
-```expect contains
-Found
-```
-
-### search pd by key returns that definition as JSON
+### list pd by key returns that definition as JSON
 
 ```sh
-c8 search pd --processDefinitionId simple-process --key {{pdKey}} --json
+c8 list pd --processDefinitionId simple-process --key {{pdKey}} --json
 ```
 
 retry: 60s
@@ -98,10 +90,10 @@ retry: 60s
 [{"Key": "{{pdKey}}", "Process ID": "simple-process"}]
 ```
 
-### search pd --iid matches the process ID in any case
+### list pd --iid matches the process ID in any case
 
 ```sh
-c8 search pd --iid SIMPLE-PROCESS --sortBy Version --asc --limit 50
+c8 list pd --iid SIMPLE-PROCESS --sortBy Version --asc --limit 50
 ```
 
 retry: 60s
@@ -110,52 +102,52 @@ retry: 60s
 simple-process
 ```
 
-### search pd --id with --desc
+### list pd --id with --desc
 
 ```sh
-c8 search pd --id simple-process --sortBy Version --desc
+c8 list pd --id simple-process --sortBy Version --desc
 ```
 
 ```expect contains
 simple-process
 ```
 
-### search pd finds nothing for an unknown process ID
+### list pd finds nothing for an unknown process ID
 
 ```sh
-c8 search pd --processDefinitionId c8ctl-scenario-no-such-process
+c8 list pd --processDefinitionId c8ctl-scenario-no-such-process
 ```
 
 ```expect contains
-No process definitions found matching the criteria
+No process definitions found
 ```
 
-### search pd --name and --iname filter by name
+### list pd --name and --iname filter by name
 
 `simple-process` has no name, so a name filter does not match it.
 
 ```sh
-c8 search pd --id simple-process --name "Simple*"
+c8 list pd --id simple-process --name "Simple*"
 ```
 
 ```expect contains
-No process definitions found matching the criteria
+No process definitions found
 ```
 
-### search pd --iname
+### list pd --iname
 
 ```sh
-c8 search pd --id simple-process --iname "*simple*"
+c8 list pd --id simple-process --iname "*simple*"
 ```
 
 ```expect contains
-No process definitions found matching the criteria
+No process definitions found
 ```
 
-### search pd warns about an unknown sort column
+### list pd warns about an unknown sort column
 
 ```sh
-c8 search pd --id simple-process --sortBy Nope
+c8 list pd --id simple-process --sortBy Nope
 ```
 
 retry: 60s

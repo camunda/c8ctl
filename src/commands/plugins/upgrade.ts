@@ -1,4 +1,8 @@
-import { ensurePluginsDir, handleCommandError } from "../../core/index.ts";
+import {
+	ensurePluginsDir,
+	handleCommandError,
+	redactText,
+} from "../../core/index.ts";
 import {
 	addPluginToRegistry,
 	clearLoadedPlugins,
@@ -11,8 +15,11 @@ import {
 	adoptLimboPlugin,
 	assertHostCompatible,
 	assertNoUnknownSourcePlugins,
+	isFileSource,
+	pluginSourceUrlSpellings,
 	resolveInstallTarget,
 	STORE_NPM_FLAGS,
+	storeSourceUrlSpellings,
 	stripVersionSuffix,
 	toNpmInstallSpec,
 	unpinnedSource,
@@ -44,15 +51,10 @@ export const upgradePluginCommand = defineCommand(
 		if (!isPluginRegistered(packageName)) {
 			logger.info('Run "c8ctl list plugins" to see installed plugins', {
 				essential: true,
+				stream: "stderr",
 			});
 			throw new Error(`Plugin "${packageName}" is not registered.`);
 		}
-		assertNoUnknownSourcePlugins(
-			logger,
-			pluginsDir,
-			flags.force,
-			stripVersionSuffix(packageName),
-		);
 
 		const pluginEntry = getPluginEntry(packageName);
 
@@ -60,11 +62,17 @@ export const upgradePluginCommand = defineCommand(
 
 		// Versioned upgrade needs to respect source type
 		// File-based plugins do not have a version selector in npm install syntax
-		if (version && /^file:/i.test(source)) {
-			logger.info(`Plugin source is: ${source}`, { essential: true });
+		if (version && isFileSource(source)) {
+			logger.info(
+				`Plugin source is: ${redactText(source, { knownUrls: pluginSourceUrlSpellings(source) })}`,
+				{
+					essential: true,
+					stream: "stderr",
+				},
+			);
 			logger.info(
 				'Use "c8ctl load plugin --from <file-url>" after checking out the desired plugin version in your local source directory',
-				{ essential: true },
+				{ essential: true, stream: "stderr" },
 			);
 			throw new Error(
 				`Cannot upgrade file-based plugin "${packageName}" to a specific version.`,
@@ -73,34 +81,49 @@ export const upgradePluginCommand = defineCommand(
 
 		const installTarget = resolveInstallTarget(source, packageName, version);
 
+		// npm's dry run of the install decides which store copies it keeps.
+		assertNoUnknownSourcePlugins(
+			logger,
+			pluginsDir,
+			flags.force,
+			stripVersionSuffix(packageName),
+			undefined,
+			["install", toNpmInstallSpec(installTarget)],
+		);
+
 		try {
 			logger.info(
 				`Upgrading plugin: ${packageName} to ${version || "latest"}...`,
 			);
 
-			// Uninstall current version
-			npm({
-				args: [
-					"uninstall",
-					packageName,
-					"--prefix",
-					pluginsDir,
-					...STORE_NPM_FLAGS,
-				],
-				stdio: "pipe",
-			});
-
+			// One in-place install, the operation the guard's dry run planned:
+			// a separate uninstall first could prune or re-hoist copies that
+			// plan keeps.
 			// Install new version while respecting source type
-			npm({
-				args: [
-					"install",
-					toNpmInstallSpec(installTarget),
-					"--prefix",
-					pluginsDir,
-					...STORE_NPM_FLAGS,
-				],
-				stdio: "inherit",
-			});
+			try {
+				npm({
+					args: [
+						"install",
+						toNpmInstallSpec(installTarget),
+						"--prefix",
+						pluginsDir,
+						...STORE_NPM_FLAGS,
+					],
+					filterOutput: (text) =>
+						redactText(text, {
+							knownUrls: storeSourceUrlSpellings(installTarget),
+						}),
+				});
+			} catch (npmError) {
+				// npm's `Command failed: npm install <source>` quotes the raw
+				// registered source, which may carry credentials.
+				throw new Error(
+					redactText(
+						npmError instanceof Error ? npmError.message : String(npmError),
+						{ knownUrls: storeSourceUrlSpellings(installTarget) },
+					),
+				);
+			}
 
 			// Record the source: the pinned target for a versioned upgrade,
 			// the unpinned base otherwise, so an earlier pin is dropped.

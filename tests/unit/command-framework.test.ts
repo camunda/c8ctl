@@ -24,10 +24,15 @@ import {
 	type InferFlags,
 	type InferPositionals,
 	invalidPositionalMessage,
+	operationInputOf,
 	type ResolvedFlags,
 	type ResolvedPositionals,
 } from "../../src/framework/command-framework.ts";
-import type { FlagDef } from "../../src/framework/command-registry.ts";
+import type {
+	FlagDef,
+	OperationCommandDef,
+} from "../../src/framework/command-registry.ts";
+import { callOperationRequest } from "../../src/services/operations.ts";
 import { makeMockClient, makeMockLogger } from "../utils/mocks.ts";
 
 // ─── Test flag schemas ───────────────────────────────────────────────────────
@@ -515,6 +520,83 @@ describe("invalidPositionalMessage", () => {
 				new Error("\x1b[31mbad value\x1b[0m"),
 			),
 			"Invalid process instance key 'x': bad value",
+		);
+	});
+});
+
+describe("operationInputOf (registry operation commands)", () => {
+	const def = {
+		operation: "resolveIncident",
+		positionals: { key: "incidentKey" },
+		flags: { operationReference: "operationReference" },
+	} satisfies OperationCommandDef;
+
+	test("maps a given flag to its operation input field", () => {
+		assert.deepStrictEqual(
+			operationInputOf(def, { operationReference: 7 }, {}),
+			{ operationReference: 7 },
+		);
+	});
+
+	test("omits flags and positionals that were not given", () => {
+		assert.deepStrictEqual(
+			operationInputOf(def, { operationReference: undefined }, {}),
+			{},
+		);
+	});
+
+	test("combines positionals and flags; preview carries both", () => {
+		const input = operationInputOf(
+			def,
+			{ operationReference: 7, unrelated: "x" },
+			{ key: "2251799813685001" },
+		);
+		assert.deepStrictEqual(input, {
+			incidentKey: "2251799813685001",
+			operationReference: 7,
+		});
+		const preview = callOperationRequest(
+			{ operation: def.operation, input },
+			undefined,
+			{ restAddress: "http://localhost:8080/v2" },
+		);
+		assert.strictEqual(preview.method, "POST");
+		assert.strictEqual(
+			preview.url,
+			"http://localhost:8080/v2/incidents/2251799813685001/resolution",
+		);
+		assert.deepStrictEqual(preview.body, { operationReference: 7 });
+	});
+
+	const failDef = {
+		operation: "failJob",
+		positionals: { key: "jobKey" },
+		flags: {
+			retries: { field: "retries", parse: (v: unknown) => Number(v) },
+			errorMessage: {
+				field: "errorMessage",
+				parse: (v: unknown) => (v ? v : undefined),
+			},
+		},
+		defaults: { retries: 0, errorMessage: "default" },
+	} satisfies OperationCommandDef;
+
+	test("applies defaults when no flag sets the field", () => {
+		assert.deepStrictEqual(operationInputOf(failDef, {}, { key: "1" }), {
+			retries: 0,
+			errorMessage: "default",
+			jobKey: "1",
+		});
+	});
+
+	test("a parsed flag overrides its default; undefined keeps it", () => {
+		assert.deepStrictEqual(
+			operationInputOf(
+				failDef,
+				{ retries: "3", errorMessage: "" },
+				{ key: "1" },
+			),
+			{ retries: 3, errorMessage: "default", jobKey: "1" },
 		);
 	});
 });

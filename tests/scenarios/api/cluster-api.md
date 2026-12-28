@@ -1,5 +1,6 @@
 ---
 fixtures: api-body.json
+git-repo: spec-repo stable/8.9 assets/c8/rest-api:zeebe/gateway-protocol/src/main/proto/v2
 ---
 
 # cluster-api: help, dry-run, --body and catalog refresh
@@ -12,9 +13,13 @@ this scenario checks the curated behaviour around them: the progressive help,
 `cluster-api refresh` (`--ref`, `--reset`).
 
 Prerequisites: no cluster (every request is a `--dry-run` preview or fails to
-connect to `http://test-cluster`). The `refresh --ref` steps clone the spec
-from https://github.com/camunda/camunda.git, so they need `git` and network
-access. The fixture `api-body.json` is copied into the working directory.
+connect to `http://test-cluster`). The `refresh --ref` steps need `git`. The
+catalog is built from `spec-repo`, a local git repository with the bundled
+spec at camunda/camunda's spec path on a `stable/8.9` branch, so the result
+does not depend on fetching camunda/camunda, a very large repository, over the
+network. One `manual:` step fetches from https://github.com/camunda/camunda.git;
+the runner neither executes nor retries it, so run it once by hand when
+checking the live fetch. The fixture `api-body.json` is copied into the working directory.
 
 ## Phase 1: progressive help
 
@@ -223,13 +228,13 @@ Invalid --ref: value must not be empty
 ### An unknown ref fails
 
 ```sh
-c8 cluster-api refresh --ref no-such-ref-c8ctl-scenario
+c8 cluster-api refresh --ref no-such-ref-c8ctl-scenario --repo {{cwdUrl}}/spec-repo
 ```
 
 exit: 1
 
 ```expect contains stderr
-Cannot fetch the spec of https://github.com/camunda/camunda.git at 'no-such-ref-c8ctl-scenario'
+Cannot fetch the spec of {{cwdUrl}}/spec-repo at 'no-such-ref-c8ctl-scenario'
 ```
 
 ### --from-cluster needs a reachable cluster
@@ -247,11 +252,11 @@ Cannot reach http://test-cluster
 ### --ref builds the catalog from a release branch
 
 ```sh
-c8 cluster-api refresh --ref stable/8.9
+c8 cluster-api refresh --ref stable/8.9 --repo {{cwdUrl}}/spec-repo
 ```
 
 ```expect contains
-cluster-api catalog refreshed from https://github.com/camunda/camunda.git@stable/8.9
+cluster-api catalog refreshed from {{cwdUrl}}/spec-repo@stable/8.9
 ```
 
 ### The help names the refreshed catalog
@@ -261,8 +266,20 @@ c8 cluster-api --help
 ```
 
 ```expect contains
-Catalog: refreshed from https://github.com/camunda/camunda.git@stable/8.9
+Catalog: refreshed from {{cwdUrl}}/spec-repo@stable/8.9
 ```
+
+### manual: --ref fetches a release branch of camunda/camunda
+
+The one check that fetches over the network. Automated coverage of `--ref`
+uses the local spec repository above, so a slow fetch of camunda/camunda
+cannot fail the run; a person runs this once against the real repository.
+
+```sh
+c8 cluster-api refresh --ref stable/8.9
+```
+
+It prints `cluster-api catalog refreshed from https://github.com/camunda/camunda.git@stable/8.9`.
 
 ### --reset restores the SDK catalog
 

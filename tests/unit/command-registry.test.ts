@@ -73,6 +73,7 @@ describe("COMMAND_REGISTRY completeness", () => {
 		"output",
 		"completion",
 		"hub",
+		"console",
 		"mcp-proxy",
 		"feedback",
 		"help",
@@ -256,6 +257,8 @@ describe("search resourceFlags consistency", () => {
 		// Every resourceFlags key should be reachable from the
 		// search command's resources list (after alias resolution).
 		for (const resource of Object.keys(resourceFlags)) {
+			// "" holds the flags of `search <text>` (#1674): no resource.
+			if (resource === "") continue;
 			const reachable = searchDef.resources.some(
 				(r) => resolveAlias(r) === resource || r === resource,
 			);

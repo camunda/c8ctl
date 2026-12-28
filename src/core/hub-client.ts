@@ -12,7 +12,27 @@
  * user's token plugs in through one seam: a `HubTokenProvider`.
  */
 
-import createHubClient, { type HubClient } from "@camunda8/hub-api";
+import type createHubClientFn from "@camunda8/hub-api";
+import type { HubClient } from "@camunda8/hub-api";
+
+/**
+ * The Hub SDK's client factory. Loaded on first use (`loadHubSdk()`), so a
+ * run that never talks to Hub never evaluates the Hub SDK.
+ */
+let hubClientFactory: typeof createHubClientFn | undefined;
+
+/** Register the Hub SDK's client factory (tests may register a fake). */
+export function registerHubSdk(factory: typeof createHubClientFn): void {
+	hubClientFactory = factory;
+}
+
+/** Load the Hub SDK's client factory, once, so `createHubApiClient` can run. */
+export async function loadHubSdk(): Promise<void> {
+	if (hubClientFactory) return;
+	const sdk = await import("@camunda8/hub-api");
+	hubClientFactory ??= sdk.default;
+}
+
 import { C8ctlError, isC8ctlError } from "./c8ctl-error.ts";
 import {
 	type SdkLogLevel,
@@ -21,6 +41,7 @@ import {
 } from "./client.ts";
 import { classifyClusterError, problemOf } from "./cluster-errors.ts";
 import { type C8ctlContext, cancelledError } from "./context.ts";
+import { redactProblem } from "./redact.ts";
 
 export type { HubClient };
 
@@ -79,7 +100,10 @@ export function createHubApiClient({
 	const effectiveFetch = tokenProvider
 		? withBearerToken(tokenProvider, fetchImpl)
 		: baseFetch;
-	const client = createHubClient({
+	if (!hubClientFactory) {
+		throw new Error("The Hub SDK is not loaded: await loadHubSdk() first");
+	}
+	const client = hubClientFactory({
 		env: logLevel ? { ...env, CAMUNDA_SDK_LOG_LEVEL: logLevel } : { ...env },
 		// SDK diagnostics go to stderr so they never corrupt `--json` stdout.
 		log: { transport: sdkStderrLogTransport },
@@ -111,30 +135,46 @@ const CREDENTIALS_HINT = `Hub needs an organization-level API client token. ${HU
 
 /**
  * Which credential set a Hub client authenticates with, as the SDK chose it:
- * the Console set or `CAMUNDA_CLIENT_*`. Never a value.
+ * none when its auth strategy is `NONE` (the SDK sends no credentials then,
+ * whatever credential variables are set), else the Console set or
+ * `CAMUNDA_CLIENT_*`. Never a value.
  */
 export function hubCredentialSetName(client: HubClient): string {
-	return client.getConfig().oauth.credentialSet === "console"
+	const config = client.getConfig();
+	if (config.auth.strategy === "NONE") {
+		return "none (CAMUNDA_AUTH_STRATEGY=NONE: no authentication is used)";
+	}
+	return config.oauth.credentialSet === "console"
 		? "the Console set (CAMUNDA_CONSOLE_CLIENT_*)"
 		: "CAMUNDA_CLIENT_*";
 }
 
 /**
  * The HTTP status of a failed OAuth token request, or `undefined` when the
- * token endpoint was not reached. The Hub SDK wraps a token failure as a
- * `CamundaAuthError` with code `TOKEN_FETCH_FAILED` whose cause is either a
- * plain `Error("HTTP <status>")` or the transport error.
+ * token endpoint was not reached. The Hub SDK reports a token failure as an
+ * error with code `TOKEN_FETCH_FAILED`. Up to 0.5 that error's cause was a
+ * plain `Error("HTTP <status>")` or the transport error; from 0.6 it wraps
+ * another `TOKEN_FETCH_FAILED` error and carries a numeric `status`. Walk the
+ * cause chain (bounded) and take the first status found either way.
  */
 function tokenFetchFailure(
 	error: unknown,
 ): { readonly status: number | undefined } | undefined {
 	if (!(error instanceof Error)) return undefined;
-	const code: unknown = Reflect.get(error, "code");
-	if (code !== "TOKEN_FETCH_FAILED") return undefined;
-	const cause: unknown = error.cause;
-	const match =
-		cause instanceof Error ? /^HTTP (\d{3})$/.exec(cause.message) : null;
-	return { status: match ? Number(match[1]) : undefined };
+	if (Reflect.get(error, "code") !== "TOKEN_FETCH_FAILED") return undefined;
+	let current: unknown = error;
+	for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+		const status: unknown = Reflect.get(current, "status");
+		if (typeof status === "number" && Number.isInteger(status)) {
+			return { status };
+		}
+		if (Reflect.get(current, "code") !== "TOKEN_FETCH_FAILED") {
+			const match = /^HTTP (\d{3})$/.exec(current.message);
+			return { status: match ? Number(match[1]) : undefined };
+		}
+		current = current.cause;
+	}
+	return { status: undefined };
 }
 
 /**
@@ -164,7 +204,7 @@ function hubAuthError(code: "unauthorized" | "forbidden"): C8ctlError {
  * `rawRequest`): a 401/403 becomes the Hub error, without the response
  * detail, problem or cause that may echo the bearer token.
  */
-export function redactHubError(error: unknown): unknown {
+export function toHubAuthError(error: unknown): unknown {
 	if (
 		isC8ctlError(error) &&
 		(error.code === "unauthorized" || error.code === "forbidden")
@@ -202,7 +242,11 @@ export function classifyHubError(error: unknown): C8ctlError {
 			return new C8ctlError(
 				"connection-failed",
 				`Cannot reach Hub: ${classified.message}. Check CAMUNDA_HUB_ADDRESS.`,
-				{ cause: error, ...(problem ? { problem } : {}) },
+				// The classified error's cause is already a redacted copy.
+				{
+					cause: classified.cause,
+					...(problem ? { problem: redactProblem(problem) } : {}),
+				},
 			);
 		}
 		default:

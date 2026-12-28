@@ -2,10 +2,7 @@
  * Identity group services: list, search, get, create, delete.
  */
 
-import {
-	type CamundaClient,
-	GroupId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -13,10 +10,12 @@ import {
 	clientCall,
 	connect,
 	fetchAllPages,
+	GroupId,
 	sendClientCall,
 } from "../core/index.ts";
 import { toStringFilter } from "../utils/index.ts";
 import { requireInput, searchBodyOf } from "./identity-common.ts";
+import { callOperation } from "./operations.ts";
 
 type Group = Awaited<
 	ReturnType<CamundaClient["searchGroups"]>
@@ -35,7 +34,7 @@ export async function listGroups(
 	input: ListGroupsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Group[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -72,7 +71,7 @@ export async function searchGroups(
 	input: SearchGroupsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Group[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchGroupsRequest(input);
 	const items = await callCluster(
 		(signal) =>
@@ -92,20 +91,21 @@ export interface GroupIdInput {
 	groupId: string;
 }
 
-export function getGroupRequest(input: GroupIdInput) {
-	return clientCall(
-		"getGroup",
-		{ groupId: brandInput("groupId", input.groupId, GroupId.assumeExists) },
-		{ waitUpToMs: 0 },
-	);
-}
-
+/** Alias of the generated `getGroup` operation (`callOperation`). */
 export async function getGroup(
 	input: GroupIdInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client } = connect(input.target, ctx);
-	return sendClientCall(client, getGroupRequest(input), ctx);
+	return callOperation(
+		{
+			...input,
+			operation: "getGroup",
+			input: {
+				groupId: brandInput("groupId", input.groupId, GroupId.assumeExists),
+			},
+		},
+		ctx,
+	);
 }
 
 export interface CreateGroupInput {
@@ -126,22 +126,25 @@ export async function createGroup(
 	input: CreateGroupInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ groupId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, createGroupRequest(input), ctx);
 	return { groupId: input.groupId };
 }
 
-export function deleteGroupRequest(input: GroupIdInput) {
-	return clientCall("deleteGroup", {
-		groupId: brandInput("groupId", input.groupId, GroupId.assumeExists),
-	});
-}
-
+/** Alias of the generated `deleteGroup` operation (`callOperation`). */
 export async function deleteGroup(
 	input: GroupIdInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ groupId: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, deleteGroupRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "deleteGroup",
+			input: {
+				groupId: brandInput("groupId", input.groupId, GroupId.assumeExists),
+			},
+		},
+		ctx,
+	);
 	return { groupId: input.groupId };
 }

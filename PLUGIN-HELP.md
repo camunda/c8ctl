@@ -271,6 +271,7 @@ At runtime, c8ctl injects a global `c8ctl` object for plugins via `globalThis.c8
 
 - Environment/session fields: `version`, `nodeVersion`, `platform`, `arch`, `cwd`, `outputMode`, `activeProfile`, `activeTenant`
 - SDK client factory: `createClient(profile?, sdkConfig?)`
+  - Job workers can use Falcon (Nano push transport): set `CAMUNDA_WORKER_TRANSPORT=auto|falcon` (and optionally `CAMUNDA_FALCON_CONNECT_TIMEOUT_MS`), which profile clients pass through; see docs/plugins.md.
 - Tenant resolver: `resolveTenantId(profile?)`
 - Logger accessor: `getLogger()`
 - User data directory: `getUserDataDir()`
@@ -285,7 +286,7 @@ Use the client factory when your plugin needs direct Camunda API access, `resolv
 
 Use `logger.output(content)` for raw stdout content and `logger.json(data)` for structured data with `--fields` filtering.
 
-With `--quiet`, `logger.info` and `logger.success` print nothing, except that `logger.success(message, key)` still prints the key (bare on stdout in text mode; JSON mode keeps the record). Pass `{ essential: true }` to `logger.info` when the message is the command's answer or explains a warning or error, so it still prints. Data written with `logger.output`, `logger.json` or `logger.table`, warnings and errors are never hidden.
+With `--quiet`, `logger.info` and `logger.success` print nothing, except that `logger.success(message, key)` still prints the key (bare on stdout in text mode; JSON mode keeps the record). In JSON mode, a record with a key goes to stdout and one without a key to stderr. If your command also prints its result with `logger.json` or `logger.table`, call `logger.success(message, key, { dataFollows: true })`: the record then goes to stderr in JSON mode, and stdout stays one JSON document. Pass `{ essential: true }` to `logger.info` when the message is the command's answer or explains a warning or error, so it still prints. Data written with `logger.output`, `logger.json` or `logger.table`, warnings and errors are never hidden.
 
 ### Declaring the c8ctl version you need
 
@@ -304,6 +305,16 @@ c8ctl then refuses `load plugin` / `upgrade plugin` / `downgrade plugin` on a ho
 Range evaluation delegates to `semver` (npm's own library for `engines` fields), with `includePrerelease` on, so the full npm range grammar is supported — comparators (`>=`, `>`, `<=`, `<`, `^`, `~`, an exact version, `*`), set unions (`"^3 || ^4"`), hyphen ranges (`"3.3.0 - 4.0.0"`), and partial or wildcard versions (`"^4"`, `"4.x"`). Prereleases order as semver specifies (`>=4.0.0` excludes `4.0.0-alpha.1`, and `^4.1.0` excludes `5.0.0-alpha.1`).
 
 A range `semver` cannot parse (`"latest"`, `">=four"`) lands on the same fail-open path as c8ctl running as an unpublished development build: the plugin stays fully enabled, because the check never disables a plugin over a question it could not answer. See [docs/plugins.md](docs/plugins.md#the-cli-version-a-plugin-needs) for the user-facing view.
+
+### Type-checking against the c8ctl that runs the plugin
+
+`c8ctl.createClient()` returns the client of the `@camunda8/orchestration-cluster-api` version that the running c8ctl pins, typed in `@camunda8/cli/runtime`. Type-check plugin code against `@camunda8/cli`, never against a separately installed or pinned SDK: a different SDK version has different signatures, and the mismatch only shows at runtime (for example `Missing consistencyManagement parameter` when an operation gained a required consistency argument).
+
+- `c8ctl init plugin <name>` (TypeScript) and `c8ctl init plugin <name> --js` (JavaScript) pin the devDependency `@camunda8/cli` and `engines.c8ctl` to `^<the c8ctl that created it>` (`*` from an unpublished development build), and add an `npm run typecheck` script.
+- A JavaScript plugin starts with `// @ts-check`, types the runtime as `/** @type {import('@camunda8/cli/runtime').C8ctlPluginRuntime} */ (globalThis.c8ctl)`, and type-checks with `checkJs`.
+- When you move a plugin to a newer c8ctl, raise `@camunda8/cli` and `engines.c8ctl` together and run `npm run typecheck`.
+
+**SDK bumps change the plugin contract.** A c8ctl release that changes the `@camunda8/orchestration-cluster-api` version changes the types plugins compile against. Renovate commits such a bump as `fix(plugin-sdk): …` with a body that names the new SDK version, so it appears in the release notes. It is not marked as breaking. CI guards the published surface: `npm run check:plugin-types` packs c8ctl, installs the tarball into a temporary consumer, type-checks both scaffolds, and checks that a correct SDK call compiles and a call missing a required argument fails with TS2554.
 
 ### Running npm from a plugin
 

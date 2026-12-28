@@ -181,6 +181,12 @@ jobs:
       - name: Build dist
         run: npm run build:dist
 
+      # Packs c8ctl, installs the tarball into a temporary consumer and
+      # type-checks both `init plugin` scaffolds plus a correct and a wrong SDK
+      # call through `c8ctl.createClient()`.
+      - name: Check packed plugin type surface
+        run: npm run check:plugin-types
+
       - name: Upload dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -188,6 +194,42 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 1
+
+  # Start-up regression gate (#1494): times `--version`, `help` and two
+  # `--dry-run` commands against the built dist/ and fails when one is slower,
+  # relative to a bare Node start, than scripts/bench-startup-baseline.json
+  # allows. Refresh the baseline with `npm run bench:startup -- --suite --update`.
+  startup-bench:
+    name: Start-up benchmark
+    needs: [agentic-revision, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js (from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: Check start-up time
+        run: npm run bench:startup -- --suite --check
 
   unit-oses:
     name: Select unit-test OSes
@@ -291,10 +333,116 @@ jobs:
       # Not `--test-shard`: it splits by file count, and a few long files made
       # the slowest shard take ~7x the fastest. scripts/run-unit-tests.ts
       # splits by the per-file durations in tests/unit/test-durations.json.
+      # Evidence for CLI children that crash; the cause is not
+      # known yet. On Windows, WER writes a minidump of any crashing node.exe
+      # to the diagnostics directory. On every OS, tests/utils/cli.ts adds
+      # --report-on-fatalerror for CLI children and tests/utils/spawn.ts
+      # records each retried 0xC0000096 start-up crash in start-crashes.jsonl.
+      - name: Prepare crash diagnostics
+        shell: bash
+        run: |
+          dir="${RUNNER_TEMP}/crash-diagnostics"
+          mkdir -p "$dir"
+          echo "C8CTL_CRASH_DIAGNOSTICS_DIR=$dir" >> "$GITHUB_ENV"
+
+      - name: Enable WER local dumps for node.exe
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\node.exe'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -PropertyType ExpandString -Value $env:C8CTL_CRASH_DIAGNOSTICS_DIR -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -PropertyType DWord -Value 1 -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpCount -PropertyType DWord -Value 20 -Force | Out-Null
+
       - name: Run unit tests (shard ${{ matrix.shard }})
         run: node --experimental-strip-types scripts/run-unit-tests.ts
         env:
           C8CTL_TEST_SHARD: ${{ matrix.shard }}
+          # CLI subprocesses run the compiled dist/ (downloaded above), not
+          # src/ through Node's type stripper, which can crash on Node 22
+          # before c8ctl starts.
+          C8CTL_TEST_CLI: dist
+
+      # A retried start-up crash lets the shard pass; a warning keeps each one
+      # visible on the run summary.
+      - name: Report retried start-up crashes
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          log="${C8CTL_CRASH_DIAGNOSTICS_DIR}/start-crashes.jsonl"
+          if [ -s "$log" ]; then
+            while IFS= read -r line; do
+              echo "::warning title=Retried CLI start-up crash::${line}"
+            done < "$log"
+          fi
+          ls -la "${C8CTL_CRASH_DIAGNOSTICS_DIR}"
+
+      - name: Upload crash diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-diagnostics-${{ matrix.os }}-node${{ matrix.node }}-${{ strategy.job-index }}
+          path: ${{ env.C8CTL_CRASH_DIAGNOSTICS_DIR }}
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Coverage ratchet: one full, unsharded unit run with Node's
+  # coverage; fails if a file's line coverage drops below
+  # tests/unit/coverage-baseline.json. The lcov report is uploaded so the
+  # baseline can be refreshed from it (`scripts/coverage-ratchet.ts --from`).
+  coverage:
+    name: Coverage ratchet
+    needs: [agentic-revision, lint, typecheck, build]
+    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.typecheck.result == 'success' && needs.build.result == 'success' && (inputs.agentic_task == '' || needs.agentic-revision.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.agentic_task != '' && needs.agentic-revision.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
+
+      # The ratchet runs every unit test, including the scenario coverage
+      # guard, which compares with the base branch (as in unit-test).
+      - name: Fetch base branch
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref || 'main' }}
+        run: |
+          base="${BASE_REF#refs/heads/}"
+          git fetch --no-tags --depth=1 origin "+refs/heads/${base}:refs/remotes/origin/${base}"
+          echo "C8CTL_COVERAGE_BASE=${base}" >> "$GITHUB_ENV"
+
+      - name: Setup Node.js (from .nvmrc)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Check coverage against the baseline
+        run: node --experimental-strip-types scripts/coverage-ratchet.ts --lcov-out "${{ runner.temp }}/lcov.info"
+
+      - name: Upload lcov report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-lcov
+          path: ${{ runner.temp }}/lcov.info
+          if-no-files-found: ignore
+          retention-days: 7
 
   integration-test:
     name: Integration Test (Node ${{ matrix.node }} / Camunda ${{ matrix.camunda }} / ${{ matrix.os }} / shard ${{ matrix.shard }})
@@ -416,6 +564,14 @@ jobs:
           exit 1
 
       # Each shard has its own Camunda; NODE_OPTIONS as in the unit tests.
+      # Plugin fixture loads and the scenarios run dist/index.js, from the
+      # build job like the unit shards.
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
       - name: Run integration tests (shard ${{ matrix.shard }})
         # Limit the step, not only the job, so the Camunda logs step below
         # still runs after a hang.
@@ -455,15 +611,6 @@ jobs:
           fi
           echo "Selected scenarios:"; cat "$RUNNER_TEMP/scenarios.txt"
           if [ -s "$RUNNER_TEMP/scenarios.txt" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; fi
-
-      # The scenarios run against dist/ (C8CTL_TEST_CLI below), from
-      # the build job like the unit shards.
-      - name: Download dist
-        if: ${{ steps.scenarios.outputs.run == 'true' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: dist
-          path: dist
 
       - name: Run acceptance scenarios (shard ${{ matrix.shard }})
         if: ${{ steps.scenarios.outputs.run == 'true' }}
@@ -535,7 +682,7 @@ jobs:
   test-gate:
     name: Tests passed
     if: always()
-    needs: [lint, typecheck, architecture, build, unit-oses, unit-test, integration-test]
+    needs: [lint, typecheck, architecture, build, unit-oses, unit-test, coverage, integration-test, startup-bench]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

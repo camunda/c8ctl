@@ -6,21 +6,19 @@
  * input (`ClusterInput`), which hosts set from their context.
  */
 
-import {
-	type CamundaClient,
-	ClusterVariableName,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
 	C8ctlError,
+	ClusterVariableName,
 	callCluster,
 	clientCall,
 	connect,
 	fetchAllPages,
 	isRecord,
 	sendClientCall,
+	TenantId,
 } from "../core/index.ts";
 import { toStringFilter } from "../utils/index.ts";
 import { requireInput, searchBodyOf } from "./identity-common.ts";
@@ -89,7 +87,7 @@ export async function listClusterVariables(
 	input: ListClusterVariablesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ClusterVariable[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -151,7 +149,7 @@ export async function searchClusterVariables(
 	input: SearchClusterVariablesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ClusterVariable[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchClusterVariablesRequest(input);
 	const truncateValues = !input.fullValue;
 	const items = await callCluster(
@@ -186,7 +184,7 @@ export async function getClusterVariable(
 	input: ClusterVariableNameInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	return sendClientCall(client, getClusterVariableRequest(input), ctx);
 }
 
@@ -221,7 +219,7 @@ export async function createClusterVariable(
 	input: CreateClusterVariableInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<ClusterVariableNameInput> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, createClusterVariableRequest(input), ctx);
 	return scopedName(input);
 }
@@ -254,7 +252,7 @@ export async function updateClusterVariable(
 	input: UpdateClusterVariableInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<ClusterVariableNameInput> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, updateClusterVariableRequest(input), ctx);
 	return scopedName(input);
 }
@@ -273,7 +271,7 @@ export async function deleteClusterVariable(
 	input: ClusterVariableNameInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<ClusterVariableNameInput> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, deleteClusterVariableRequest(input), ctx);
 	return scopedName(input);
 }

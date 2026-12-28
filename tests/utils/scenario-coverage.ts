@@ -3,7 +3,7 @@
  *
  * A coverage entry is `verb:resource` (or `verb` for a verb without
  * resources) for a command, and `verb:resource --flag` for each of its
- * flags except the global ones. Generated `cluster-api` and `hub` operations
+ * flags except the global ones. Generated `cluster-api`, `hub` and `console` operations
  * are out of scope (camunda/api-test-generator covers them).
  */
 
@@ -21,6 +21,7 @@ import { parseCommand, type Scenario } from "./scenarios.ts";
 export const GENERATED_VERBS: ReadonlySet<string> = new Set([
 	"cluster-api",
 	"hub",
+	"console",
 ]);
 
 const GLOBAL_FLAG_NAMES = new Set(Object.keys(GLOBAL_FLAGS));
@@ -56,6 +57,15 @@ export function requiredCoverage(): string[] {
 		for (const resource of scopes) {
 			const command = resource === "" ? verb : `${verb}:${resource}`;
 			out.add(command);
+			// A deprecated resource runs its replacement's handler with the
+			// same flags, so its flags are covered by the replacement's
+			// scenarios; tests/unit/deprecated-search.test.ts pins that both
+			// send the same request. Only the command itself is required.
+			if (
+				resource !== "" &&
+				Object.hasOwn(def.deprecatedResources ?? {}, resource)
+			)
+				continue;
 			// Same merge stage 2 parses with: verb-level flags plus the
 			// resource's bucket.
 			const flags = {

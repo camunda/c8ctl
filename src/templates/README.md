@@ -14,6 +14,11 @@ npm install
 npm run build
 ```
 
+   Type-check without building (also checks every SDK call against the `@camunda8/cli` this plugin was scaffolded with):
+```bash
+npm run typecheck
+```
+
 3. Load the plugin for testing:
 ```bash
 c8ctl load plugin --from file://${PWD}

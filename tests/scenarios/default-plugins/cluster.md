@@ -218,3 +218,18 @@ c8 cluster stop --purge
 ```
 
 The cluster stops and its runtime data is deleted; the next start is fresh.
+
+### manual: Incomplete stop with a pidfile-only survivor
+
+Start a cluster, then start a second process whose PID is only in a c8run
+pidfile (no c8ctl start record), and make the recorded process ignore the stop
+signal so the stop is incomplete.
+
+```sh
+c8 cluster stop
+```
+
+The command exits non-zero. Its retry message names the recorded survivor and
+still lists the pidfile-only survivor: its PID, the manual kill command for it
+and the hint to remove the stale pidfile. Running `c8 cluster stop` again does
+not signal the pidfile-only process.

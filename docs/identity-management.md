@@ -41,9 +41,9 @@ c8 list users
 ### Search users
 
 ```bash
-c8 search users --name=John
-c8 search users --email='john@example.com'
-c8 search users --name=John --email='john@example.com'
+c8 list users --name=John
+c8 list users --email='john@example.com'
+c8 list users --name=John --email='john@example.com'
 ```
 
 ### Get a user

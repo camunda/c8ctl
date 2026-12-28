@@ -124,7 +124,11 @@ async function helpJson(args: string[]): Promise<{
 describe("help and completion parity across equivalent forms", () => {
 	for (const row of ROWS) {
 		test(`${row.name}: every help form renders the same help`, async () => {
-			const helps = await Promise.all(row.help.map(helpJson));
+			// Sequential, not Promise.all: the forms share one fresh data dir, and
+			// concurrent first runs race on seeding profiles.json (on Windows a
+			// reader can hit the file mid-rename and fail).
+			const helps: Awaited<ReturnType<typeof helpJson>>[] = [];
+			for (const args of row.help) helps.push(await helpJson(args));
 			for (const [i, h] of helps.entries()) {
 				assert.strictEqual(
 					h.text,

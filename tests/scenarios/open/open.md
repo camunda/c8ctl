@@ -178,7 +178,7 @@ c8 open operate --dry-run --profile=plain
 exit: 1
 
 ```expect contains stderr
-Cannot derive operate URL from base URL: http://host:8080.
+Cannot derive operate URL from base URL: http://host:8080/.
 ```
 
 ### A base URL with a trailing slash

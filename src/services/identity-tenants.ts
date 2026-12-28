@@ -2,10 +2,7 @@
  * Identity tenant services: list, search, get, create, delete.
  */
 
-import {
-	type CamundaClient,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -14,8 +11,10 @@ import {
 	connect,
 	fetchAllPages,
 	sendClientCall,
+	TenantId,
 } from "../core/index.ts";
 import { requireInput, searchBodyOf } from "./identity-common.ts";
+import { callOperation } from "./operations.ts";
 
 type Tenant = Awaited<
 	ReturnType<CamundaClient["searchTenants"]>
@@ -34,7 +33,7 @@ export async function listTenants(
 	input: ListTenantsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Tenant[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -74,7 +73,7 @@ export async function searchTenants(
 	input: SearchTenantsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Tenant[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const { body } = searchTenantsRequest(input);
 	const items = await callCluster(
 		(signal) =>
@@ -95,20 +94,21 @@ export interface TenantIdInput {
 	tenant: string;
 }
 
-export function getTenantRequest(input: TenantIdInput) {
-	return clientCall(
-		"getTenant",
-		{ tenantId: brandInput("tenant", input.tenant, TenantId.assumeExists) },
-		{ waitUpToMs: 0 },
-	);
-}
-
+/** Alias of the generated `getTenant` operation (`callOperation`). */
 export async function getTenant(
 	input: TenantIdInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client } = connect(input.target, ctx);
-	return sendClientCall(client, getTenantRequest(input), ctx);
+	return callOperation(
+		{
+			...input,
+			operation: "getTenant",
+			input: {
+				tenantId: brandInput("tenant", input.tenant, TenantId.assumeExists),
+			},
+		},
+		ctx,
+	);
 }
 
 export interface CreateTenantInput {
@@ -130,22 +130,25 @@ export async function createTenant(
 	input: CreateTenantInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ tenantId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, createTenantRequest(input), ctx);
 	return { tenantId: input.tenant };
 }
 
-export function deleteTenantRequest(input: TenantIdInput) {
-	return clientCall("deleteTenant", {
-		tenantId: brandInput("tenant", input.tenant, TenantId.assumeExists),
-	});
-}
-
+/** Alias of the generated `deleteTenant` operation (`callOperation`). */
 export async function deleteTenant(
 	input: TenantIdInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ tenantId: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, deleteTenantRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "deleteTenant",
+			input: {
+				tenantId: brandInput("tenant", input.tenant, TenantId.assumeExists),
+			},
+		},
+		ctx,
+	);
 	return { tenantId: input.tenant };
 }

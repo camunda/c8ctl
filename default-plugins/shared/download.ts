@@ -19,7 +19,7 @@ import {
 	redactUrl,
 } from "../../src/core/index.ts";
 
-export { redactUrl, redactUrlsInText } from "../../src/core/index.ts";
+export { redactText, redactUrl } from "../../src/core/index.ts";
 
 import {
 	formatBytes,

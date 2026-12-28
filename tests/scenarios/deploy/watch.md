@@ -188,3 +188,60 @@ c8 watch sub-folder --project
 
 Run it in a project with a `camunda.json` at its root: a change anywhere in the
 project deploys the whole project root, not only `sub-folder`.
+
+### manual: --project ignores churn in ignored folders
+
+```sh
+c8 watch sub-folder --project
+```
+
+In the same project, with `drafts/` ignored by `.c8ignore`, repeatedly create
+and delete a folder under `drafts/` (for example
+`mkdir -p drafts/tmp/x && rm -rf drafts/tmp`, several times in quick
+succession). The output shows no warning about entries that cannot be watched,
+no recovery message and no `Change detected` or deployment.
+
+### manual: --project deploys a save during folder churn
+
+```sh
+c8 watch sub-folder --project
+```
+
+In the same project, in a folder that is not ignored, repeatedly create and
+delete a temporary folder (for example
+`for i in $(seq 50); do mkdir -p tmp/x && rm -rf tmp; done`) and, while that
+runs, change a task name in `order.bpmn` and save it. The output shows
+`Change detected` and `Deployment successful` with the saved version; a folder
+that disappears during the scan is skipped, not reported as unreadable.
+
+### manual: --project warns once about an unreadable folder
+
+```sh
+c8 watch . --project
+```
+
+On Linux or macOS, as a non-root user, in a project whose `camunda.json` holds
+`{ "deployResources": ["c/x.bpmn", "@(a/b|c)/x.bpmn"] }` with process files
+`a/b/x.bpmn` and `c/x.bpmn` (the split extglob pattern makes the selection
+walk the whole project), first create an unreadable folder with
+`mkdir -p locked && chmod 000 locked`. Then start the watch: at startup the
+output shows `⚠️  Skipping` for `locked/` once; watch deploys nothing yet.
+Change `c/x.bpmn` and save it: the output shows `Deployment successful` and
+does not repeat the skip warning. Restore the folder
+afterwards with `chmod 755 locked`.
+
+### manual: names with terminal control sequences
+
+On Linux or macOS, create a process file whose name carries an escape
+sequence, for example
+`touch "$(printf 'a\033]0;pwned\007b.bpmn')"` (with valid BPMN content), then:
+
+```sh
+c8 watch .
+```
+
+Change and save the file. The terminal title does not change and the output
+shows `Change detected: ab.bpmn` and the deployed-resources table with
+`ab.bpmn`. Run `c8 deploy .` in the same folder: its table shows `ab.bpmn` too.
+With `--json`, the messages keep the real name, with the control characters
+JSON-escaped (`\u001b`, `\u0007`).

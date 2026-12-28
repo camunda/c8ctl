@@ -120,6 +120,15 @@ function verbDescription(def: CommandDef): string {
 }
 
 /** Resolve resource short name to canonical, returning the display form */
+/**
+ * The docs use the short `c8` alias in command examples. `c8ctl` and `c8` are
+ * equivalent bin aliases, and CLI help output keeps `c8ctl`, so only the
+ * generated docs rewrite the leading command name.
+ */
+export function docsCommand(command: string): string {
+	return command.replace(/^c8ctl(?=\s|$)/, "c8");
+}
+
 export function resourceDisplay(resource: string): string {
 	// Only show the canonical form when it differs from the requested resource.
 	const canonical = RESOURCE_ALIASES[resource];
@@ -195,7 +204,7 @@ export function generateCommandContent(
 
 		// Usage (from helpResource)
 		if (def.helpResource) {
-			lines.push(`**Usage:** \`c8ctl ${verb} ${def.helpResource}\``);
+			lines.push(`**Usage:** \`c8 ${verb} ${def.helpResource}\``);
 			lines.push("");
 		}
 
@@ -271,9 +280,10 @@ export function generateCommandContent(
 			lines.push("");
 			lines.push("```bash");
 			for (const ex of def.helpExamples) {
-				const padding = 60 - ex.command.length;
+				const command = docsCommand(ex.command);
+				const padding = 60 - command.length;
 				const pad = padding > 2 ? " ".repeat(padding) : "  ";
-				lines.push(`${ex.command}${pad}# ${ex.description}`);
+				lines.push(`${command}${pad}# ${ex.description}`);
 			}
 			lines.push("```");
 			lines.push("");
@@ -338,7 +348,7 @@ export const DOCS_FRONTMATTER = [
 	"id: command-reference",
 	'title: "Command reference"',
 	'sidebar_label: "Command reference"',
-	'description: "Complete reference of all c8ctl CLI commands, flags, resources, and aliases — auto-generated from the command registry."',
+	'description: "Complete reference of all Camunda 8 CLI (c8ctl) commands, flags, resources, and aliases, auto-generated from the command registry."',
 	"---",
 ].join("\n");
 

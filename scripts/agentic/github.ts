@@ -376,10 +376,12 @@ export async function observeWorker(input: {
 	return { status: "completed", envelope };
 }
 
+const COVERAGE_JOB = "Coverage ratchet";
 const CI_JOBS = [
 	"Lint",
 	"Typecheck",
 	"Build",
+	COVERAGE_JOB,
 	...[22, 24, 26].flatMap((node) =>
 		["ubuntu-latest", "macos-latest", "windows-latest"].flatMap((os) =>
 			[1, 2, 3, 4, 5, 6].map(
@@ -544,6 +546,7 @@ export async function inspectCI(input: {
 		const failedPrerequisite = jobs.some(
 			(job) =>
 				// Build gates the unit matrix too: a failed Build skips it unexpanded.
+				// Lint, Typecheck and Build also gate the coverage ratchet.
 				["Lint", "Typecheck", "Build"].includes(string(job.name)) &&
 				["failure", "timed_out"].includes(string(job.conclusion)),
 		);
@@ -623,7 +626,11 @@ export async function inspectCI(input: {
 				(job) =>
 					job.conclusion === "cancelled" ||
 					(job.conclusion === "skipped" &&
-						!(failedPrerequisite && string(job.name).startsWith("Unit Test"))),
+						!(
+							failedPrerequisite &&
+							(string(job.name).startsWith("Unit Test") ||
+								job.name === COVERAGE_JOB)
+						)),
 			)
 		)
 			return {

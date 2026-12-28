@@ -5,6 +5,7 @@
  */
 
 import assert from "node:assert";
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -23,6 +24,7 @@ import {
 	requiredCoverage,
 } from "../utils/scenario-coverage.ts";
 import {
+	allScenarioFiles,
 	CREDENTIAL_ENV,
 	camundaVersionSkip,
 	globToRegExp,
@@ -444,6 +446,55 @@ describe("scenario runner", () => {
 			/expected \(contains, stdout\) at tests\/scenarios\/broken\.md:10:\n {4}this text is not in the help/,
 		);
 		assert.match(outcome.report, /actual stdout:\n[\s\S]*c8ctl open/);
+	});
+
+	test("git-repo builds a local repository with one commit on the branch", () => {
+		const scenario = parseScenario(
+			"tests/scenarios/g.md",
+			"---\ngit-repo: spec-repo stable/8.9 tests/fixtures/api-body.json:a/b/body.json\n---\n### G\n```sh\nc8 help\n```\n",
+		);
+		assert.deepStrictEqual(scenario.gitRepos, [
+			{
+				name: "spec-repo",
+				branch: "stable/8.9",
+				source: "tests/fixtures/api-body.json",
+				path: "a/b/body.json",
+			},
+		]);
+		const ctx = prepareScenario(scenario, undefined);
+		const repo = join(ctx.cwd, "spec-repo");
+		const git = (...args: string[]) =>
+			execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+		assert.strictEqual(git("rev-parse", "--abbrev-ref", "HEAD"), "stable/8.9");
+		assert.strictEqual(git("ls-files"), "a/b/body.json");
+		assert.strictEqual(git("status", "--porcelain"), "");
+	});
+
+	test("git-repo rejects a malformed entry or a path outside the repository", () => {
+		for (const entry of [
+			"spec-repo main",
+			"spec-repo main ../etc:x",
+			"spec-repo main assets:../x",
+			"a/b main assets:x",
+			"a\\b main assets:x",
+			"spec-repo main ..\\etc:x",
+			"spec-repo main assets:..\\..\\x",
+			"spec-repo main assets:a\\..\\..\\x",
+			"spec-repo main /etc:x",
+			"spec-repo main assets:C:\\x",
+			"spec-repo main assets:\\x",
+			"spec-repo main .:x",
+		]) {
+			assert.throws(
+				() =>
+					parseScenario(
+						"tests/scenarios/g.md",
+						`---\ngit-repo: ${entry}\n---\n### G\n\`\`\`sh\nc8 help\n\`\`\`\n`,
+					),
+				/git-repo entry must be/,
+				entry,
+			);
+		}
 	});
 
 	test("scenarios are isolated from the developer environment", () => {
@@ -885,6 +936,75 @@ describe("scenario selection for a pull request", () => {
 		);
 	});
 
+	test("a change to a git-repo source runs the scenarios that build it", () => {
+		const withRepo = parseScenario(
+			"tests/scenarios/api/refresh.md",
+			"---\ngit-repo: spec-repo main assets/c8/rest-api:spec\n---\n### R\n```sh\nc8 help\n```\n",
+		);
+		assert.deepStrictEqual(
+			selectScenarios(
+				["assets/c8/rest-api/jobs.yaml"],
+				[...scenarios, withRepo],
+				dispatch,
+			),
+			{ all: false, files: ["tests/scenarios/api/refresh.md"] },
+		);
+	});
+
+	test("a git-repo source is matched in its normalized form", () => {
+		for (const source of [
+			"./assets/c8/rest-api",
+			"assets/c8/rest-api/",
+			"assets\\c8\\rest-api",
+		]) {
+			const withRepo = parseScenario(
+				"tests/scenarios/api/refresh.md",
+				`---\ngit-repo: spec-repo main ${source}:./spec/\n---\n### R\n\`\`\`sh\nc8 help\n\`\`\`\n`,
+			);
+			assert.deepStrictEqual(withRepo.gitRepos[0], {
+				name: "spec-repo",
+				branch: "main",
+				source: "assets/c8/rest-api",
+				path: "spec",
+			});
+			assert.deepStrictEqual(
+				selectScenarios(["assets/c8/rest-api/jobs.yaml"], [withRepo], dispatch),
+				{ all: false, files: ["tests/scenarios/api/refresh.md"] },
+				source,
+			);
+		}
+	});
+
+	test("a git-repo source under a prefix-specific path still selects its consumers", () => {
+		for (const source of [
+			"tests/scenarios/api/cluster-api.md",
+			"src/commands/open.ts",
+			"default-plugins/feel",
+		]) {
+			const withRepo = parseScenario(
+				"tests/scenarios/api/consumer.md",
+				`---\ngit-repo: repo main ${source}:x\n---\n### R\n\`\`\`sh\nc8 help\n\`\`\`\n`,
+			);
+			const changed = source.startsWith("default-plugins/")
+				? `${source}/index.ts`
+				: source;
+			const result = selectScenarios(
+				[changed],
+				[...scenarios, withRepo],
+				dispatch,
+			);
+			assert.ok(
+				result.all || result.files.includes("tests/scenarios/api/consumer.md"),
+				source,
+			);
+			if (!source.startsWith("tests/")) continue;
+			assert.deepStrictEqual(result, {
+				all: false,
+				files: ["tests/scenarios/api/consumer.md"],
+			});
+		}
+	});
+
 	test("maps a command file to the scenarios of its commands", () => {
 		assert.deepStrictEqual(pick("src/commands/open.ts"), {
 			all: false,
@@ -1029,6 +1149,34 @@ describe("scenario selection for a pull request", () => {
 		});
 		assert.deepStrictEqual(pick("src/core/config.ts"), { all: true });
 		assert.deepStrictEqual(pick("tests/utils/scenarios.ts"), { all: true });
+	});
+});
+
+describe("select-scenarios.ts end to end", () => {
+	// Runs the selector as CI does (changed paths on stdin, real dispatch map,
+	// real scenarios), so a mapping regression cannot hide behind the unit
+	// tests of its helpers.
+	const select = (stdin: string, ...args: string[]) =>
+		execFileSync(
+			process.execPath,
+			[
+				"--experimental-strip-types",
+				join(ROOT, "scripts", "select-scenarios.ts"),
+				...args,
+			],
+			{ cwd: ROOT, input: stdin, encoding: "utf8" },
+		)
+			.split("\n")
+			.filter((l) => l !== "");
+
+	test("a change to the plugin init command selects plugin-init.md, not the full suite", () => {
+		const all = allScenarioFiles();
+		const picked = select("src/commands/plugins/init.ts\n");
+		assert.ok(picked.includes("tests/scenarios/plugins/plugin-init.md"));
+		assert.ok(
+			picked.length < all.length,
+			`selected the full suite (${picked.length} of ${all.length})`,
+		);
 	});
 });
 

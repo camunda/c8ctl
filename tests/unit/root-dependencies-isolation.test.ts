@@ -25,6 +25,9 @@ const PROJECT_ROOT = resolve(import.meta.dirname, "..", "..");
 const CORE_DEPENDENCIES = [
 	// The `hub` command generates its commands from the Hub SDK's metadata.
 	"@camunda8/hub-api",
+	// The `console` command generates its commands from the Console SDK's
+	// operation catalogue and metadata.
+	"@camunda8/console-api",
 	"@camunda8/orchestration-cluster-api",
 	"@modelcontextprotocol/sdk",
 	// Runtime extensions (#964) name an OpenAPI spec's operations with the

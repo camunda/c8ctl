@@ -3,34 +3,35 @@
  * resume, migrate, modify.
  */
 
-import {
-	BusinessId,
-	type CamundaClient,
-	ElementId,
-	type MigrateProcessInstanceMappingInstruction,
-	ProcessDefinitionId,
-	ProcessDefinitionKey,
-	ProcessInstanceKey,
-	type ProcessInstanceModificationActivateInstruction,
-	type ProcessInstanceModificationMoveBatchOperationInstruction,
-	type ProcessInstanceModificationMoveInstruction,
-	type ProcessInstanceModificationTerminateInstruction,
-	TenantId,
+import type {
+	CamundaClient,
+	MigrateProcessInstanceMappingInstruction,
+	ProcessInstanceModificationActivateInstruction,
+	ProcessInstanceModificationMoveBatchOperationInstruction,
+	ProcessInstanceModificationMoveInstruction,
+	ProcessInstanceModificationTerminateInstruction,
 } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
+	BusinessId,
 	brandInput,
 	C8ctlError,
 	callCluster,
 	clientCall,
 	connect,
-	fetchAllPages,
+	ElementId,
+	ProcessDefinitionId,
+	ProcessDefinitionKey,
+	ProcessInstanceKey,
 	sendClientCall,
+	TenantId,
 } from "../core/index.ts";
-import { betweenFilterEntry, matchesCaseInsensitive } from "../utils/index.ts";
-
-/** Page size when c8ctl filters case-insensitively itself. */
-const CI_PAGE_SIZE = 1000;
+import { callOperation } from "./operations.ts";
+import {
+	type SearchProcessInstancesInput,
+	searchProcessInstances,
+	searchProcessInstancesRequest,
+} from "./search.ts";
 
 type ProcessInstance = Awaited<ReturnType<CamundaClient["getProcessInstance"]>>;
 type Variable = Awaited<
@@ -44,27 +45,25 @@ const CONSISTENCY = { consistency: { waitUpToMs: 0 } };
 
 // ─── list ────────────────────────────────────────────────────────────────────
 
-export interface ListProcessInstancesInput {
-	processDefinitionId?: string;
-	businessId?: string;
-	processDefinitionKey?: string;
-	/** Process instance key. */
-	key?: string;
-	parentProcessInstanceKey?: string;
-	/** Process definition ID, case-insensitive. */
-	iid?: string;
-	/** Process definition version. */
-	version?: number;
-	/** Instance state. Default: `ACTIVE`, unless `all` is set. */
+/**
+ * `list process-instance` takes the same filters as `search
+ * process-instance`, plus `all`.
+ */
+export interface ListProcessInstancesInput extends SearchProcessInstancesInput {
+	/** Instance state. Default: `ACTIVE`, unless `all` is set; `any` removes the state filter. */
 	state?: string;
 	/** Include instances in every state (no default state filter). */
 	all?: boolean;
-	/** Date range `<from>..<to>`, e.g. `2024-01-01..2024-01-31` or `2024-01-01..`. */
-	between?: string;
-	/** Date field `between` filters on. Default: `startDate`. */
-	dateField?: string;
-	/** Maximum number of process instances. Default: all. */
-	limit?: number;
+}
+
+/** By default, only ACTIVE instances, unless `all` is set. */
+function withDefaultState(
+	input: ListProcessInstancesInput,
+): SearchProcessInstancesInput {
+	const { all, ...rest } = input;
+	if (input.state?.toLowerCase() === "any")
+		return { ...rest, state: undefined };
+	return { ...rest, state: input.state || (all ? undefined : "ACTIVE") };
 }
 
 /** The search request `listProcessInstances` sends. */
@@ -72,66 +71,14 @@ export function listProcessInstancesRequest(
 	input: ListProcessInstancesInput,
 	tenantId: string | undefined,
 ) {
-	const filter: Record<string, unknown> = { tenantId };
-	if (input.processDefinitionId) {
-		filter.processDefinitionId = input.processDefinitionId;
-	}
-	if (input.businessId) filter.businessId = input.businessId;
-	if (input.processDefinitionKey) {
-		filter.processDefinitionKey = input.processDefinitionKey;
-	}
-	if (input.key) filter.processInstanceKey = input.key;
-	if (input.parentProcessInstanceKey) {
-		filter.parentProcessInstanceKey = input.parentProcessInstanceKey;
-	}
-	if (input.version !== undefined && !Number.isNaN(input.version)) {
-		filter.processDefinitionVersion = input.version;
-	}
-	if (input.state) {
-		filter.state = input.state;
-	} else if (!input.all) {
-		filter.state = "ACTIVE";
-	}
-	const between = betweenFilterEntry({
-		between: input.between,
-		dateField: input.dateField,
-		defaultField: "startDate",
-	});
-	if (between) filter[between.field] = between.filter;
-	return {
-		operation: "searchProcessInstances" as const,
-		body: { filter },
-	};
+	return searchProcessInstancesRequest(withDefaultState(input), tenantId);
 }
 
 export async function listProcessInstances(
 	input: ListProcessInstancesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: ProcessInstance[] }> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
-	const { body } = listProcessInstancesRequest(
-		input,
-		input.tenantId ?? defaultTenantId,
-	);
-	const caseInsensitive = !!input.iid;
-	const items = await callCluster(
-		(signal) =>
-			fetchAllPages(
-				(filter, options) => client.searchProcessInstances(filter, options),
-				body,
-				caseInsensitive ? CI_PAGE_SIZE : undefined,
-				// If c8ctl filters the items itself, fetch all and limit the matches.
-				caseInsensitive ? undefined : input.limit,
-				signal,
-			),
-		ctx,
-	);
-	if (!input.iid) return { items };
-	const iid = input.iid;
-	const matches = items.filter((pi) =>
-		matchesCaseInsensitive(pi.processDefinitionId, iid),
-	);
-	return { items: matches.slice(0, input.limit) };
+	return searchProcessInstances({ ...input, ...withDefaultState(input) }, ctx);
 }
 
 // ─── get ─────────────────────────────────────────────────────────────────────
@@ -157,7 +104,7 @@ export async function getProcessInstance(
 	input: GetProcessInstanceInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<ProcessInstance & { variables?: Variable[] }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const processInstanceKey = input.processInstanceKey;
 	const result = await sendClientCall(
 		client,
@@ -289,7 +236,7 @@ export async function createProcessInstance(
 	input: CreateProcessInstanceInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<CreatedProcessInstance> {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const tenantId = input.tenantId ?? defaultTenantId;
 	return sendClientCall(
 		client,
@@ -308,48 +255,57 @@ export async function awaitProcessInstance(
 
 // ─── cancel / suspend / resume ───────────────────────────────────────────────
 
-export function cancelProcessInstanceRequest(input: ProcessInstanceKeyInput) {
-	return clientCall("cancelProcessInstance", {
-		processInstanceKey: input.processInstanceKey,
-	});
-}
-
+/** Alias of the generated `cancelProcessInstance` operation (`callOperation`). */
 export async function cancelProcessInstance(
 	input: ProcessInstanceKeyInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ processInstanceKey: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, cancelProcessInstanceRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "cancelProcessInstance",
+			input: {
+				processInstanceKey: input.processInstanceKey,
+			},
+		},
+		ctx,
+	);
 	return { processInstanceKey: input.processInstanceKey };
 }
 
-export function suspendProcessInstanceRequest(input: ProcessInstanceKeyInput) {
-	return clientCall("suspendProcessInstance", {
-		processInstanceKey: input.processInstanceKey,
-	});
-}
-
+/** Alias of the generated `suspendProcessInstance` operation (`callOperation`). */
 export async function suspendProcessInstance(
 	input: ProcessInstanceKeyInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ processInstanceKey: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, suspendProcessInstanceRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "suspendProcessInstance",
+			input: {
+				processInstanceKey: input.processInstanceKey,
+			},
+		},
+		ctx,
+	);
 	return { processInstanceKey: input.processInstanceKey };
 }
 
-export function resumeProcessInstanceRequest(input: ProcessInstanceKeyInput) {
-	return clientCall("resumeProcessInstance", {
-		processInstanceKey: input.processInstanceKey,
-	});
-}
-
+/** Alias of the generated `resumeProcessInstance` operation (`callOperation`). */
 export async function resumeProcessInstance(
 	input: ProcessInstanceKeyInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ processInstanceKey: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, resumeProcessInstanceRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "resumeProcessInstance",
+			input: {
+				processInstanceKey: input.processInstanceKey,
+			},
+		},
+		ctx,
+	);
 	return { processInstanceKey: input.processInstanceKey };
 }
 
@@ -402,7 +358,7 @@ export async function migrateProcessInstance(
 	input: MigrateProcessInstanceInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ processInstanceKey: string; targetProcessDefinitionKey: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, migrateProcessInstanceRequest(input), ctx);
 	return {
 		processInstanceKey: input.processInstanceKey,
@@ -424,7 +380,7 @@ export async function migrateProcessInstances(
 	input: MigrateProcessInstancesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ batchOperationKey: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const result = await sendClientCall(
 		client,
 		migrateProcessInstancesRequest(input),
@@ -472,7 +428,7 @@ export async function modifyProcessInstance(
 	input: ModifyProcessInstanceInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ processInstanceKey: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, modifyProcessInstanceRequest(input), ctx);
 	return { processInstanceKey: input.processInstanceKey };
 }
@@ -494,7 +450,7 @@ export async function modifyProcessInstances(
 	input: ModifyProcessInstancesInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ batchOperationKey: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	const result = await sendClientCall(
 		client,
 		modifyProcessInstancesRequest(input),

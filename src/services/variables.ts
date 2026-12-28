@@ -26,7 +26,7 @@ export async function setVariable(
 	input: SetVariableInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ elementInstanceKey: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, setVariableRequest(input), ctx);
 	return { elementInstanceKey: input.elementInstanceKey };
 }

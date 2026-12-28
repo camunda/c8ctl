@@ -122,6 +122,38 @@ function bodyFields(
 }
 
 /**
+ * Top-level body property names whose schema is an array (through `$ref`,
+ * `allOf`, `oneOf`, `anyOf`), read from the schema itself rather than the
+ * size-capped documentation tree.
+ */
+function arrayBodyFields(
+	doc: Json,
+	schema: unknown,
+	out: Set<string>,
+	visiting: Set<unknown>,
+): void {
+	if (!isRecord(schema) || visiting.has(schema)) return;
+	visiting.add(schema);
+	if (typeof schema.$ref === "string") {
+		arrayBodyFields(doc, pointer(doc, schema.$ref), out, visiting);
+	}
+	if (isRecord(schema.properties)) {
+		for (const [name, raw] of Object.entries(schema.properties)) {
+			// The shared type resolution sees `allOf` wrappers and OpenAPI 3.1
+			// `type: [array, null]` as arrays too.
+			const field = resolveSchema(doc, raw, []);
+			if (field && schemaType(doc, field).startsWith("array<")) out.add(name);
+		}
+	}
+	for (const key of ["allOf", "oneOf", "anyOf"]) {
+		const list = schema[key];
+		if (Array.isArray(list)) {
+			for (const s of list) arrayBodyFields(doc, s, out, visiting);
+		}
+	}
+}
+
+/**
  * The JSON media entry of a content map that applies to a sent
  * `application/json` body, independent of key order: an exact
  * `application/json` key, then `application/json` with parameters, then
@@ -560,6 +592,8 @@ interface RawOperation {
 	vendorExtensions?: Record<string, unknown>;
 	parameterDocs: ApiParamDoc[];
 	requestBodyFields?: ApiSchemaField[];
+	/** Top-level array fields of the JSON request body (uncapped). */
+	arrayBodyFields: string[];
 	response?: ApiResponseShape;
 }
 
@@ -609,6 +643,10 @@ function collectOperations(doc: Json): RawOperation[] {
 				bodySchema !== undefined
 					? schemaFields(doc, bodySchema, [], 0)
 					: undefined;
+			const arrays = new Set<string>();
+			if (bodySchema !== undefined) {
+				arrayBodyFields(doc, bodySchema, arrays, new Set());
+			}
 			const response = responseShape(doc, op);
 			const vendorExtensions = Object.fromEntries(
 				Object.entries(op).filter(([k]) => k.startsWith("x-")),
@@ -633,6 +671,7 @@ function collectOperations(doc: Json): RawOperation[] {
 				...(Object.keys(vendorExtensions).length > 0 && { vendorExtensions }),
 				parameterDocs,
 				...(requestBodyFields && { requestBodyFields }),
+				arrayBodyFields: [...arrays],
 				...(response && { response }),
 			});
 		}
@@ -665,6 +704,69 @@ export function cliWordsAreSafe(
 	].every((word) => SAFE_CLI_WORD.test(word));
 }
 
+/** The marker that makes the last `x-cli.positional` entry variadic (ADR 0068). */
+const VARIADIC_MARKER = "...";
+
+/**
+ * Whether the operation's last `x-cli.positional` entry ends in `...`: it
+ * takes all remaining arguments as an array request-body field.
+ *
+ * @throws {C8ctlError} `invalid-spec` for the marker on a non-last entry, a
+ *   bare `...`, or a field that is not a request-body array.
+ */
+function variadicPositional(op: RawOperation): boolean {
+	const cli = op.vendorExtensions?.["x-cli"];
+	if (!isRecord(cli) || !Array.isArray(cli.positional)) return false;
+	const positional: unknown[] = cli.positional;
+	const where = `${op.method.toUpperCase()} ${op.path} x-cli.positional`;
+	let variadic = false;
+	positional.forEach((entry, i) => {
+		if (typeof entry !== "string" || !entry.endsWith(VARIADIC_MARKER)) {
+			return;
+		}
+		const name = entry.slice(0, -VARIADIC_MARKER.length);
+		if (name === "") {
+			throw invalidSpec(`${where}[${i}]: must be a non-empty name`);
+		}
+		if (i !== positional.length - 1) {
+			throw invalidSpec(
+				`${where}[${i}]: the variadic marker "..." is only allowed on the last positional`,
+			);
+		}
+		if (
+			!op.hasRequestBody ||
+			!op.arrayBodyFields.includes(name) ||
+			op.pathParams.includes(name) ||
+			op.queryParams.some((q) => q.name === name)
+		) {
+			throw invalidSpec(
+				`${where}[${i}]: variadic positional "${name}" must bind a request-body field of type array`,
+			);
+		}
+		variadic = true;
+	});
+	return variadic;
+}
+
+/** The vendor extensions with the variadic marker stripped from `x-cli.positional`. */
+function withoutVariadicMarker(
+	ext: Record<string, unknown>,
+): Record<string, unknown> {
+	const cli = ext["x-cli"];
+	if (!isRecord(cli) || !Array.isArray(cli.positional)) return ext;
+	return {
+		...ext,
+		"x-cli": {
+			...cli,
+			positional: cli.positional.map((p: unknown) =>
+				typeof p === "string" && p.endsWith(VARIADIC_MARKER)
+					? p.slice(0, -VARIADIC_MARKER.length)
+					: p,
+			),
+		},
+	};
+}
+
 export interface SpecOperationsOptions {
 	/** Include operator-audience operations (hidden by default). */
 	operator?: boolean;
@@ -685,11 +787,12 @@ export async function specOperations(
 	options: SpecOperationsOptions = {},
 ): Promise<ApiSpecOperation[]> {
 	const ops = collectOperations(doc);
+	const variadic = ops.map(variadicPositional);
 	const { computeCliNaming } = await import("camunda-schema-bundler");
 	let names: ReturnType<typeof computeCliNaming>;
 	try {
 		names = computeCliNaming(
-			ops.map((op) => ({
+			ops.map((op, i) => ({
 				operationId: op.operationId,
 				method: op.method,
 				path: op.path,
@@ -697,7 +800,11 @@ export async function specOperations(
 				queryParams: op.queryParams.map((q) => q.name),
 				bodyFields: op.bodyFields,
 				bodyContentTypes: op.requestBodyContentTypes,
-				...(op.vendorExtensions && { vendorExtensions: op.vendorExtensions }),
+				...(op.vendorExtensions && {
+					vendorExtensions: variadic[i]
+						? withoutVariadicMarker(op.vendorExtensions)
+						: op.vendorExtensions,
+				}),
 			})),
 		);
 	} catch (error) {
@@ -739,6 +846,7 @@ export async function specOperations(
 						aliases: cli.aliases,
 						audience: cli.audience,
 						positional: cli.positional,
+						...(variadic[i] && { variadic: true }),
 					}
 				: null,
 		};

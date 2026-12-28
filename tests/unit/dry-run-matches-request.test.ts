@@ -7,7 +7,9 @@
  * command then sends. Each case runs the CLI twice against a local capturing
  * HTTP server: once with `--dry-run`, which must send nothing, and once for
  * real. The first request the server records must match the preview's
- * method and URL.
+ * method and URL. The preview shows the URL without its query, path
+ * parameters or fragment (`displayRequestUrl`), so the sent URL is compared
+ * in that form.
  *
  * Covering every command (including every assign/unassign target) catches a
  * hand-written preview that drifts from the operation the handler calls.
@@ -16,6 +18,7 @@
 import assert from "node:assert";
 import { createServer, type Server } from "node:http";
 import { after, before, describe, test } from "node:test";
+import { displayRequestUrl } from "../../src/core/index.ts";
 import { c8WithEnv, parseJson } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -182,7 +185,10 @@ async function assertPreviewMatchesRequest(
 	const [sent] = requests;
 	assert.deepStrictEqual(
 		{ method: preview.method, url: preview.url },
-		{ method: sent.method, url: `${new URL(baseUrl).origin}${sent.url}` },
+		{
+			method: sent.method,
+			url: displayRequestUrl(`${new URL(baseUrl).origin}${sent.url}`),
+		},
 	);
 }
 

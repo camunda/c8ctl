@@ -173,7 +173,7 @@ echo "SUCCESS"
 		);
 		assert.ok(script.includes("_c8ctl() {"), "Should define _c8ctl function");
 		assert.ok(
-			script.includes("case $CURRENT in"),
+			script.includes("case $slot in"),
 			"Should have case statement for position",
 		);
 		assert.ok(
@@ -220,7 +220,7 @@ echo "SUCCESS"
 		const script = completionResult.stdout;
 
 		// Check that get command resources are in the right context
-		const getSection = script.match(/'get'\)[\s\S]*?;;/);
+		const getSection = script.match(/'get'\)\n\s*resources=[\s\S]*?;;/);
 		assert.ok(getSection, "Should have get command section");
 		assert.ok(
 			getSection[0].includes("process-instance"),
@@ -241,7 +241,9 @@ echo "SUCCESS"
 		const script = completionResult.stdout;
 
 		// Check completion command resources
-		const completionSection = script.match(/'completion'\)[\s\S]*?;;/);
+		const completionSection = script.match(
+			/'completion'\)\n\s*resources=[\s\S]*?;;/,
+		);
 		assert.ok(completionSection, "Should have completion command section");
 		assert.ok(completionSection[0].includes("bash"), "Should include bash");
 		assert.ok(completionSection[0].includes("zsh"), "Should include zsh");
@@ -314,5 +316,90 @@ echo "SUCCESS"
 			script.match(/\*\)[\s\S]*?_arguments/),
 			"Should use _arguments in default case",
 		);
+	});
+});
+
+// ─── help-context completion in the generated script ─────────────────
+
+describe("Zsh completion: help context", () => {
+	test("sourced script completes `help <topic> ` like the completion query", {
+		skip: !isZshAvailable() ? "zsh not available" : false,
+	}, async () => {
+		const script = await asyncSpawn(
+			"node",
+			["--experimental-strip-types", "src/index.ts", "completion", "zsh"],
+			{ cwd: process.cwd() },
+		);
+		for (const words of [
+			["help", "list"],
+			["help", "pi"],
+			["help", "cluster"],
+			["help", "--json", "list"],
+			["help", "list", "--json"],
+			["help", "--output", "text", "list"],
+			["help", "--version", "3", "list"],
+			["help", "-v", "3", "list"],
+			["help", "--output", "text"],
+			// An unfinished option value: no topic or resource.
+			["help", "--output"],
+			["help", "list", "--profile"],
+			// A verb's own value-taking option: no operation name.
+			["cluster-api", "process-instance", "--body"],
+			["--profile=modeler:demo", "help", "list"],
+			["help", "list", "--profile=modeler:demo"],
+			// After the verb `--version` / `-v` takes a value (#1576).
+			["get", "--version", "3"],
+			["get", "-v", "3"],
+			["search", "--version", "3"],
+			// Every verb's string flags take a value, `search` included.
+			["search", "--state", "ACTIVE"],
+			// `menu` is an alias of `help`.
+			["menu", "--json"],
+			["search", "--state"],
+			["get", "process-definition", "--version", "3"],
+			["get", "--version"],
+			// Before the verb `--version` / `-v` takes no value (#1576).
+			["--version", "get"],
+			["-v", "list"],
+		]) {
+			const query = await asyncSpawn(
+				"node",
+				[
+					"--experimental-strip-types",
+					"src/index.ts",
+					"complete",
+					"--json",
+					"--line",
+					`c8ctl ${words.join(" ")} `,
+				],
+				{ cwd: process.cwd() },
+			);
+			const parsed: { candidates: { value: string; kind: string }[] } =
+				JSON.parse(query.stdout);
+			const expected = parsed.candidates
+				.filter((c) => c.kind !== "flag" && c.kind !== "value")
+				.map((c) => c.value)
+				.sort();
+			// Stub the completion builtins so the function runs outside the
+			// completion system and prints what it would offer.
+			const result = await asyncSpawn("zsh", [
+				"-f",
+				"-c",
+				`${script.stdout}
+compadd() { while [[ $1 == -* ]]; do shift; [[ $1 == -- ]] && { shift; break }; done; print -l -- "$@"; }
+_describe() { local d; for d in "\${(@P)2}"; do print -r -- "\${d%%:*}"; done; }
+_arguments() { :; }
+_files() { :; }
+words=(c8ctl ${words.map((w) => `'${w}'`).join(" ")} '')
+CURRENT=${words.length + 2}
+_c8ctl`,
+			]);
+			assert.strictEqual(result.status, 0, result.stderr);
+			assert.deepStrictEqual(
+				result.stdout.split("\n").filter(Boolean).sort(),
+				expected,
+				`c8ctl ${words.join(" ")} <TAB>`,
+			);
+		}
 	});
 });

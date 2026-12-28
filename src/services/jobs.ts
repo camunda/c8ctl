@@ -2,10 +2,7 @@
  * Job services: list, activate, complete, fail, update.
  */
 
-import {
-	type CamundaClient,
-	TenantId,
-} from "@camunda8/orchestration-cluster-api";
+import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
@@ -13,7 +10,9 @@ import {
 	clientCall,
 	connect,
 	sendClientCall,
+	TenantId,
 } from "../core/index.ts";
+import { callOperation } from "./operations.ts";
 import {
 	type SearchJobsInput,
 	searchJobs,
@@ -110,7 +109,7 @@ export async function activateJobs(
 	input: ActivateJobsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ) {
-	const { client, defaultTenantId } = connect(input.target, ctx);
+	const { client, defaultTenantId } = await connect(input.target, ctx);
 	const tenantId = input.tenantId ?? defaultTenantId;
 	return sendClientCall(client, activateJobsRequest(input, tenantId), ctx);
 }
@@ -122,20 +121,22 @@ export interface CompleteJobInput {
 	variables?: Record<string, unknown>;
 }
 
-/** The request `completeJob` sends. */
-export function completeJobRequest(input: CompleteJobInput) {
-	return clientCall("completeJob", {
-		jobKey: input.jobKey,
-		...(input.variables !== undefined && { variables: input.variables }),
-	});
-}
-
+/** Alias of the generated `completeJob` operation (`callOperation`). */
 export async function completeJob(
 	input: CompleteJobInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ jobKey: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, completeJobRequest(input), ctx);
+	await callOperation(
+		{
+			...input,
+			operation: "completeJob",
+			input: {
+				jobKey: input.jobKey,
+				...(input.variables !== undefined && { variables: input.variables }),
+			},
+		},
+		ctx,
+	);
 	return { jobKey: input.jobKey };
 }
 
@@ -149,25 +150,28 @@ export interface FailJobInput {
 	errorMessage?: string;
 }
 
-/** The request `failJob` sends. */
-export function failJobRequest(input: FailJobInput) {
-	const retries = input.retries ?? 0;
-	if (Number.isNaN(retries) || retries < 0) {
-		throw invalid("retries", "--retries must be a non-negative integer");
-	}
-	return clientCall("failJob", {
-		jobKey: input.jobKey,
-		retries,
-		errorMessage: input.errorMessage || "Job failed via c8ctl",
-	});
-}
-
+/** Alias of the generated `failJob` operation (`callOperation`). */
 export async function failJob(
 	input: FailJobInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ jobKey: string }> {
-	const { client } = connect(input.target, ctx);
-	await sendClientCall(client, failJobRequest(input), ctx);
+	const retries = input.retries ?? 0;
+	if (Number.isNaN(retries) || retries < 0) {
+		throw invalid("retries", "--retries must be a non-negative integer");
+	}
+
+	await callOperation(
+		{
+			...input,
+			operation: "failJob",
+			input: {
+				jobKey: input.jobKey,
+				retries,
+				errorMessage: input.errorMessage || "Job failed via c8ctl",
+			},
+		},
+		ctx,
+	);
 	return { jobKey: input.jobKey };
 }
 
@@ -223,7 +227,7 @@ export async function updateJob(
 	input: UpdateJobInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ jobKey: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, updateJobRequest(input), ctx);
 	return { jobKey: input.jobKey };
 }

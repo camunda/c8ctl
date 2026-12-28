@@ -17,5 +17,10 @@
     "@fontsource/libertinus-serif": "^5.3.1",
     "@fontsource/poppins": "^5.3.1",
     "astro": "^7.5.1"
+  },
+  "overrides": {
+    "css-select": "^7.0.0",
+    "css-what": "^8.1.0",
+    "domutils": "^4.1.0"
   }
 }

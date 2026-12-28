@@ -5,6 +5,9 @@
 
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import { asyncSpawn } from "../utils/spawn.ts";
 
@@ -151,24 +154,32 @@ echo "SUCCESS"
 		// Check that list command has appropriate resources
 		assert.ok(
 			script.includes(
-				"__fish_seen_subcommand_from list' -a 'process-instances'",
+				"__fish_seen_subcommand_from list; and test (count (__c8ctl_positionals)) -eq 1' -a 'process-instances'",
 			),
 			"Should include process-instances for list",
 		);
 		assert.ok(
-			script.includes("__fish_seen_subcommand_from list' -a 'user-tasks'"),
+			script.includes(
+				"__fish_seen_subcommand_from list; and test (count (__c8ctl_positionals)) -eq 1' -a 'user-tasks'",
+			),
 			"Should include user-tasks for list",
 		);
 		assert.ok(
-			script.includes("__fish_seen_subcommand_from list' -a 'incidents'"),
+			script.includes(
+				"__fish_seen_subcommand_from list; and test (count (__c8ctl_positionals)) -eq 1' -a 'incidents'",
+			),
 			"Should include incidents for list",
 		);
 		assert.ok(
-			script.includes("__fish_seen_subcommand_from list' -a 'profiles'"),
+			script.includes(
+				"__fish_seen_subcommand_from list; and test (count (__c8ctl_positionals)) -eq 1' -a 'profiles'",
+			),
 			"Should include profiles for list",
 		);
 		assert.ok(
-			script.includes("__fish_seen_subcommand_from list' -a 'plugins'"),
+			script.includes(
+				"__fish_seen_subcommand_from list; and test (count (__c8ctl_positionals)) -eq 1' -a 'plugins'",
+			),
 			"Should include plugins for list",
 		);
 	});
@@ -185,11 +196,15 @@ echo "SUCCESS"
 		const script = completionResult.stdout;
 
 		assert.ok(
-			script.includes("__fish_seen_subcommand_from get' -a 'process-instance'"),
+			script.includes(
+				"__fish_seen_subcommand_from get; and test (count (__c8ctl_positionals)) -eq 1' -a 'process-instance'",
+			),
 			"Should include process-instance for get",
 		);
 		assert.ok(
-			script.includes("__fish_seen_subcommand_from get' -a 'topology'"),
+			script.includes(
+				"__fish_seen_subcommand_from get; and test (count (__c8ctl_positionals)) -eq 1' -a 'topology'",
+			),
 			"Should include topology for get",
 		);
 	});
@@ -206,15 +221,21 @@ echo "SUCCESS"
 		const script = completionResult.stdout;
 
 		assert.ok(
-			script.includes("__fish_seen_subcommand_from completion' -a 'bash'"),
+			script.includes(
+				"__fish_seen_subcommand_from completion; and test (count (__c8ctl_positionals)) -eq 1' -a 'bash'",
+			),
 			"Should include bash for completion",
 		);
 		assert.ok(
-			script.includes("__fish_seen_subcommand_from completion' -a 'zsh'"),
+			script.includes(
+				"__fish_seen_subcommand_from completion; and test (count (__c8ctl_positionals)) -eq 1' -a 'zsh'",
+			),
 			"Should include zsh for completion",
 		);
 		assert.ok(
-			script.includes("__fish_seen_subcommand_from completion' -a 'fish'"),
+			script.includes(
+				"__fish_seen_subcommand_from completion; and test (count (__c8ctl_positionals)) -eq 1' -a 'fish'",
+			),
 			"Should include fish for completion",
 		);
 	});
@@ -371,5 +392,86 @@ echo "SUCCESS"
 			completeCount > 100,
 			`Should have many complete statements (found ${completeCount})`,
 		);
+	});
+});
+
+// ─── help-context completion in the generated script ─────────────────
+
+describe("Fish completion: help context", () => {
+	test("sourced script completes `help <topic> ` like the completion query", {
+		skip: !isFishAvailable() ? "fish not available" : false,
+	}, async () => {
+		const script = await asyncSpawn(
+			"node",
+			["--experimental-strip-types", "src/index.ts", "completion", "fish"],
+			{ cwd: process.cwd() },
+		);
+		const dir = mkdtempSync(join(tmpdir(), "c8ctl-fish-"));
+		const file = join(dir, "c8ctl.fish");
+		writeFileSync(file, script.stdout);
+		try {
+			for (const words of [
+				["help", "list"],
+				["help", "pi"],
+				["help", "cluster"],
+				["help", "--json", "list"],
+				["help", "list", "--json"],
+				["help", "--output", "text", "list"],
+				["help", "--version", "3", "list"],
+				["help", "-v", "3", "list"],
+				// After the verb `--version` / `-v` takes a value (#1576).
+				["get", "--version", "3"],
+				["get", "-v", "3"],
+				["search", "--version", "3"],
+				// Every verb's string flags take a value, `search` included.
+				["search", "--state", "ACTIVE"],
+				// `menu` is an alias of `help`.
+				["menu", "--json"],
+				// A flag-aware plugin's string flag takes a value too.
+				["feel", "--engine", "local"],
+				["get", "process-definition", "--version", "3"],
+				["get", "--version"],
+				// Before the verb `--version` / `-v` takes no value (#1576).
+				["--version", "get"],
+				["-v", "list"],
+			]) {
+				const line = `c8ctl ${words.join(" ")} `;
+				const query = await asyncSpawn(
+					"node",
+					[
+						"--experimental-strip-types",
+						"src/index.ts",
+						"complete",
+						"--json",
+						"--line",
+						line,
+					],
+					{ cwd: process.cwd() },
+				);
+				const parsed: { candidates: { value: string; kind: string }[] } =
+					JSON.parse(query.stdout);
+				const expected = parsed.candidates
+					.filter((c) => c.kind !== "flag")
+					.map((c) => c.value)
+					.sort();
+				const result = await asyncSpawn("fish", [
+					"--no-config",
+					"--private",
+					"-c",
+					`source ${file}; complete -c c8ctl -f; complete -C '${line}'`,
+				]);
+				assert.strictEqual(result.status, 0, result.stderr);
+				const offered = result.stdout
+					.split("\n")
+					.filter(Boolean)
+					.map((l) => l.split("\t")[0])
+					.sort();
+				// File completion is off, so the offer must be exactly the
+				// query's: no help topic may reappear after the topic.
+				assert.deepStrictEqual(offered, expected, `${line}<TAB>`);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

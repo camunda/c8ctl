@@ -133,6 +133,7 @@ export function isSpecOperation(value: unknown): value is ApiSpecOperation {
 		Array.isArray(cli.aliases) &&
 		cli.aliases.every(isStringArray) &&
 		isStringArray(cli.positional) &&
+		(cli.variadic === undefined || typeof cli.variadic === "boolean") &&
 		(cli.audience === "public" || cli.audience === "operator")
 	);
 }

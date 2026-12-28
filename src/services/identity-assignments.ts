@@ -4,20 +4,18 @@
  * Each input names exactly one member, e.g. `{ roleId, user }`.
  */
 
-import {
-	GroupId,
-	MappingRuleId,
-	RoleId,
-	TenantId,
-	Username,
-} from "@camunda8/orchestration-cluster-api";
 import type { C8ctlContext, ClientCall, ClusterInput } from "../core/index.ts";
 import {
 	brandInput,
 	C8ctlError,
 	clientCall,
 	connect,
+	GroupId,
+	MappingRuleId,
+	RoleId,
 	sendClientCall,
+	TenantId,
+	Username,
 } from "../core/index.ts";
 
 type Member = "user" | "group" | "tenant" | "mappingRule";
@@ -167,7 +165,7 @@ export async function assignRole(
 	input: RoleAssignmentInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ roleId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, assignRoleRequest(input), ctx);
 	return { roleId: input.roleId };
 }
@@ -181,7 +179,7 @@ export async function unassignRole(
 	input: RoleAssignmentInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ roleId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, unassignRoleRequest(input), ctx);
 	return { roleId: input.roleId };
 }
@@ -206,7 +204,7 @@ export async function assignUser(
 	input: UserAssignmentInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ username: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, assignUserRequest(input), ctx);
 	return { username: input.username };
 }
@@ -226,7 +224,7 @@ export async function unassignUser(
 	input: UserAssignmentInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ username: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, unassignUserRequest(input), ctx);
 	return { username: input.username };
 }
@@ -250,7 +248,7 @@ export async function assignGroup(
 	input: GroupAssignmentInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ groupId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, assignGroupRequest(input), ctx);
 	return { groupId: input.groupId };
 }
@@ -270,7 +268,7 @@ export async function unassignGroup(
 	input: GroupAssignmentInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ groupId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, unassignGroupRequest(input), ctx);
 	return { groupId: input.groupId };
 }
@@ -301,7 +299,7 @@ export async function assignMappingRule(
 	input: MappingRuleAssignmentInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ mappingRuleId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, assignMappingRuleRequest(input), ctx);
 	return { mappingRuleId: input.mappingRuleId };
 }
@@ -321,7 +319,7 @@ export async function unassignMappingRule(
 	input: MappingRuleAssignmentInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ mappingRuleId: string }> {
-	const { client } = connect(input.target, ctx);
+	const { client } = await connect(input.target, ctx);
 	await sendClientCall(client, unassignMappingRuleRequest(input), ctx);
 	return { mappingRuleId: input.mappingRuleId };
 }

@@ -47,6 +47,31 @@ const TS_STRIP_DIAGNOSTICS = pathToFileURL(
 ).href;
 
 /**
+ * Node flags put before the CLI entry. The compiled entry needs no type
+ * stripping, so it gets no TypeScript preload either: loading one would
+ * start the type stripper the `dist` mode exists to avoid.
+ */
+const ENTRY_NODE_ARGS = [
+	...crashReportNodeArgs(),
+	...(CLI === DIST_CLI
+		? []
+		: ["--experimental-strip-types", "--import", TS_STRIP_DIAGNOSTICS]),
+];
+
+/**
+ * In CI (`C8CTL_CRASH_DIAGNOSTICS_DIR` set), a CLI child that hits a fatal
+ * V8/Node error writes a diagnostic report there, which the workflow uploads
+ * as an artifact. Native crashes on Windows are captured by WER local dumps
+ * that the workflow enables. Evidence only: nothing changes how the CLI runs.
+ */
+function crashReportNodeArgs(): string[] {
+	const dir = process.env.C8CTL_CRASH_DIAGNOSTICS_DIR;
+	return dir === undefined || dir === ""
+		? []
+		: ["--report-on-fatalerror", `--report-directory=${dir}`];
+}
+
+/**
  * A shared temp data dir with outputMode set to "json" so that tests
  * produce deterministic output regardless of the host environment.
  */
@@ -170,14 +195,7 @@ export async function c8WithOptions(
 	for (const [key, value] of Object.entries(opts.env ?? {})) {
 		if (value === undefined) delete env[key];
 	}
-	const argv = [
-		"--experimental-strip-types",
-		"--import",
-		TS_STRIP_DIAGNOSTICS,
-		...(opts.nodeArgs ?? []),
-		CLI,
-		...args,
-	];
+	const argv = [...ENTRY_NODE_ARGS, ...(opts.nodeArgs ?? []), CLI, ...args];
 	const options = {
 		env,
 		timeout: opts.timeout ?? DEFAULT_CLI_TIMEOUT,
@@ -212,21 +230,11 @@ export function c8WithClosedStdout(
 		if (value === undefined) delete env[key];
 	}
 	return new Promise((resolvePromise, reject) => {
-		const child = spawn(
-			"node",
-			[
-				"--experimental-strip-types",
-				"--import",
-				TS_STRIP_DIAGNOSTICS,
-				CLI,
-				...args,
-			],
-			{
-				env,
-				stdio: ["ignore", "pipe", "pipe"],
-				timeout: opts.timeout ?? DEFAULT_CLI_TIMEOUT,
-			},
-		);
+		const child = spawn("node", [...ENTRY_NODE_ARGS, CLI, ...args], {
+			env,
+			stdio: ["ignore", "pipe", "pipe"],
+			timeout: opts.timeout ?? DEFAULT_CLI_TIMEOUT,
+		});
 		let stderr = "";
 		child.stderr.setEncoding("utf-8");
 		child.stderr.on("data", (chunk: string) => {
@@ -255,22 +263,12 @@ export function c8SignalledWhen(
 		if (value === undefined) delete env[key];
 	}
 	return new Promise((resolvePromise, reject) => {
-		const child = spawn(
-			"node",
-			[
-				"--experimental-strip-types",
-				"--import",
-				TS_STRIP_DIAGNOSTICS,
-				CLI,
-				...args,
-			],
-			{
-				env,
-				stdio: ["ignore", "pipe", "pipe"],
-				timeout: opts.timeout ?? DEFAULT_CLI_TIMEOUT,
-				killSignal: "SIGKILL",
-			},
-		);
+		const child = spawn("node", [...ENTRY_NODE_ARGS, CLI, ...args], {
+			env,
+			stdio: ["ignore", "pipe", "pipe"],
+			timeout: opts.timeout ?? DEFAULT_CLI_TIMEOUT,
+			killSignal: "SIGKILL",
+		});
 		let stdout = "";
 		let stderr = "";
 		child.stdout.setEncoding("utf-8");
@@ -308,4 +306,18 @@ export function parseJson(
 			`Failed to parse JSON from stdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
 		);
 	}
+}
+
+/**
+ * Start the CLI with an isolated environment and return the child, for a
+ * test that must signal it while it runs. The caller waits for `close`.
+ */
+export function c8Child(
+	env: NodeJS.ProcessEnv,
+	...args: string[]
+): import("node:child_process").ChildProcess {
+	return spawn(process.execPath, [...ENTRY_NODE_ARGS, CLI, ...args], {
+		env: { ...isolatedBaseEnv(), ...env },
+		stdio: ["ignore", "pipe", "pipe"],
+	});
 }

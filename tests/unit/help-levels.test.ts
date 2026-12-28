@@ -113,14 +113,16 @@ describe("help levels (#1194)", () => {
 					c.name,
 					...c.aliases,
 				]);
-				if (verb === "cluster-api" || verb === "hub") continue;
+				if (verb === "cluster-api" || verb === "hub" || verb === "console")
+					continue;
 				assert.ok(
 					names.includes(resource),
 					`'${verb} ${resource}' listed under '${verb}'`,
 				);
 			}
 			for (const child of verbLevel?.children ?? []) {
-				if (verb === "cluster-api" || verb === "hub") break;
+				if (verb === "cluster-api" || verb === "hub" || verb === "console")
+					break;
 				assert.ok(
 					seen.has(`${verb} ${child.name}`),
 					`'${verb} ${child.name}' reachable`,
@@ -185,7 +187,13 @@ describe("help levels (#1194)", () => {
 		for (const [key, current] of seen) {
 			// The root has its own budget; the generated API namespaces'
 			// top levels list every operation today, and are scoped by #1192.
-			if (key === "" || key === "cluster-api" || key === "hub") continue;
+			if (
+				key === "" ||
+				key === "cluster-api" ||
+				key === "hub" ||
+				key === "console"
+			)
+				continue;
 			const size = Buffer.byteLength(JSON.stringify(current));
 			assert.ok(size <= 12_000, `'${key}' JSON help is ${size} bytes`);
 		}
@@ -207,7 +215,7 @@ describe("help levels (#1194)", () => {
 	test("catalog lists built-ins, cluster-api and hub", () => {
 		const catalog = buildCatalog();
 		const names = catalog.namespaces.map((n) => n.name);
-		for (const name of ["built-in", "cluster-api", "hub"]) {
+		for (const name of ["built-in", "cluster-api", "hub", "console"]) {
 			assert.ok(names.includes(name), name);
 		}
 		const narrowed = buildCatalog({ namespace: "built-in", resource: "pi" });
@@ -230,6 +238,25 @@ describe("help levels (#1194)", () => {
 		const resources = completeTokens(["search"], "");
 		assert.strictEqual(resources.position, "resource");
 		assert.ok(resources.candidates.some((c) => c.value === "pi"));
+	});
+
+	test("completion query: --version / -v take a value only after the verb (#1576)", () => {
+		for (const option of ["--version", "-v"]) {
+			// Before the verb: boolean, so the next word is the verb.
+			const verb = completeLine(`c8ctl ${option} `);
+			assert.strictEqual(verb.position, "verb");
+			const resource = completeLine(`c8ctl ${option} get `);
+			assert.strictEqual(resource.position, "resource");
+			assert.ok(resource.candidates.some((c) => c.value === "pi"));
+			// After the verb: the definition version, then the resource slot.
+			assert.strictEqual(
+				completeLine(`c8ctl get ${option} `).position,
+				"value",
+			);
+			const after = completeLine(`c8ctl get ${option} 3 `);
+			assert.strictEqual(after.position, "resource");
+			assert.ok(after.candidates.some((c) => c.value === "pi"));
+		}
 	});
 
 	test("empty cursor offers flags alongside positionals", () => {

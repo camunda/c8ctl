@@ -49,6 +49,8 @@ import {
 	type ProfileExtensionAuth,
 	type ProfileExtensionEndpoint,
 	parseHeaderFlags,
+	redactRequestUrl,
+	redactText,
 	resolveTarget,
 	saveProfiles,
 	throwIfCancelled,
@@ -66,18 +68,14 @@ import {
 	rawRequest,
 	rawRequestPreview,
 	rawResponse,
-	redactUrl,
-	redactUrls,
 } from "./raw-request.ts";
 
 /**
- * A URL as it may appear in a message: terminal-safe, then redacted. Strip
- * control sequences first: `redactUrl` parses with the WHATWG parser, which
- * percent-encodes ESC (`%1B`), after which a sequence's payload can no longer
- * be recognised and removed.
+ * A URL as it may appear in a message: terminal control sequences stripped,
+ * then redacted (`redactRequestUrl` strips them before it parses).
  */
 function shownUrl(url: string): string {
-	return redactUrl(sanitizeTerminalText(url));
+	return redactRequestUrl(url);
 }
 
 /** `^[a-z][a-z0-9-]{0,31}$`. */
@@ -327,6 +325,37 @@ function readSnapshot(root: string, name: string): InstalledExtension {
 		throw new Error("operations.json is malformed");
 	}
 	return { manifest, operations: ops.map(withSafeCli) };
+}
+
+/**
+ * An extension whose cached operations differ from those its cached
+ * `spec.json` gives now (e.g. a cache from before operator-audience
+ * operations were always kept), with the operations rebuilt; undefined when
+ * they match or the spec cannot be read.
+ */
+async function withAllOperations(
+	root: string,
+	extension: InstalledExtension,
+): Promise<{ extension: InstalledExtension; specJson: string } | undefined> {
+	const gen = generationDir(root, extension.manifest.name);
+	let specJson: string;
+	let cached: unknown;
+	try {
+		specJson = readFileSync(join(gen, "spec.json"), "utf8");
+		cached = readJson(join(gen, "operations.json"));
+	} catch {
+		return undefined;
+	}
+	let operations: ApiSpecOperation[];
+	try {
+		operations = await specOperations(await parseSpecDocument(specJson), {
+			operator: true,
+		});
+	} catch {
+		return undefined;
+	}
+	if (JSON.stringify(operations) === JSON.stringify(cached)) return undefined;
+	return { extension: { manifest: extension.manifest, operations }, specJson };
 }
 
 function isMissingFile(error: unknown): boolean {
@@ -697,9 +726,9 @@ async function build(
 	fetched: Fetched & { bytes: Uint8Array },
 ): Promise<{ extension: InstalledExtension; specJson: string }> {
 	const doc = await parseSpecDocument(new TextDecoder().decode(fetched.bytes));
-	const operations = await specOperations(doc, {
-		...(base.operator && { operator: true }),
-	});
+	// Operator-audience operations are always cached: the command layer
+	// hides and refuses them unless an invocation passes `--operator`.
+	const operations = await specOperations(doc, { operator: true });
 	const info = isRecord(doc.info) ? doc.info : undefined;
 	const title = typeof info?.title === "string" ? info.title.trim() : undefined;
 	const apiTitle = title || undefined;
@@ -742,7 +771,10 @@ export interface AddExtensionInput {
 	 * none (no auth).
 	 */
 	profile?: string;
-	/** Include operator-audience operations. */
+	/**
+	 * Deprecated, no effect: operator-audience operations are always cached
+	 * and each invocation opts in with `--operator`. Kept in the manifest.
+	 */
 	operator?: boolean;
 	/** Replace an installed extension of the same name. */
 	replace?: boolean;
@@ -932,7 +964,7 @@ export async function listExtensions(
 					throw error;
 				}
 				summary.status = "error";
-				summary.checkError = redactUrls(
+				summary.checkError = redactText(
 					error instanceof Error ? error.message : String(error),
 				);
 			}
@@ -970,6 +1002,14 @@ export async function updateExtension(
 		const m = extension.manifest;
 		const { changed, fetched } = await checkSpec(extension, input.profile, ctx);
 		if (!changed || !fetched.bytes) {
+			// A cache built before operator operations were always cached
+			// lacks their commands; rebuild them from the cached spec.
+			const migrated = await withAllOperations(root, extension);
+			if (migrated) {
+				throwIfCancelled(ctx);
+				commit(root, migrated.extension, migrated.specJson);
+				return { ...summarize(migrated.extension), updated: true };
+			}
 			return { ...summarize(extension), updated: false };
 		}
 		const { extension: next, specJson } = await build(
@@ -1436,7 +1476,7 @@ function describeEndpoint(
 	} catch (error) {
 		return {
 			...(profile !== undefined && { effectiveProfile: profile }),
-			endpointError: redactUrls(
+			endpointError: redactText(
 				error instanceof Error ? error.message : String(error),
 			),
 		};

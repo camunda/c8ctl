@@ -19,10 +19,11 @@ import {
 	isC8ctlError,
 	isRecord,
 	normalizeToError,
-	redactSecretText,
+	redactText,
 	resolveClusterConfig,
 	resolveTenantId,
 	SilentError,
+	sanitizeTerminalText,
 } from "../../core/index.ts";
 import {
 	type DeployFile,
@@ -38,6 +39,10 @@ import {
 	type ProjectMarkerCache,
 	planDeployPaths as planDeployPathsOp,
 } from "../../utils/index.ts";
+import {
+	DEPLOY_OUTCOME_CHECK,
+	outcomeUnknownHints,
+} from "./outcome-unknown.ts";
 
 export {
 	type DeployPathPlan,
@@ -52,7 +57,9 @@ export function logMessage(message: string): void {
 	if (getLogger().mode === "json") {
 		console.error(JSON.stringify({ type: "message", message }));
 	} else {
-		console.error(message);
+		// Messages name project files and folders: never print their control
+		// sequences to the terminal
+		console.error(sanitizeTerminalText(message));
 	}
 }
 
@@ -166,8 +173,21 @@ const REQUEST_ERROR_CODES: ReadonlySet<C8ctlErrorCode> = new Set([
 	"payload-too-large",
 	"not-found",
 	"deployment-rejected",
+	"outcome-unknown",
 	"unknown",
 ]);
+
+/** The `operationId` and `attempts` of an `outcome-unknown` error. */
+function outcomeDetailsOf(
+	details: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+	return {
+		...(details?.operationId !== undefined
+			? { operationId: details.operationId }
+			: {}),
+		...(details?.attempts !== undefined ? { attempts: details.attempts } : {}),
+	};
+}
 
 /** What the error hints need to know about a file that was sent. */
 interface AttemptedResource {
@@ -234,6 +254,9 @@ export async function deployResources(
 		 *  line, the success confirmation and the deployed-resources table).
 		 *  Failures still render in full. */
 		quiet?: boolean;
+		/** Return false to drop a notice the caller already showed (watch
+		 *  shows each skipped-folder warning once per session). */
+		filterNotice?: (message: string) => boolean;
 		/** Logger override — defaults to the shared singleton. */
 		logger?: ReturnType<typeof getLogger>;
 		/** Called with path → SHA-256 of the exact contents submitted,
@@ -250,9 +273,14 @@ export async function deployResources(
 
 	const onProgress = (event: C8ctlEvent): void => {
 		if (event.type === "notice") {
+			if (options.filterNotice?.(event.message) === false) return;
 			logMessage(event.message);
 		} else if (event.type === "warning") {
-			logger.warn(event.message);
+			logger.warn(
+				logger.mode === "text"
+					? sanitizeTerminalText(event.message)
+					: event.message,
+			);
 		} else if (event.phase === "resolved") {
 			const skipped = event.data?.skipped;
 			if (!options.suppressSkippedLog && isSkipped(skipped)) {
@@ -323,6 +351,7 @@ export async function deployResources(
 		logger.success(
 			"Deployment successful",
 			result.deployment.deploymentKey.toString(),
+			{ dataFollows: true },
 		);
 	}
 
@@ -337,10 +366,14 @@ export async function deployResources(
 		return a.File.localeCompare(b.File);
 	});
 
+	// File names come from the project and IDs from its resources: strip
+	// their control sequences on the terminal; JSON escapes them.
+	const show = (value: string) =>
+		logger.mode === "text" ? sanitizeTerminalText(value) : value;
 	const displayData = rows.map(({ File, Type, ID, Version, Key }) => ({
-		File,
+		File: show(File),
 		Type,
-		ID,
+		ID: typeof ID === "string" ? show(ID) : ID,
 		Version,
 		Key,
 	}));
@@ -501,11 +534,6 @@ function toTableRow(resource: DeployedRow, basePath: string): ResourceRow {
 	};
 }
 
-/** Text safe to print: URLs with credentials are redacted. */
-function redactText(text: string): string {
-	return redactSecretText(text);
-}
-
 /**
  * Format and display deployment errors with actionable guidance
  */
@@ -618,6 +646,9 @@ function handleDeploymentError(
 			? new C8ctlError(classified.code, effectiveTitle, {
 					field: classified.field,
 					problem: classified.problem,
+					...(classified.code === "outcome-unknown"
+						? { details: outcomeDetailsOf(classified.details) }
+						: {}),
 				})
 			: new Error(effectiveTitle),
 	);
@@ -629,7 +660,13 @@ function handleDeploymentError(
 
 	// Provide actionable hints based on error type
 	logMessage("");
-	printDeploymentHints(title, detail, status, resources);
+	const outcomeHints = outcomeUnknownHints(DEPLOY_OUTCOME_CHECK)(classified);
+	if (outcomeHints) {
+		for (const hint of outcomeHints) logMessage(`💡 ${hint}`);
+		logMessage("");
+	} else {
+		printDeploymentHints(title, detail, status, resources);
+	}
 	logMessage("For more details on the error, run with the --verbose flag");
 
 	if (shouldContinue) {

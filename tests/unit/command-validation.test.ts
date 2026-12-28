@@ -9,6 +9,7 @@ import assert from "node:assert";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import {
 	detectUnknownFlags,
+	rejectUnsupportedDateFilter,
 	requireCsvEnum,
 	requireEnum,
 	requireOption,
@@ -188,7 +189,7 @@ describe("requirePositional", () => {
 		assert.ok(errorSpy.some((l) => l.includes("Application is required")));
 	});
 
-	test("prints hint when provided", () => {
+	test("prints hint to stderr when provided", () => {
 		const logSpy: string[] = [];
 		const origLog = console.log;
 		console.log = (...args: unknown[]) => {
@@ -200,7 +201,8 @@ describe("requirePositional", () => {
 			/* expected */
 		}
 		console.log = origLog;
-		assert.ok(logSpy.some((l) => l.includes("Usage: c8 open <app>")));
+		assert.ok(errorSpy.some((l) => l.includes("Usage: c8 open <app>")));
+		assert.ok(!logSpy.some((l) => l.includes("Usage: c8 open <app>")));
 	});
 });
 
@@ -236,7 +238,7 @@ describe("requireOneOf", () => {
 		);
 	});
 
-	test("prints hint when provided", () => {
+	test("prints hint to stderr when provided", () => {
 		const logSpy: string[] = [];
 		const origLog = console.log;
 		console.log = (...args: unknown[]) => {
@@ -248,7 +250,8 @@ describe("requireOneOf", () => {
 			/* expected */
 		}
 		console.log = origLog;
-		assert.ok(logSpy.some((l) => l.includes("Usage: pick a fruit")));
+		assert.ok(errorSpy.some((l) => l.includes("Usage: pick a fruit")));
+		assert.ok(!logSpy.some((l) => l.includes("Usage: pick a fruit")));
 	});
 });
 
@@ -1059,5 +1062,43 @@ describe("detectUnknownFlags — structural coverage", () => {
 				);
 			}
 		}
+	});
+});
+
+// ─── free-text search (`search <text>`) ─────────────────────────────────────
+
+describe("detectUnknownFlags — free-text search bucket", () => {
+	test("accepts --text with no resource", () => {
+		assert.deepStrictEqual(detectUnknownFlags("search", "", { text: "x" }), []);
+	});
+
+	test("rejects an unknown flag with no resource", () => {
+		const unknown = detectUnknownFlags("search", "", { bogusFlag: "x" });
+		assert.ok(unknown.includes("bogusFlag"), `got ${unknown.join(", ")}`);
+	});
+});
+
+describe("rejectUnsupportedDateFilter — free-text search", () => {
+	beforeEach(setup);
+	afterEach(teardown);
+
+	for (const flag of ["between", "dateField"]) {
+		test(`rejects --${flag} for search <text>`, () => {
+			assert.throws(
+				() =>
+					rejectUnsupportedDateFilter("search", "order-123", { [flag]: "x" }),
+				/process\.exit\(1\)/,
+			);
+			assert.ok(
+				errorSpy
+					.join("\n")
+					.includes(`--${flag} is not supported for 'search <text>'`),
+				errorSpy.join("\n"),
+			);
+		});
+	}
+
+	test("passes search <text> without date flags", () => {
+		rejectUnsupportedDateFilter("search", "order-123", { between: false });
 	});
 });

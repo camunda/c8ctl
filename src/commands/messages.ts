@@ -16,6 +16,10 @@ import {
 	publishMessageRequest,
 } from "../services/index.ts";
 import { parseVariablesFlag } from "../utils/index.ts";
+import {
+	outcomeUnknownHints,
+	PUBLISH_MESSAGE_OUTCOME_CHECK,
+} from "./helpers/outcome-unknown.ts";
 
 /**
  * Publish message
@@ -38,6 +42,7 @@ export const publishMessageCommand = defineServiceCommand(
 			kind: "success",
 			message: `Message '${name}' published`,
 		}),
+		errorHints: outcomeUnknownHints(PUBLISH_MESSAGE_OUTCOME_CHECK),
 	},
 );
 

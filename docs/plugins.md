@@ -29,7 +29,13 @@ Generate a new plugin project from a TypeScript template:
 c8 init plugin my-plugin
 ```
 
-This creates a project directory with all necessary files, build configuration, and an `AGENTS.md` guide for autonomous plugin implementation.
+Add `--js` for a JavaScript plugin with no build step (`// @ts-check`):
+
+```bash
+c8 init plugin my-plugin --js
+```
+
+This creates a project directory with all necessary files, build configuration, and an `AGENTS.md` guide for autonomous plugin implementation. The project pins `@camunda8/cli` and `engines.c8ctl` to the c8ctl that created it, and `npm run typecheck` checks your SDK calls against the SDK that c8ctl ships.
 
 ## Install a plugin
 
@@ -47,6 +53,8 @@ c8 load plugin --from file:///path/to/local/plugin
 c8 load plugin --from git://github.com/user/plugin.git
 ```
 
+A local path given in place of a name (`c8 load plugin ./my-plugin`) is loaded like `--from file://…`: the plugin is registered under the name in its `package.json`, with the absolute `file://` URL as its source, and a package that is not a c8ctl plugin is refused and removed from the plugin store.
+
 After loading, plugin commands are immediately available.
 
 ## Manage plugins
@@ -61,7 +69,7 @@ Output shows version and sync status for each plugin:
 
 - `✓ Installed` — plugin is in the registry and installed.
 - `⚠ Not installed` — plugin is in the registry but missing from disk (run `sync`).
-- `⚠ Not a c8ctl plugin` — the registered package is on disk but is not a c8ctl plugin (no `c8ctl-plugin.js`/`.ts`, or no `c8ctl` or `c8ctl-plugin` keyword in its `package.json`). `sync` cannot fix it and reports it as failed; remove it with `c8ctl unload plugin <name>`. `load plugin` refuses such a package and does not register it.
+- `⚠ Not a c8ctl plugin` — the registered package is on disk but is not a c8ctl plugin (no `c8ctl-plugin.js` — a `c8ctl-plugin.ts` counts only for a plugin loaded from a directory — or no `c8ctl` or `c8ctl-plugin` keyword in its `package.json`). `sync` cannot fix it and reports it as failed; remove it with `c8ctl unload plugin <name>`. `load plugin` refuses such a package and does not register it.
 - `⚠ Not in registry (limbo)` — plugin is installed in the plugin store and loads, but is not tracked in the registry. `upgrade`, `downgrade` and `sync` adopt it: they register it with its npm package name as source and print `Adopted unregistered plugin <name> into the registry`. A limbo plugin that the store installed from a file, tarball, URL or git source (its spec in `<dataDir>/plugins/package.json`) is not adopted, so it is never replaced by an npm package of the same name; register it again by running `c8ctl unload plugin <name> --force` first (the store guard blocks `load --from` while the unregistered plugin is in the store), then `c8ctl load plugin --from <source>`.
 
 #### Store guard
@@ -154,6 +162,8 @@ To resolve a genuine incompatibility, either upgrade the CLI (`npm install -g @c
 
 A plugin is a regular Node.js module with a `c8ctl-plugin.js` (or `c8ctl-plugin.ts`) file in the root directory. The file must export a `commands` object and optionally a `metadata` object.
 
+A `c8ctl-plugin.ts` manifest works only for a plugin loaded from a directory (`c8ctl load plugin --from file:///path/to/dir`), which the plugin store links to rather than copies. A plugin installed from npm, a tarball, a URL or git is copied into the store's `node_modules`, where Node.js does not strip TypeScript types, so it must ship a `c8ctl-plugin.js`: `load plugin` refuses a package that has only a `c8ctl-plugin.ts` there, and `list plugins` shows it as `⚠ Not a c8ctl plugin`.
+
 ### Minimal example
 
 ```typescript
@@ -206,7 +216,7 @@ At runtime, the CLI injects a global object via `globalThis.c8ctl` that plugins 
 
 `logger.info(message)` formats messages for the current output mode: plain text on stdout in text mode, or `{"status":"info","message":"..."}` on stderr in JSON mode. For a message that is the command's primary result, use `logger.info(message, { stream: "stdout" })`. Use `{ stream: "stderr" }` to keep a diagnostic on stderr in either mode. The override affects only that call, preserves formatting, and does not apply `--fields` filtering.
 
-With `--quiet`, `logger.info` and `logger.success` print nothing, except that `logger.success(message, key)` still prints the key (bare on stdout in text mode; JSON mode keeps the record). Pass `{ essential: true }` to `logger.info` when the message is the command's answer or explains a warning or error, so it still prints. Data written with `logger.output`, `logger.json` or `logger.table`, warnings and errors are never hidden.
+With `--quiet`, `logger.info` and `logger.success` print nothing, except that `logger.success(message, key)` still prints the key (bare on stdout in text mode; JSON mode keeps the record). In JSON mode, a record with a key goes to stdout and one without a key to stderr. If your command also prints its result with `logger.json` or `logger.table`, call `logger.success(message, key, { dataFollows: true })`: the record then goes to stderr in JSON mode, and stdout stays one JSON document. Pass `{ essential: true }` to `logger.info` when the message is the command's answer or explains a warning or error, so it still prints. Data written with `logger.output`, `logger.json` or `logger.table`, warnings and errors are never hidden.
 
 `logger.output(content)` writes raw content to stdout without formatting it, while `logger.json(data)` writes structured data with `--fields` filtering.
 
@@ -267,6 +277,35 @@ export const commands = {
 };
 ```
 
+### Receive jobs over Falcon (Nano push transport)
+
+The client from `createClient()` can stream jobs over Falcon, the WebSocket push transport of [Nano](https://github.com/jwulf/nano-sdk-js) servers, with any profile, including Basic auth and profiles with custom headers (they are sent on the Falcon connection as on REST requests). Falcon is off unless you select it:
+
+| Variable | Meaning |
+| --- | --- |
+| `CAMUNDA_WORKER_TRANSPORT` | `rest` (default), `auto` (Falcon when the server advertises it, else REST) or `falcon` (always Falcon) |
+| `CAMUNDA_FALCON_CONNECT_TIMEOUT_MS` | Bound on one connect + handshake attempt (default `30000`) |
+
+Set them in the environment before the client is created (don't pass `config` in `sdkConfig`: it replaces the profile's connection settings instead of extending them):
+
+```typescript
+process.env.CAMUNDA_WORKER_TRANSPORT ??= "auto";
+const client = c8ctl.createClient();
+const worker = client.createJobWorker({ jobType: "my-job", /* … */ });
+// worker.transport: 'pending', then 'rest' or 'falcon'
+
+// Or schedule capacity across job types yourself:
+const stream = await client.openJobStream();
+if (stream.transport === "unavailable") {
+  // no Falcon: fall back to your own activateJobs loop
+}
+```
+
+A profile's client ignores every `CAMUNDA_*` variable of the shell except `CAMUNDA_SDK_LOG_LEVEL`, `CAMUNDA_WORKER_TRANSPORT` and `CAMUNDA_FALCON_CONNECT_TIMEOUT_MS`. Two SDK settings make the SDK skip Falcon:
+
+- **Response validation.** c8ctl leaves `CAMUNDA_SDK_VALIDATION` at the SDK default (`none`), and a profile's client never reads it from the shell. Don't pass a `res:` mode other than `none` in `sdkConfig` for a client that streams jobs.
+- **Custom TLS without `ws`.** c8ctl does not ship the optional `ws` package. Under a connection from `CAMUNDA_*` env vars with mTLS or a custom CA, Falcon needs `ws` installed (`npm install ws` next to c8ctl); otherwise workers use REST (`auto`) or fail to start (`falcon`).
+
 ## Help integration
 
 When plugins export a `metadata.commands` object with descriptions, those commands appear in the `c8 help` output under a **Plugin Commands** section:
@@ -285,6 +324,21 @@ Plugin Commands:
 ```
 
 Plugins without a `metadata` export still work — their commands appear in the help output without descriptions.
+
+### Context-dependent commands
+
+To answer `c8ctl help` and `c8ctl completion <shell>` quickly, c8ctl caches the commands every plugin exported in a plugin command manifest and reuses it until c8ctl, the installed plugins, the profile and tenant names or the `CAMUNDA_*`/`ZEEBE_*` environment variables change. It does not watch a profile's stored settings or the working directory.
+
+If your plugin builds its command set from such context (for example, from a profile's settings or from files in the current directory), declare it in your metadata:
+
+```typescript
+export const metadata = {
+  dynamicCommands: true,
+  commands: { /* ... */ },
+};
+```
+
+Help and completion then load your plugin on every run instead of listing it from the cache; the other plugins stay cached. Keep loading such a plugin fast, as it now runs for every help and completion request.
 
 ## Command precedence
 
