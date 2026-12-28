@@ -276,6 +276,7 @@ export function migrateWithUpdatePaths({
 		facts: { ...emptyFacts(), moved, after },
 		usedRecipe: true,
 		refusal: null,
+		defaultsFollowTemplate: true,
 	});
 	if (report.skipped.unchecked.length > 0) {
 		throw unknownOutcome(

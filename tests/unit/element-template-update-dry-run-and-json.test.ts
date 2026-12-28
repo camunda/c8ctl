@@ -223,6 +223,7 @@ test("--json prints one document with dryRun, command, results and summary", asy
 		"dryRun",
 		"results",
 		"summary",
+		"warnings",
 	]);
 	assert.strictEqual(json.dryRun, true);
 	assert.strictEqual(json.command, "element-template update");

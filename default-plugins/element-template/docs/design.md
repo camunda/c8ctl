@@ -204,8 +204,8 @@ that moved.
   `--allow-lossy`.
 - **Update paths first.** When the target declares `updatePaths`, the
   migration is one `applyTemplate` call in the template engine, which owns
-  their semantics; c8ctl does not interpret them. It diffs the element before
-  and after for the report and the loss gate, counting a value as moved when
+  their semantics and writes every value. c8ctl follows the paths only to
+  describe the result: it diffs the element before and after for the report and the loss gate, counting a value as moved when
   the paths' hints connect its old field to a populated new one, and fails the element when it
   cannot establish the outcome (unavailable source, unread values, a different
   resulting template), regardless of `--allow-lossy`. One rule set is used:

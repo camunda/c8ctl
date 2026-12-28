@@ -57,7 +57,7 @@ import {
 } from "../migration/update-paths.ts";
 import {
 	type MigrationRedactionContext,
-	type RecipeOrigin,
+	type MigrationSource,
 	redactMigrationDiagnostic,
 	renderLegend,
 	renderReportText,
@@ -517,9 +517,12 @@ async function runMigrateInternal(
 		);
 	}
 	const maps = parsed.maps.map(parseMapArg);
-	// JSON mode keeps stderr for errors.
+	// JSON mode keeps stderr for errors, so the document carries the warnings.
+	const warnings: string[] = [];
 	const deprecate = (legacyInput: string) => {
-		if (!json) logger.warn(LEGACY_DEPRECATION(legacyInput));
+		const warning = LEGACY_DEPRECATION(legacyInput);
+		if (json) warnings.push(warning);
+		else logger.warn(warning);
 	};
 	if (parsed.recipePath) deprecate("--recipe");
 	if (maps.length > 0) deprecate("--map");
@@ -744,7 +747,7 @@ async function runMigrateInternal(
 			`Template '${target.id}' is not compatible with Camunda ${engineVersion}.`,
 		);
 	}
-	const recipeSource: RecipeOrigin = recipe
+	const migrationSource: MigrationSource = recipe
 		? "file"
 		: usesUpdatePaths
 			? "updatePaths"
@@ -753,9 +756,9 @@ async function runMigrateInternal(
 				: "none";
 	// Upgrade rungs can use the source lineage's embedded recipe.
 	const sourceLineageRecipe = (report: MigrationReport) =>
-		recipeSource === "none" && report.usedRecipe;
-	const originOf = (report: MigrationReport): RecipeOrigin =>
-		sourceLineageRecipe(report) ? "embedded" : recipeSource;
+		migrationSource === "none" && report.usedRecipe;
+	const originOf = (report: MigrationReport): MigrationSource =>
+		sourceLineageRecipe(report) ? "embedded" : migrationSource;
 	const ownerOf = (report: MigrationReport) =>
 		sourceLineageRecipe(report) ? templateId : target.id;
 
@@ -964,6 +967,7 @@ async function runMigrateInternal(
 			}),
 			summary,
 			deprecation,
+			warnings: warnings.map((w) => redactMigrationDiagnostic(w, redaction)),
 		});
 	} else {
 		const stream = writesXmlToStdout ? process.stderr : process.stdout;

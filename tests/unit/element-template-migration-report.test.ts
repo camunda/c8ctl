@@ -1240,6 +1240,54 @@ describe("buildReport: loss tracking across replacements, skipped mappings and F
 		assert.strictEqual(r.lossless, true);
 	});
 
+	for (const [name, properties, stored, lost] of [
+		["the source default", [{ value: "azure" }], "azure", false],
+		[
+			"the source default in its stored FEEL form",
+			[{ type: "Number", value: 5 }],
+			"=5",
+			false,
+		],
+		["a value the user set", [{ value: "azure" }], "custom", true],
+		[
+			"an expression that only resembles the default",
+			[{ value: "azure" }],
+			"=azure",
+			true,
+		],
+		[
+			"the default of only one conditional duplicate",
+			[{ value: "azure" }, { value: "bedrock" }],
+			"azure",
+			true,
+		],
+	] as const) {
+		test(`replacing ${name} is ${lost ? "a loss" : "a change, not a loss"}`, () => {
+			const r = buildReport({
+				fromTemplate: {
+					...oldTemplate,
+					properties: properties.map((p) => ({
+						type: "String",
+						...p,
+						binding: { type: "zeebe:input", name: "provider" },
+					})),
+				},
+				toTemplate: newTemplate,
+				before: [value("provider", stored)],
+				after: [value("provider", "openai")],
+				facts: facts(),
+				usedRecipe: true,
+				refusal: null,
+				defaultsFollowTemplate: true,
+			});
+			assert.deepStrictEqual(
+				r.changed.map((c) => [c.key, Boolean(c.replaced)]),
+				[["provider", lost]],
+			);
+			assert.strictEqual(r.lossless, !lost);
+		});
+	}
+
 	test("a value lost in FEEL form in an implicit step and then replaced counts once", () => {
 		const r = buildReport({
 			fromTemplate: oldTemplate,

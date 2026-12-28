@@ -25,7 +25,7 @@ export interface RenderOptions {
 	elementId: string;
 	elementName?: string;
 	color: boolean;
-	recipe: RecipeOrigin;
+	recipe: MigrationSource;
 	/** The `--recipe` argument, as given; shown when `recipe` is `file`. */
 	recipePath?: string;
 	/** The template carrying an `embedded` recipe; defaults to the target. */
@@ -325,8 +325,8 @@ function sourceText(source: ValueSource): string {
 			return "set by recipe";
 		case "map":
 			return "--map";
-		case "updatePaths":
-			return "set by updatePaths";
+		case "updatePath":
+			return "set by update path";
 		case "default":
 			return "template default";
 		case "fixed":
@@ -691,7 +691,8 @@ export function renderLegend(color: boolean): string {
 	].join("  ");
 }
 
-export type RecipeOrigin = "file" | "embedded" | "updatePaths" | "none";
+/** The rule set a migration ran with; `file` and `embedded` are legacy recipes. */
+export type MigrationSource = "file" | "embedded" | "updatePaths" | "none";
 
 /** The report as plain data for `--json`. */
 export function reportToJson(
@@ -708,7 +709,7 @@ export function reportToJson(
 	}: {
 		elementId: string;
 		elementName?: string;
-		recipe: RecipeOrigin;
+		recipe: MigrationSource;
 		/** The `--recipe` argument, as given; reported when `recipe` is `file`. */
 		recipePath?: string;
 		/** The template carrying an `embedded` recipe; defaults to the target. */

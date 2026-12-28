@@ -14,7 +14,11 @@ import {
 	sameTarget,
 } from "./binding.ts";
 import type { ElementValue } from "./element-values.ts";
-import type { MovedFact, PlanFacts } from "./plan.ts";
+import {
+	type MovedFact,
+	normalizeDestinationValue,
+	type PlanFacts,
+} from "./plan.ts";
 import type { Note } from "./recipe.ts";
 import type {
 	MigrationTemplate,
@@ -52,8 +56,7 @@ export interface Field {
  * reported yet, because Hidden values are left out of the report. A source
  * value that a Hidden property replaced is reported as dropped instead.
  */
-export type ValueSource =
-	"recipe" | "map" | "updatePaths" | "default" | "fixed";
+export type ValueSource = "recipe" | "map" | "updatePath" | "default" | "fixed";
 
 export interface TemplateRef {
 	id: string;
@@ -77,7 +80,7 @@ export interface MovedItem {
 	valueName?: string;
 	/** Set when the value was rewritten on the way, or differs after the move. */
 	valueChange?: ValueChange;
-	source: "recipe" | "map" | "updatePaths";
+	source: "recipe" | "map" | "updatePath";
 }
 
 /** A step of the migration plan, in application order. */
@@ -397,6 +400,30 @@ export function hiddenIn(
 	);
 }
 
+/**
+ * Whether the value is the template's own default for its field, as the
+ * Modeler stores it. Conditional duplicates must all agree, which leans toward
+ * reporting a loss.
+ */
+function isDefaultOf(template: MigrationTemplate, v: ElementValue): boolean {
+	const properties = findPropertiesByTarget(
+		template.properties,
+		v.key,
+		v.bindingType,
+	);
+	return (
+		properties.length > 0 &&
+		properties.every((property) => {
+			if (property.value === undefined || property.value === null) return false;
+			const value = String(property.value);
+			return (
+				v.value === value ||
+				v.value === normalizeDestinationValue(property, value)
+			);
+		})
+	);
+}
+
 function withNames(
 	template: MigrationTemplate | undefined,
 	field: Field,
@@ -418,6 +445,7 @@ export function buildReport({
 	steps = [],
 	lostInImplicitSteps = [],
 	implicitTemplates = [],
+	defaultsFollowTemplate = false,
 }: {
 	/** The template the element was on; a stub with no properties when it is not available. */
 	fromTemplate: MigrationTemplate;
@@ -434,6 +462,12 @@ export function buildReport({
 	lostInImplicitSteps?: ElementValue[];
 	/** Templates of the implicit steps, checked for unread bindings they do not keep. */
 	implicitTemplates?: MigrationTemplate[];
+	/**
+	 * The migration replaces an untouched source default with the target's, as
+	 * the library does for `updatePaths`. A recipe carries it over instead, so
+	 * losing one there is a loss.
+	 */
+	defaultsFollowTemplate?: boolean;
 }): MigrationReport {
 	const survivingMoves = facts.moved.filter((m) => {
 		const source = find(before, m.from.key, m.from.bindingType);
@@ -480,7 +514,7 @@ export function buildReport({
 			to,
 			value: toValue,
 			...withNames(toTemplate, to, toValue),
-			source: m.map ? "map" : m.updatePath ? "updatePaths" : "recipe",
+			source: m.map ? "map" : m.updatePath ? "updatePath" : "recipe",
 		};
 		if ((m.transformed || fromValue !== toValue) && fromValue !== undefined) {
 			item.valueChange = {
@@ -625,6 +659,7 @@ export function buildReport({
 			c.valueChange.to !== `=${prior.value}` &&
 			!claimedFrom(prior) &&
 			!hiddenIn(fromTemplate, prior, "every") &&
+			!(defaultsFollowTemplate && isDefaultOf(fromTemplate, prior)) &&
 			// Already reported as dropped (e.g. an intermediate Hidden reset),
 			// possibly in the FEEL form an earlier step stored it in: one lost
 			// value, counted once.

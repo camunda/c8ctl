@@ -144,10 +144,6 @@ c8ctl element-template update io.camunda.connectors.HttpJson.v2 Task_1 process.b
 c8ctl element-template update io.camunda.connectors.agenticai.aiagent.v1 process.bpmn \
   --to io.camunda.connectors.agenticai.ai-agent-task.v2 --in-place
 
-# Deprecated: a legacy recipe from a file, or a single value moved by hand
-c8ctl element-template update old.id process.bpmn --to new.json --recipe recipe.json -i
-c8ctl element-template update old.id process.bpmn --to new.json --map maxTokens=limit -i
-
 # The report as data (needs --in-place or --dry-run, because stdout carries the BPMN otherwise)
 c8ctl element-template update old.id process.bpmn --dry-run --json
 ```
@@ -178,7 +174,7 @@ c8ctl element-template update old.id process.bpmn --dry-run --json
 - All selected elements migrate in memory and the file is written once, only if
   every element succeeds. A dry run exits 1 when an element would fail to migrate or the write would
   need `--allow-lossy`. It does not serialize the BPMN. JSON output is one document:
-  `{dryRun, command, results, summary, deprecation}`.
+  `{dryRun, command, results, summary, deprecation, warnings}`.
 - Each JSON result carries `elementId` and, when the element has a name,
   `elementName`. An updated result carries `recipe` (`source` is
   `updatePaths`, `embedded`, `file` or `none`; with `path` for a
@@ -186,11 +182,12 @@ c8ctl element-template update old.id process.bpmn --dry-run --json
   `changed`, `dropped` and `kept`. Fields use template IDs: `group` is the group
   ID, `groupLabel` its label, `propertyId` the property `id`. `moved` and
   `added` items carry the stored `value`; `moved`, `added` and `changed` items
-  carry `source`: `updatePaths`, `recipe`, `map` or `default` (target template default).
+  carry `source`: `updatePath`, `recipe`, `map` or `default` (target template default).
   `kept` lists unchanged values without their values. Items follow the group
   and property order of the target template; `dropped` follows the source
   template. `deprecation` is `{templateId, successors}` for a deprecated
-  selected template, else `null`. A failed result carries `hint` when a next
+  selected template, else `null`. `warnings` lists the deprecation warnings that
+  text mode prints, and is empty when there are none. A failed result carries `hint` when a next
   step exists.
 - Without `--in-place` the BPMN goes to stdout and the report to stderr.
 - Lossy in-place writes and refused embedded-recipe fallbacks require `--allow-lossy`.
@@ -247,25 +244,28 @@ A template declares how older templates map onto it in `updatePaths`. When the
 target declares them, `update` hands the whole migration to the template engine
 (`bpmn-js-element-templates`) in one operation: it moves values between
 bindings, rewrites them with `values` and fills in defaults, across a change of
-template as well as a version bump. c8ctl does not interpret the paths itself.
-It compares the element before and after, reports each moved, added, changed,
-dropped and kept value as usual, and applies the same safeguards: itemized
-losses need `--allow-lossy`. An outcome c8ctl cannot establish, such as a
+template as well as a version bump. The template engine alone writes the values;
+c8ctl compares the element before and after and follows the paths' hints to
+report each value as moved, added, changed, dropped or kept. The same safeguards
+apply: itemized losses need `--allow-lossy`. A value that is still the old
+template's default and becomes the new template's default is reported as changed,
+not lost. An outcome c8ctl cannot establish, such as a
 source template that is not available, a value it cannot read or an unexpected
 resulting template, fails the element and nothing is written, even with
-`--allow-lossy`. Templates that switch to `updatePaths` need this c8ctl version;
-the commands stay the same.
+`--allow-lossy`. c8ctl versions without `updatePaths` support ignore the paths,
+so upgrade c8ctl before you update to a template that declares them; the commands
+stay the same.
+
+### Migration recipes (deprecated)
+
+`metadata.migratesFrom`, `--recipe` and `--map` are deprecated and will be
+removed. Each use prints a warning, or adds it to `warnings` with `--json`. Until
+then they keep working as described here.
 
 `update` uses one rule set per run, never a merge: an explicit `--recipe`
 first, then the target's `updatePaths`, then a legacy `metadata.migratesFrom`
 only when the target has no `updatePaths`. The text report names it on the
 `migration:` or `recipe:` line, and JSON in `recipe.source`.
-
-### Migration recipes (deprecated)
-
-`metadata.migratesFrom`, `--recipe` and `--map` are deprecated and will be
-removed; each use prints a warning, except with `--json`. Until
-then they keep working as described here.
 
 A recipe describes how values of older templates map onto the template that
 carries it. It lives in the target template as `metadata.migratesFrom`, or in

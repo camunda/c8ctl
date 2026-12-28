@@ -338,19 +338,7 @@ export const metadata = {
 					command:
 						"c8ctl element-template update io.camunda.connectors.agenticai.aiagent.v1 process.bpmn --to io.camunda.connectors.agenticai.ai-agent-task.v2 --in-place",
 					description:
-						"Move all elements to another template; its embedded recipe moves renamed values",
-				},
-				{
-					command:
-						"c8ctl element-template update old.id process.bpmn --to new-template.json --recipe recipe.json --in-place",
-					description:
-						"Migrate with a recipe from a file instead of the one embedded in the template",
-				},
-				{
-					command:
-						"c8ctl element-template update old.id process.bpmn --to new-template.json --map maxTokens=limit --in-place",
-					description:
-						"Move a value to a key the target binds differently; each element keeps its own value",
+						"Move all elements to another template; its updatePaths move renamed values",
 				},
 				{
 					command:

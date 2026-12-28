@@ -139,7 +139,7 @@ test("moves and transforms values to another template in one updatePaths operati
 	assert.match(task, /source="2000" target="model.maxTokens"/);
 	assert.doesNotMatch(task, /target="provider"/);
 	assert.match(result.stdout, /migration: updatePaths in io.example.foundry/);
-	assert.match(result.stdout, /set by updatePaths/);
+	assert.match(result.stdout, /set by update path/);
 	assert.doesNotMatch(result.stderr, /is deprecated/);
 });
 
@@ -162,9 +162,10 @@ test("--json reports updatePaths as the selected source", async () => {
 	assert.strictEqual(r.recipe.source, "updatePaths");
 	assert.strictEqual(r.recipe.owner, "io.example.foundry");
 	assert.strictEqual(r.lossless, true);
+	assert.deepStrictEqual(out.warnings, []);
 	assert.ok(r.report.moved.length > 0);
 	assert.ok(
-		r.report.moved.every((m: { source: string }) => m.source === "updatePaths"),
+		r.report.moved.every((m: { source: string }) => m.source === "updatePath"),
 	);
 	assert.strictEqual(result.stderr, "");
 });
@@ -250,6 +251,38 @@ test("hints of a path that does not apply to the source do not hide a loss", asy
 	assert.match(blocked.stderr, /--allow-lossy/);
 	assert.match(blocked.stderr, /dropped \(provider\)/);
 	assert.strictEqual(readFileSync(copy, "utf-8"), content);
+});
+
+test("an untouched default the new template changes is a change, not a loss", async () => {
+	// Nothing maps provider, so the library replaces the old default.
+	const newDefault = {
+		...V2_PATHS,
+		properties: V2_PATHS.properties.map((p) =>
+			"binding" in p && "name" in p.binding && p.binding.name === "provider"
+				? { ...p, value: "openai" }
+				: p,
+		),
+	};
+	const { copy } = copyOf(ws.versionedBpmn, "new-default.bpmn");
+	const args = ["update", V1.id, TASK, copy];
+	const dataDir = dataDirWithCache([V1, newDefault]);
+	const preview = await run(dataDir, ...args, "--dry-run", "--json");
+	assert.strictEqual(preview.status, 0, preview.stdout + preview.stderr);
+	const [r] = JSON.parse(preview.stdout).results;
+	assert.strictEqual(r.lossless, true);
+	assert.strictEqual(r.requiresAuthorization, false);
+	const change = r.report.changed.find(
+		(c: { key: string }) => c.key === "provider",
+	);
+	assert.deepStrictEqual(change.valueChange, { from: "azure", to: "openai" });
+	assert.strictEqual(change.replaced, undefined);
+
+	const written = await run(dataDir, ...args, "--in-place");
+	assert.strictEqual(written.status, 0, written.stderr);
+	assert.match(
+		readFileSync(copy, "utf-8"),
+		/source="openai" target="provider"/,
+	);
 });
 
 test("a hint binding c8ctl cannot read is an unknown outcome", async () => {
@@ -439,6 +472,11 @@ test("--json keeps stderr empty for a legacy recipe", async () => {
 	const out = JSON.parse(result.stdout);
 	assert.strictEqual(result.status, 0, JSON.stringify(out.results[0]));
 	assert.strictEqual(out.results[0].recipe.source, "embedded");
+	assert.strictEqual(out.warnings.length, 1);
+	assert.match(
+		out.warnings[0],
+		/metadata\.migratesFrom in io\.example\.new is deprecated/,
+	);
 });
 
 test("a version bump follows the target's updatePaths", async () => {
