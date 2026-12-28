@@ -356,6 +356,10 @@ describe("Logger Module", () => {
 				["a known and an unknown field", ["key", "nope"], '{"key":"3"}'],
 				["no matching field", ["processInstanceKey"], whole],
 				["no matching dotted field", ["items.key"], whole],
+				// The record is flat, so a path into one of its fields names nothing.
+				["a dotted path into status", ["status.detail"], whole],
+				["a dotted path into the key", ["key.value"], whole],
+				["a field and a dotted path", ["key", "status.detail"], '{"key":"3"}'],
 				["an empty list", [], whole],
 			];
 			for (const quiet of [false, true]) {

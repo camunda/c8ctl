@@ -392,7 +392,13 @@ export class Logger {
 				this._writeLog(`✓ ${message}`);
 			}
 		} else if (key !== undefined && !dataFollows) {
-			this.json({ status: "success", message, key }, { fields: "preview" });
+			const record = { status: "success", message, key };
+			// The record is flat, so a dotted path (`status.detail`) names none
+			// of its fields.
+			const selected = filterObjectFields(record, c8ctl.fields ?? []);
+			this._writeLog(
+				JSON.stringify(Object.keys(selected).length > 0 ? selected : record),
+			);
 		} else {
 			// JSON.stringify leaves out an undefined `key`.
 			this._writeError(JSON.stringify({ status: "success", message, key }));
@@ -509,10 +515,10 @@ export class Logger {
 
 	/**
 	 * Print `data` as JSON, with `--fields` selecting from it. With
-	 * `options.fields` `"preview"` (a dry-run preview, or the success record
-	 * of a created key), `--fields` selects only when it names a field of
-	 * `data`; fields meant for the response (`items.key`) leave `data` whole
-	 * instead of emptying it.
+	 * `options.fields` `"preview"` (a dry-run preview, which is a request),
+	 * `--fields` selects only when it names a field of the preview; fields
+	 * meant for the response (`items.key`) leave the preview whole instead
+	 * of emptying it.
 	 */
 	json(data: unknown, options: { fields?: "preview" } = {}): void {
 		const fields =
