@@ -29,6 +29,7 @@ import {
 	evaluateExpressionRequest,
 	normalizeExpression,
 } from "../../src/services/expressions.ts";
+import { parseJsonObjectFlag } from "../../src/utils/shared/variables-input.ts";
 
 if (!globalThis.c8ctl) throw new Error("c8ctl runtime not initialised");
 const c8ctl = globalThis.c8ctl;
@@ -43,9 +44,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return value != null && typeof value === "object" && !Array.isArray(value);
 }
 
+// `--variables` is the name the core commands use for the same input.
+const JSON_VARIABLES_FLAGS = ["vars", "variables"] as const;
+
+// `flag` is the name the user typed, so errors can repeat it.
+type JsonVariables = {
+	flag: (typeof JSON_VARIABLES_FLAGS)[number];
+	raw: string;
+};
+
 type ParsedArgs = {
 	engine: Engine;
-	vars: string | undefined;
+	vars: JsonVariables | undefined;
 	varArgs: string[];
 	tenant: string | undefined;
 	positionals: string[];
@@ -110,17 +120,26 @@ function parseArgs(args: string[]): ParsedArgs {
 			continue;
 		}
 
-		if (arg === "--vars" || arg.startsWith("--vars=")) {
-			if (arg === "--vars") {
+		const jsonFlag = JSON_VARIABLES_FLAGS.find(
+			(name) => arg === `--${name}` || arg.startsWith(`--${name}=`),
+		);
+		if (jsonFlag) {
+			if (result.vars && result.vars.flag !== jsonFlag) {
+				result.error = "Use either --variables or --vars, not both";
+				return result;
+			}
+			if (arg === `--${jsonFlag}`) {
 				const next = args[i + 1];
 				if (next === undefined || next.startsWith("-")) {
-					result.error =
-						"--vars requires a JSON object value (e.g. --vars '{\"a\":1}')";
+					result.error = `--${jsonFlag} requires a JSON object value (e.g. --${jsonFlag} '{"a":1}')`;
 					return result;
 				}
-				result.vars = args[++i];
+				result.vars = { flag: jsonFlag, raw: args[++i] };
 			} else {
-				result.vars = arg.slice("--vars=".length);
+				result.vars = {
+					flag: jsonFlag,
+					raw: arg.slice(`--${jsonFlag}=`.length),
+				};
 			}
 			continue;
 		}
@@ -176,32 +195,6 @@ function parseArgs(args: string[]): ParsedArgs {
 	}
 
 	return result;
-}
-
-/**
- * Camunda treats expressions without a leading `=` as static strings
- * (see https://docs.camunda.io/docs/components/concepts/expressions/#expressions-vs-static-values).
- * This CLI is specifically for evaluating FEEL, so we auto-prefix when
- * the user omits it. Whitespace before `=` would still be treated as a
- * static, so we trim first.
- */
-function parseVarsJson(
-	vars: string | undefined,
-): Record<string, unknown> | undefined {
-	if (vars === undefined) {
-		return undefined;
-	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(vars);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`Invalid --vars JSON: ${message}`);
-	}
-	if (!isRecord(parsed)) {
-		throw new Error("--vars must be a JSON object");
-	}
-	return parsed;
 }
 
 /**
@@ -317,15 +310,20 @@ function setNestedValue(
 }
 
 /**
- * Build the final variables context: start from `--vars` (JSON), then
+ * Build the final variables context: start from the JSON variables, then
  * apply each `--var` in order. Conflicts (nesting into a scalar)
  * throw immediately with the offending path.
  */
 function buildVariables(
-	varsJson: string | undefined,
+	vars: JsonVariables | undefined,
 	varArgs: string[],
 ): Record<string, unknown> | undefined {
-	const fromJson = parseVarsJson(varsJson);
+	const fromJson = vars
+		? parseJsonObjectFlag({
+				raw: vars.raw,
+				flag: { name: vars.flag, exampleFile: "vars.json" },
+			})
+		: undefined;
 	if (varArgs.length === 0) {
 		return fromJson;
 	}
@@ -814,7 +812,11 @@ export const commands = {
 			vars: {
 				type: "string",
 				description:
-					"JSON object of variables (use --var for individual values)",
+					"JSON object of variables, or @file.json / @- to read from file/stdin (use --var for individual values)",
+			},
+			variables: {
+				type: "string",
+				description: "Alias for --vars",
 			},
 			var: {
 				type: "string",

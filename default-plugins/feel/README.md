@@ -24,7 +24,7 @@ c8ctl feel evaluate 'a + b' --var a=1 --var b=2
 c8ctl feel evaluate 'camunda.vars.env.API_BASE' --tenant my-tenant
 
 # Compose with other tools — bulk JSON via stdin/file
-c8ctl feel evaluate 'sum(items)' --vars "$(jq -c '{items: .data}' input.json)"
+jq '{items: .data}' input.json | c8ctl feel evaluate 'sum(items)' --vars @-
 
 # Evaluate offline via feelin (no cluster needed)
 c8ctl feel evaluate '1 + 2' --engine local
@@ -116,7 +116,10 @@ Two flags, mix and match:
   segments separated by `.` nest. The value is parsed as JSON
   (`42`, `true`, `null`, `[1,2,3]`, `{"a":1}`); if JSON parsing
   fails the value is taken as a string literal.
-- **`--vars '{...}'`** — bulk-load variables from a JSON object.
+- **`--vars '{...}'`** — bulk-load variables from a JSON object, given
+  inline, as `@file.json`, or as `@-` to read stdin. `--variables` is an
+  alias, matching the flag of `create`, `run` and `complete`; use one or
+  the other.
 
 When both are given, `--vars` is the base and each `--var` applies
 on top. Within `--var`, last write wins.
@@ -147,7 +150,7 @@ c8ctl feel evaluate 'a + b' --vars '{"a": 1, "b": 2}' --var b=99
 # → 100
 
 # Or load --vars from a file
-c8ctl feel evaluate 'sum(items)' --vars "$(cat payload.json)"
+c8ctl feel evaluate 'sum(items)' --vars @payload.json
 ```
 
 ### Conflict detection
