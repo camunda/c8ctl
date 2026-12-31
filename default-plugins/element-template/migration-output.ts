@@ -25,7 +25,7 @@ export interface RenderOptions {
 	elementId: string;
 	elementName?: string;
 	color: boolean;
-	recipe: RecipeOrigin;
+	recipe: MigrationSource;
 	/** The `--recipe` argument, as given; shown when `recipe` is `file`. */
 	recipePath?: string;
 	/** The template carrying an `embedded` recipe; defaults to the target. */
@@ -325,6 +325,8 @@ function sourceText(source: ValueSource): string {
 			return "set by recipe";
 		case "map":
 			return "--map";
+		case "updatePath":
+			return "set by update path";
 		case "default":
 			return "template default";
 		case "fixed":
@@ -520,6 +522,10 @@ export function renderReportText(
 		);
 	} else if (recipe === "embedded") {
 		lines.push(s.dim(`  recipe: embedded in ${recipeOwner ?? report.to.id}`));
+	} else if (recipe === "updatePaths") {
+		lines.push(
+			s.dim(`  migration: updatePaths in ${recipeOwner ?? report.to.id}`),
+		);
 	} else {
 		lines.push(s.dim("  no recipe: values carried over by key"));
 	}
@@ -685,7 +691,8 @@ export function renderLegend(color: boolean): string {
 	].join("  ");
 }
 
-export type RecipeOrigin = "file" | "embedded" | "none";
+/** The rule set a migration ran with; `file` and `embedded` are legacy recipes. */
+export type MigrationSource = "file" | "embedded" | "updatePaths" | "none";
 
 /** The report as plain data for `--json`. */
 export function reportToJson(
@@ -702,7 +709,7 @@ export function reportToJson(
 	}: {
 		elementId: string;
 		elementName?: string;
-		recipe: RecipeOrigin;
+		recipe: MigrationSource;
 		/** The `--recipe` argument, as given; reported when `recipe` is `file`. */
 		recipePath?: string;
 		/** The template carrying an `embedded` recipe; defaults to the target. */
@@ -725,7 +732,9 @@ export function reportToJson(
 		recipe: {
 			source: recipe,
 			...(recipe === "file" && recipePath ? { path: text(recipePath) } : {}),
-			...(recipe === "embedded" ? { owner: recipeOwner ?? report.to.id } : {}),
+			...(recipe === "embedded" || recipe === "updatePaths"
+				? { owner: recipeOwner ?? report.to.id }
+				: {}),
 			used: report.usedRecipe,
 			refusal: report.refusal,
 		},

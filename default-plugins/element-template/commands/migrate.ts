@@ -52,8 +52,12 @@ import {
 } from "../migration/steps.ts";
 import type { MigrationTemplate } from "../migration/types.ts";
 import {
+	hasUpdatePaths,
+	migrateWithUpdatePaths,
+} from "../migration/update-paths.ts";
+import {
 	type MigrationRedactionContext,
-	type RecipeOrigin,
+	type MigrationSource,
 	redactMigrationDiagnostic,
 	renderLegend,
 	renderReportText,
@@ -273,6 +277,12 @@ function createModeler(): ModelerInstance {
 	});
 }
 
+/** A recipe owns the migration: the library must not apply updatePaths too. */
+const withoutUpdatePaths = <T extends { updatePaths?: unknown }>({
+	updatePaths: _,
+	...template
+}: T): Omit<T, "updatePaths"> => template;
+
 interface TemplatePool {
 	/** `findLocalTemplates` for `id`, read once per run. */
 	localOf(id: string): Template[];
@@ -439,6 +449,10 @@ type Outcome = { id: string; name: string | undefined } & (
 	| { status: "failed"; error: string; hint?: string }
 );
 
+/** Legacy migration inputs stay for a transition window after updatePaths support. */
+const LEGACY_DEPRECATION = (input: string) =>
+	`${input} is deprecated and will be removed; templates now declare migrations as updatePaths.`;
+
 const CARRY_OVER_HINT =
 	"Pass --recipe <file> to migrate with a recipe, or --map <from>=<to> to move the value to another binding.";
 
@@ -503,6 +517,15 @@ async function runMigrateInternal(
 		);
 	}
 	const maps = parsed.maps.map(parseMapArg);
+	// JSON mode keeps stderr for errors, so the document carries the warnings.
+	const warnings: string[] = [];
+	const deprecate = (legacyInput: string) => {
+		const warning = LEGACY_DEPRECATION(legacyInput);
+		if (json) warnings.push(warning);
+		else logger.warn(warning);
+	};
+	if (parsed.recipePath) deprecate("--recipe");
+	if (maps.length > 0) deprecate("--map");
 
 	// Under the lock, every BPMN read and write MUST use the locked real path.
 	const bpmnPath = lockedPath ?? bpmnFilePath;
@@ -574,7 +597,16 @@ async function runMigrateInternal(
 	});
 	// Recipe diagnostics can quote values that only the target knows.
 	redaction.templates = [...lineages([templateId, target.id]), target];
-	const targetRecipe = recipe ?? embeddedRecipe(target);
+	// An explicit recipe overrides; otherwise the target's updatePaths own the
+	// migration, and its embedded recipe is read only when it has none. The
+	// rule sets are never merged.
+	const usesUpdatePaths = !recipe && hasUpdatePaths(target);
+	const targetRecipe = usesUpdatePaths
+		? undefined
+		: (recipe ?? embeddedRecipe(target));
+	if (!recipe && targetRecipe) {
+		deprecate(`metadata.migratesFrom in ${target.id}`);
+	}
 	// A hop that needs a newer source version than any local one climbs through the cache.
 	const changes = (targetRecipe?.sources ?? []).filter(
 		(s) => s.kind === "change" && s.sourceTemplateId === templateId,
@@ -643,7 +675,10 @@ async function runMigrateInternal(
 				);
 	let sourceRecipe: Recipe | undefined;
 	try {
-		sourceRecipe = sourceLatest && readEmbeddedRecipe(sourceLatest);
+		sourceRecipe =
+			sourceLatest && !usesUpdatePaths
+				? readEmbeddedRecipe(sourceLatest)
+				: undefined;
 	} catch {
 		// Step resolution reports an unusable recipe for each element.
 	}
@@ -699,7 +734,7 @@ async function runMigrateInternal(
 	// run. The lineage includes the applied source, as in `migrateElement`.
 	for (const { element } of selected) {
 		const applied = readAppliedTemplate(element.businessObject);
-		if (!applied || applied.id === target.id) continue;
+		if (usesUpdatePaths || !applied || applied.id === target.id) continue;
 		const catalog = resolveCatalog(templates, [
 			fromTemplateOf(applied).fromTemplate,
 			target,
@@ -712,24 +747,26 @@ async function runMigrateInternal(
 			`Template '${target.id}' is not compatible with Camunda ${engineVersion}.`,
 		);
 	}
-	const recipeSource: RecipeOrigin = recipe
+	const migrationSource: MigrationSource = recipe
 		? "file"
-		: targetRecipe
-			? "embedded"
-			: "none";
+		: usesUpdatePaths
+			? "updatePaths"
+			: targetRecipe
+				? "embedded"
+				: "none";
 	// Upgrade rungs can use the source lineage's embedded recipe.
 	const sourceLineageRecipe = (report: MigrationReport) =>
-		recipeSource === "none" && report.usedRecipe;
-	const originOf = (report: MigrationReport): RecipeOrigin =>
-		sourceLineageRecipe(report) ? "embedded" : recipeSource;
+		migrationSource === "none" && report.usedRecipe;
+	const originOf = (report: MigrationReport): MigrationSource =>
+		sourceLineageRecipe(report) ? "embedded" : migrationSource;
 	const ownerOf = (report: MigrationReport) =>
 		sourceLineageRecipe(report) ? templateId : target.id;
 
 	const service = modeler.get("elementTemplates");
-	const migrationModeler: MigrationModeler = {
+	const migrationModeler = {
 		elementTemplates: service,
 		modeling: modeler.get("modeling"),
-	};
+	} satisfies MigrationModeler;
 
 	const outcomes: Outcome[] = [];
 	for (const { element, id, name } of selected) {
@@ -762,18 +799,28 @@ async function runMigrateInternal(
 		}
 		const { source, fromTemplate } = fromTemplateOf(applied);
 		try {
-			const result = migrateElement({
-				modeler: migrationModeler,
-				element,
-				fromTemplate,
-				sourceKnown: source !== undefined,
-				target,
-				templates,
-				recipe,
-				engineVersion,
-				isCompatible: (template) => isEngineCompatible(template, engineVersion),
-				maps,
-			});
+			const result = usesUpdatePaths
+				? migrateWithUpdatePaths({
+						modeler: migrationModeler,
+						element,
+						fromTemplate,
+						sourceKnown: source !== undefined,
+						target,
+						templates,
+					})
+				: migrateElement({
+						modeler: migrationModeler,
+						element,
+						fromTemplate,
+						sourceKnown: source !== undefined,
+						target: withoutUpdatePaths(target),
+						templates: templates.map(withoutUpdatePaths),
+						recipe,
+						engineVersion,
+						isCompatible: (template) =>
+							isEngineCompatible(template, engineVersion),
+						maps,
+					});
 			redaction.values = [
 				...(redaction.values ?? []),
 				...valuesOf(result.element),
@@ -807,6 +854,9 @@ async function runMigrateInternal(
 	}
 
 	const updated = outcomes.filter((o) => o.status === "updated");
+	if (updated.some((o) => sourceLineageRecipe(o.report))) {
+		deprecate(`metadata.migratesFrom in ${templateId}`);
+	}
 	const failed = outcomes.filter((o) => o.status === "failed");
 	const blocked = updated.filter(
 		(o) => o.requiresAuthorization && !parsed.allowLossy,
@@ -917,6 +967,7 @@ async function runMigrateInternal(
 			}),
 			summary,
 			deprecation,
+			warnings: warnings.map((w) => redactMigrationDiagnostic(w, redaction)),
 		});
 	} else {
 		const stream = writesXmlToStdout ? process.stderr : process.stdout;
