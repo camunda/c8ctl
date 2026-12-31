@@ -364,7 +364,10 @@ export class Logger {
 	/**
 	 * Success confirmation. Hidden by `--quiet`, except that a `key` is
 	 * data (e.g. a new process instance's key): quiet text mode prints it
-	 * bare on stdout, and JSON mode keeps the record, which carries it.
+	 * bare on stdout, and JSON mode keeps the record, which carries it
+	 * unless `--fields` names some of the record's fields but not `key`
+	 * (e.g. `--fields status`): then the key is left out, with or without
+	 * `--quiet`.
 	 *
 	 * In JSON mode a record with a `key` goes to stdout and one without to
 	 * stderr. Set `dataFollows` when the command prints its data after this
