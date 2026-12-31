@@ -63,6 +63,11 @@
       "allowedVersions": "<12"
     },
     {
+      "description": "npm-package-arg 14 requires Node ^22.22.2 || ^24.15.0 || >=26.0.0, which leaves out Node versions c8ctl supports (engines ^22.20.0 || >=24.5.0). It is a runtime dependency, so stay on 13.x until the minimum supported Node is raised.",
+      "matchPackageNames": ["npm-package-arg"],
+      "allowedVersions": "<14"
+    },
+    {
       "description": "AGENTS.md pins the toolchain to Node 22 LTS and treats .nvmrc as authoritative; never bump the Node version.",
       "matchDatasources": ["node-version"],
       "enabled": false
