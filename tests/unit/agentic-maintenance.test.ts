@@ -608,14 +608,22 @@ describe("agentic dependency ownership", () => {
 		assert.match(read(".github/gh-aw-version"), /^v\d+\.\d+\.\d+\n$/);
 	});
 
-	it("uses release metadata daily without automatic dependency merges", () => {
+	it("uses release metadata daily and auto-merges only non-major dependency updates", () => {
 		const config = JSON.parse(read(".github/renovate.json"));
 		assert.equal(config.automerge, false);
-		assert.ok(
-			!config.packageRules.some(
-				(rule: Record<string, unknown>) => rule.automerge === true,
-			),
-		);
+		// Green minor, patch, digest and pin updates may auto-merge through
+		// the merge queue; majors and the gh-aw compiler stay human-merge.
+		const NON_MAJOR = new Set(["minor", "patch", "digest", "pin", "pinDigest"]);
+		const rules: Record<string, unknown>[] = config.packageRules;
+		for (const rule of rules) {
+			if (rule.automerge !== true) continue;
+			assert.ok(
+				Array.isArray(rule.matchUpdateTypes) &&
+					rule.matchUpdateTypes.length > 0 &&
+					rule.matchUpdateTypes.every((t: string) => NON_MAJOR.has(t)),
+				`auto-merge rule must match only non-major updates: ${JSON.stringify(rule)}`,
+			);
+		}
 		assert.ok(
 			config.customManagers.some(
 				(rule: Record<string, unknown>) =>
@@ -632,6 +640,14 @@ describe("agentic dependency ownership", () => {
 		assert.equal(rule.ignoreUnstable, true);
 		assert.deepEqual(rule.schedule, ["before 6am"]);
 		assert.equal(rule.allowedVersions, undefined);
+		assert.equal(rule.automerge, false);
+		assert.ok(
+			config.packageRules.indexOf(rule) >
+				config.packageRules.findIndex(
+					(r: Record<string, unknown>) => r.automerge === true,
+				),
+			"the gh-aw rule must come after every auto-merge rule so it wins",
+		);
 		assert.ok(
 			config.packageRules.some(
 				(rule: Record<string, unknown>) =>
