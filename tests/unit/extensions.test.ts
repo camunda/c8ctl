@@ -4625,7 +4625,7 @@ describe("a malformed stored extensions map fails closed", () => {
 
 describe("extension specs: variadic last positional (in process)", () => {
 	const STRINGS = { type: "array", items: { type: "string" } };
-	const batchDoc = (positional: string[], issues: unknown = STRINGS) => ({
+	const docWithBody = (positional: string[], schema: unknown) => ({
 		openapi: "3.1.0",
 		info: { title: "t", version: "1" },
 		servers: [{ url: "http://example.test" }],
@@ -4644,25 +4644,20 @@ describe("extension specs: variadic last positional (in process)", () => {
 					operationId: "startBatch",
 					"x-cli": { command: ["start", "batch"], positional },
 					requestBody: {
-						content: {
-							"application/json": {
-								schema: {
-									allOf: [
-										{ $ref: "#/components/schemas/Base" },
-										{
-											type: "object",
-											properties: { mode: { type: "string" }, issues },
-										},
-									],
-								},
-							},
-						},
+						content: { "application/json": { schema } },
 					},
 					responses: { "200": { description: "ok" } },
 				},
 			},
 		},
 	});
+	const batchDoc = (positional: string[], issues: unknown = STRINGS) =>
+		docWithBody(positional, {
+			allOf: [
+				{ $ref: "#/components/schemas/Base" },
+				{ type: "object", properties: { mode: { type: "string" }, issues } },
+			],
+		});
 
 	test("marks the operation variadic and strips the marker", async () => {
 		const cases: [string[], unknown, string][] = [
@@ -4684,6 +4679,43 @@ describe("extension specs: variadic last positional (in process)", () => {
 		const [plain] = await specOperations(batchDoc(["mode"]));
 		assert.strictEqual(plain?.cli?.variadic, undefined);
 	});
+
+	test("detects variadic fields through a body $ref and its OpenAPI 3.1 siblings", async () => {
+		const schema = {
+			$ref: "#/components/schemas/Base",
+			properties: { issues: STRINGS },
+		};
+		for (const field of ["tags", "issues"]) {
+			const [op] = await specOperations(docWithBody([`${field}...`], schema));
+			assert.strictEqual(op?.cli?.variadic, true);
+			assert.deepStrictEqual(op.cli.positional, [field]);
+		}
+	});
+
+	for (const keyword of ["oneOf", "anyOf"]) {
+		test(`${keyword} allows a variadic field when a branch declares it as an array`, async () => {
+			const body = (issues: unknown) => ({
+				type: "object",
+				properties: { issues },
+			});
+			const operations = (branches: unknown[]) =>
+				specOperations(docWithBody(["issues..."], { [keyword]: branches }));
+			const scalar = body({ type: "string" });
+			const array = body(STRINGS);
+			for (const branches of [
+				[scalar, array],
+				[array, scalar],
+			]) {
+				const [op] = await operations(branches);
+				assert.strictEqual(op?.cli?.variadic, true);
+				assert.deepStrictEqual(op.cli.positional, ["issues"]);
+			}
+			await assert.rejects(
+				operations([scalar, body({ type: "integer" })]),
+				/"issues" must bind a request-body field of type array/,
+			);
+		});
+	}
 
 	test("rejects a misplaced, bare or non-array marker", async () => {
 		const cases: [string[], unknown, RegExp][] = [
