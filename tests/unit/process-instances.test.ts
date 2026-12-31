@@ -109,7 +109,7 @@ describe("processInstancesEmptyMessage", () => {
 		);
 	});
 
-	test("omits the state adjective when no state filter is applied (--all)", () => {
+	test("omits the state adjective when no state filter is applied (--state=any)", () => {
 		assert.strictEqual(
 			processInstancesEmptyMessage({ tenantId: "<default>" }),
 			"No process instances found",

@@ -45,8 +45,6 @@ describe("list filters", () => {
 			processDefinitionKey: "2",
 			elementId: "e",
 		});
-		const all = listUserTasksRequest({ all: true }, "t");
-		assert.deepStrictEqual(all.body.filter, { tenantId: "t" });
 	});
 
 	test("--state any removes the default state filter case-insensitively", () => {

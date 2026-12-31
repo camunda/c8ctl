@@ -81,7 +81,7 @@ c8 list ut --state CREATED --assignee demo --processInstanceKey 2251799813685250
 ### list user-task with a date range on the creation date
 
 ```sh
-c8 list user-task --all --iassignee "DEM*" --between 2026-01-01..2026-02-01 --dateField creationDate --desc --dry-run
+c8 list user-task --state any --iassignee "DEM*" --between 2026-01-01..2026-02-01 --dateField creationDate --desc --dry-run
 ```
 
 ```expect json
@@ -98,14 +98,36 @@ c8 list ut --assignee demo --limit 5 --sortBy Name --asc --dry-run
 {"command": "list user-tasks", "url": "http://test-cluster/v2/user-tasks/search", "body": {"filter": {"tenantId": "<default>", "state": "CREATED", "assignee": "demo"}}}
 ```
 
-### list user-task with --all drops the default state filter
+### list user-task with --all keeps the default state filter
+
+`--all` only fetches every page; `--state any` removes the default state filter.
 
 ```sh
 c8 list user-task --all --between 2026-01-01..2026-02-01 --dateField creationDate --desc --dry-run
 ```
 
 ```expect json
-{"body": {"filter": {"tenantId": "<default>", "creationDate": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
+{"body": {"filter": {"tenantId": "<default>", "state": "CREATED", "creationDate": {"$gte": "2026-01-01T00:00:00.000Z", "$lte": "2026-02-01T23:59:59.999Z"}}}}
+```
+
+### list process-instance with --all keeps the default state filter
+
+```sh
+c8 list pi --all --processDefinitionKey 2251799813685249 --dry-run
+```
+
+```expect json
+{"command": "list process-instances", "body": {"filter": {"tenantId": "<default>", "state": "ACTIVE", "processDefinitionKey": "2251799813685249"}}}
+```
+
+### list user-task with --all and --state any fetches every page of every state
+
+```sh
+c8 list ut --all --state any --assignee demo --dry-run
+```
+
+```expect json
+{"command": "list user-tasks", "body": {"filter": {"tenantId": "<default>", "assignee": "demo"}}}
 ```
 
 ```expect not-contains

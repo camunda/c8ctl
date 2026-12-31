@@ -584,7 +584,7 @@ export const COMMAND_DISPATCH: ReadonlyMap<string, CommandLoader> = new Map<
 
 	// ── Deprecated forms declared in the registry ──────────────────────
 	// Each runs its replacement's handler (e.g. `search pi` runs
-	// `list pi --all`) after a deprecation notice on stderr.
+	// `list pi --state=any`) after a deprecation notice on stderr.
 	...deprecatedCommandEntries().map(
 		({ key, replacementKey, wrap }): [string, CommandLoader] => [
 			key,

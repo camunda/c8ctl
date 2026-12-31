@@ -16,7 +16,6 @@ export const listUserTasksCommand = defineServiceCommand("list", "user-task", {
 		processDefinitionKey: flags.processDefinitionKey,
 		elementId: flags.elementId,
 		iassignee: flags.iassignee,
-		all: scope.all,
 		between: scope.between,
 		dateField: scope.dateField,
 		limit: scope.limit,

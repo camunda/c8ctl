@@ -163,6 +163,7 @@ Use `c8ctl help mcp-proxy` for full setup and configuration details.
 
 - Default: fetches up to 1,000,000 results (all pages)
 - Use `--limit <n>` to cap results
+- `list pi` and `list ut` return only active instances and open tasks by default. Use `--state=any` for every state; `--all` only fetches every page and keeps that default
 - Use `--fields` together with `--limit` to minimize payload size
 
 ## Error Handling

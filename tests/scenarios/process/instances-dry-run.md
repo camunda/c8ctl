@@ -152,7 +152,7 @@ c8 list pi --bpmnProcessId order-process --businessId order-123 --state COMPLETE
 ### list pi --between is open-ended on either side
 
 ```sh
-c8 list pi --id order-process --all --between ..2024-12-31 --dry-run
+c8 list pi --id order-process --state any --between ..2024-12-31 --dry-run
 ```
 
 ```expect json
@@ -234,7 +234,7 @@ c8 list pi --bpmnProcessId order-process --businessId order-123 --processDefinit
 `--iid` filters the results case-insensitively, so it is not in the request.
 
 ```sh
-c8 list pi --all --id order-process --iid ORDER-PROCESS --sortBy Key --asc --limit 10 --dry-run
+c8 list pi --state any --id order-process --iid ORDER-PROCESS --sortBy Key --asc --limit 10 --dry-run
 ```
 
 ```expect json
@@ -244,7 +244,7 @@ c8 list pi --all --id order-process --iid ORDER-PROCESS --sortBy Key --asc --lim
 ### list pi --processDefinitionId with --desc
 
 ```sh
-c8 list pi --all --processDefinitionId order-process --sortBy Key --desc --dry-run
+c8 list pi --state any --processDefinitionId order-process --sortBy Key --desc --dry-run
 ```
 
 ```expect json
@@ -254,7 +254,7 @@ c8 list pi --all --processDefinitionId order-process --sortBy Key --desc --dry-r
 ### list pi rejects an invalid --between
 
 ```sh
-c8 list pi --all --between 2024-13-45..soon --dry-run
+c8 list pi --state any --between 2024-13-45..soon --dry-run
 ```
 
 exit: 1

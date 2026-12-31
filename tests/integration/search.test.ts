@@ -1124,7 +1124,7 @@ describe("Search Command Integration Tests (requires Camunda 8 at localhost:8080
 			"list",
 			"ut",
 			`--between=${todayRange()}`,
-			"--all",
+			"--state=any",
 		);
 
 		assert.strictEqual(
