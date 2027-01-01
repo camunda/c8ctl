@@ -1,5 +1,5 @@
 /**
- * Default filters of the `list` commands (#1675): `list inc` lists active
+ * Default filters of the `list` commands: `list inc` lists active
  * incidents, `list jobs` created and failed jobs, `list pd` the latest version
  * of each process definition. One line names an applied default; it is never
  * on stdout in JSON mode. The deprecated `search` forms have no defaults.
