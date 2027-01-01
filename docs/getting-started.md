@@ -420,7 +420,7 @@ c8 auth logout                              # remove every login
 Commands that use a profile with a login send the user's token to the Orchestration Cluster and its physical tenants. This includes `mcp-proxy`, `feel evaluate` and runtime extensions. Select the profile with `--profile <name>` or `c8 use profile <name>`.
 
 - **The login comes first.** A profile with a login uses it, also when the profile has client credentials or a user name and password.
-- **No fallback.** If the login cannot give a token, for example because it expired or the host is not trusted, the command fails and sends no request. The same applies if the cluster rejects the token and the login cannot give a new one: the request is not sent again. Run `c8 auth login` again.
+- **No fallback.** If the login cannot give a token, for example because it expired or the host is not trusted, the command fails and sends no request. The same applies if the cluster rejects the token and the login cannot give a new one: the request is not sent again. Log in again with `c8 auth login --profile <name>`: without a URL or `--profile`, the command logs in to SaaS Hub, not to the cluster whose login failed.
 - **After a logout,** the profile uses its own credentials again. `c8 auth logout` is the only way back to them; an expired login is not.
 - **No login, no change.** Profiles without a login, and connections from environment variables only, work as before.
 - **`hub` commands** do not use logins yet. They use the API client credentials from the environment.
