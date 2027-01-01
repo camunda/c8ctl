@@ -32,6 +32,9 @@ export interface UserTokenRequest {
 	forceRefresh?: boolean;
 	/** Used for the refresh request. */
 	fetch?: FetchFn;
+	/** Stops the wait for the token. A refresh that was already sent still
+	 *  ends, because the identity provider may have replaced the refresh token. */
+	signal?: AbortSignal;
 }
 
 /** Returns an access token, or fails with a `C8ctlError`. */

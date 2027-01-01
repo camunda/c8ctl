@@ -15,7 +15,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import { type C8ctlContext, C8ctlError } from "../../src/core/index.ts";
+import {
+	authHeadersForConfig,
+	type C8ctlContext,
+	C8ctlError,
+	createClientFromConfig,
+	type FetchFn,
+	loadClusterSdk,
+} from "../../src/core/index.ts";
 import { createTargetClient, resolveTarget } from "../../src/core/target.ts";
 import {
 	addProfile,
@@ -25,6 +32,7 @@ import {
 	rawRequest,
 	trustAuthHost,
 } from "../../src/services/index.ts";
+import { withClientFetch } from "../../src/services/operations.ts";
 import { createCamundaFetch } from "../../src/utils/command-local/mcp-proxy-helpers.ts";
 import { c8WithOptions } from "../utils/cli.ts";
 import { type FakeIdp, startFakeIdp } from "../utils/fake-idp.ts";
@@ -209,6 +217,94 @@ describe("requests of a profile with a user login", () => {
 			assert.match(sent()[1] ?? "", /^Bearer ey/, name);
 			assert.notStrictEqual(sent()[1], token, name);
 		}
+	});
+
+	test("a client's own fetch also refreshes the token", async () => {
+		await loadClusterSdk();
+		await saveProfile("p");
+		await login("p");
+		const { config } = resolveTarget({ profile: "p" }, ctx);
+		for (const option of ["fetch", "additionalSdkConfig"]) {
+			const paths: string[] = [];
+			const own: FetchFn = (input, init) => {
+				const url = input instanceof Request ? input.url : String(input);
+				paths.push(new URL(url).pathname);
+				return fetch(input, init);
+			};
+			const client = createClientFromConfig(config, {
+				env: {},
+				...(option === "fetch"
+					? { fetch: own }
+					: { additionalSdkConfig: { fetch: own } }),
+			});
+			idp.requests.length = 0;
+			await client.getTopology();
+			idp.rejected.add(sent()[0] ?? "");
+			paths.length = 0;
+			await client.getTopology();
+			assert.ok(paths.includes("/token"), `${option}: ${paths}`);
+		}
+	});
+
+	test("a cancelled request does not go on to refresh the token", async () => {
+		await loadClusterSdk();
+		await saveProfile("p");
+		await login("p");
+		const target = { profile: "p" };
+		const { config } = resolveTarget(target, ctx);
+		const isCancelled = { code: "cancelled" };
+		const count = (path: string, paths: string[]) =>
+			paths.filter((p) => p === path).length;
+		/** A fetch that cancels once `path` answered. */
+		const cancelAfter = (path: string) => {
+			const controller = new AbortController();
+			const paths: string[] = [];
+			const own: FetchFn = async (input, init) => {
+				const url = input instanceof Request ? input.url : String(input);
+				const { pathname } = new URL(url);
+				paths.push(pathname);
+				const response = await fetch(input, init);
+				if (pathname !== path) return response;
+				controller.abort();
+				// Read it first: the abort must not reach a body still in flight.
+				const body = await response
+					.clone()
+					.text()
+					.catch(() => "");
+				return new Response(body, response);
+			};
+			return { own, paths, signal: controller.signal };
+		};
+
+		// Cancelled during the refresh: no token is returned, and the login
+		// keeps the refreshed tokens.
+		const during = cancelAfter("/token");
+		await assert.rejects(
+			authHeadersForConfig(config, during.own, during.signal, {
+				forceRefresh: true,
+			}),
+			isCancelled,
+		);
+		assert.strictEqual(count("/token", during.paths), 1);
+		await topology("p");
+
+		// Cancelled before the refresh after a 401: none is sent.
+		idp.rejected.add(sent()[0] ?? "");
+		const before = cancelAfter("/v2/topology");
+		const client = createTargetClient(config, {
+			...ctx,
+			fetch: before.own,
+		});
+		const send = withClientFetch(client, ctx).fetch;
+		assert.ok(send);
+		await assert.rejects(
+			send(`${idp.url}/v2/topology`, {
+				headers: await client.getAuthHeaders(),
+				signal: before.signal,
+			}),
+			isCancelled,
+		);
+		assert.strictEqual(count("/token", before.paths), 0);
 	});
 
 	test("each physical tenant uses its own login, others keep theirs", async () => {

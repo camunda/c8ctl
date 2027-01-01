@@ -37,7 +37,7 @@ import {
 	isRecord,
 	type PagedResponse,
 	pathParamNames,
-	usesUserLogin,
+	userLoginRefreshOf,
 } from "../core/index.ts";
 import {
 	type ApiSpecOperation,
@@ -332,7 +332,8 @@ export function withClientFetch(
 	ctx: C8ctlContext,
 ): C8ctlContext {
 	const clientFetch = clientFetchOf(client);
-	if (!usesUserLogin(client)) {
+	const refresh = userLoginRefreshOf(client);
+	if (!refresh) {
 		return clientFetch ? { ...ctx, fetch: clientFetch } : ctx;
 	}
 	// Like the SDK: after a 401, refresh the user's token and send once more.
@@ -345,7 +346,7 @@ export function withClientFetch(
 			if (response.status !== 401) return response;
 			await response.body?.cancel();
 			const headers = new Headers(init?.headers);
-			headers.set("Authorization", `Bearer ${await client.forceAuthRefresh()}`);
+			headers.set("Authorization", await refresh(init?.signal ?? undefined));
 			return send(input, { ...init, headers });
 		},
 	};

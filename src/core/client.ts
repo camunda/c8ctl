@@ -756,7 +756,7 @@ export function createClientFromConfig(
 	}
 
 	const client = clusterSdk()(options);
-	if (userLogin) authenticateWithLogin(client, userLogin, hostFetch);
+	if (userLogin) authenticateWithLogin(client, userLogin, delegate);
 	if (hasHeaders && config.headers) {
 		forwardCustomHeadersToAuth(client, config.headers);
 	}
@@ -765,12 +765,17 @@ export function createClientFromConfig(
 	return client;
 }
 
-/** Clients that authenticate with a user login. */
-const userLoginClients = new WeakSet<CamundaClient>();
+/** Refreshes the user's token and returns the new `Authorization` value. */
+export type UserLoginRefresh = (signal?: AbortSignal) => Promise<string>;
 
-/** Whether `client` authenticates with a user login. */
-export function usesUserLogin(client: CamundaClient): boolean {
-	return userLoginClients.has(client);
+/** The refresh of each client that authenticates with a user login. */
+const loginRefreshes = new WeakMap<CamundaClient, UserLoginRefresh>();
+
+/** The refresh of `client`, if it authenticates with a user login. */
+export function userLoginRefreshOf(
+	client: CamundaClient,
+): UserLoginRefresh | undefined {
+	return loginRefreshes.get(client);
 }
 
 /**
@@ -781,14 +786,15 @@ export function usesUserLogin(client: CamundaClient): boolean {
 function authenticateWithLogin(
 	client: CamundaClient,
 	login: UserLogin,
-	hostFetch: FetchFn | undefined,
+	tokenFetch: FetchFn | undefined,
 ): void {
-	const authorization = (forceRefresh: boolean) =>
+	const authorization = (forceRefresh: boolean, signal?: AbortSignal) =>
 		userLoginAuthorization({
 			login,
 			targetUrl: client.getConfig().restAddress,
 			forceRefresh,
-			...(hostFetch && { fetch: hostFetch }),
+			...(tokenFetch && { fetch: tokenFetch }),
+			...(signal && { signal }),
 		});
 	client.onAuthHeaders(async (headers, context) => ({
 		...headers,
@@ -801,7 +807,7 @@ function authenticateWithLogin(
 		writable: true,
 		value: async () => (await authorization(true)).slice("Bearer ".length),
 	});
-	userLoginClients.add(client);
+	loginRefreshes.set(client, (signal) => authorization(true, signal));
 }
 
 /**
@@ -1059,6 +1065,7 @@ export async function authHeadersForConfig(
 			targetUrl: request.targetUrl ?? config.baseUrl,
 			forceRefresh: request.forceRefresh,
 			fetch: fetchImpl,
+			...(signal && { signal }),
 		});
 	} else if (strategy === "OAUTH") {
 		if (!config.clientId || !config.clientSecret) {

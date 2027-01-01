@@ -555,8 +555,13 @@ function accessTokenOf(
  * The token of a profile's login for a cluster request. Every failure names
  * the profile and keeps its code, because the request is not sent then.
  */
-registerUserTokenSource(async ({ login, targetUrl, forceRefresh, fetch }) => {
-	const ctx: C8ctlContext = { dataDir: login.dataDir, ...(fetch && { fetch }) };
+registerUserTokenSource(async (request) => {
+	const { login, targetUrl, forceRefresh, fetch, signal } = request;
+	const ctx: C8ctlContext = {
+		dataDir: login.dataDir,
+		...(fetch && { fetch }),
+		...(signal && { signal }),
+	};
 	try {
 		const { accessToken } = await accessTokenOf(
 			login.key,
@@ -565,7 +570,9 @@ registerUserTokenSource(async ({ login, targetUrl, forceRefresh, fetch }) => {
 		);
 		return accessToken;
 	} catch (error) {
-		if (!(error instanceof C8ctlError)) throw error;
+		if (!(error instanceof C8ctlError) || error.code === "cancelled") {
+			throw error;
+		}
 		const problem =
 			error.code === "host-not-allowed"
 				? hostNotAllowed(error, targetUrl, ctx)
