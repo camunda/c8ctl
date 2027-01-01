@@ -154,7 +154,10 @@ describe("the line naming the default filter", () => {
 		["pi", /where 'state' = "ACTIVE" \(default, use --state=any/],
 		["ut", /where 'state' = "CREATED" \(default, use --state=any/],
 		["inc", /where 'state' = "ACTIVE" \(default, use --state=any/],
-		["jobs", /where 'state' = "CREATED" or "FAILED" \(default, use --state=/],
+		[
+			"jobs",
+			/where 'state' = "CREATED" or "FAILED" or "RETRIES_UPDATED" or "TIMED_OUT" \(default, use --state=/,
+		],
 		["pd", /where 'version' is the latest \(default, use --allVersions/],
 	];
 	for (const [resource, line] of LINES) {
