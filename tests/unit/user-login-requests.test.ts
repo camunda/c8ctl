@@ -1,5 +1,5 @@
 /**
- * Cluster requests of a profile with a user login (#997): which credential
+ * Cluster requests of a profile with a user login: which credential
  * they send, and that nothing is sent when the login gives no token.
  */
 
@@ -70,7 +70,7 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-/** A profile with machine credentials, as in the regression case of #997. */
+/** A profile with machine credentials, which a stored login must replace. */
 async function saveProfile(name: string, baseUrl = idp.url) {
 	await addProfile(
 		{ profile: { name, baseUrl, username: "machine", password: "pw" } },
@@ -196,7 +196,7 @@ describe("requests of a profile with a user login", () => {
 		assert.deepStrictEqual(sent(), []);
 	});
 
-	test("a login file or directory that is a dangling link sends nothing", async (t) => {
+	test("a login file or directory that is a dangling link sends nothing", async () => {
 		await saveProfile("p");
 		await login("p");
 		const auth = join(dataDir, "auth");
@@ -204,13 +204,8 @@ describe("requests of a profile with a user login", () => {
 		assert.ok(file);
 		for (const path of [join(auth, file), auth]) {
 			rmSync(path, { recursive: true });
-			try {
-				symlinkSync(join(dir, "missing"), path, path === auth ? "dir" : "file");
-			} catch (error) {
-				// Windows needs a privilege to create links.
-				if (process.platform !== "win32") throw error;
-				return t.skip("cannot create a symbolic link");
-			}
+			// A junction needs no privilege on Windows, and is a link to lstat.
+			symlinkSync(join(dir, "missing"), path, "junction");
 			await assert.rejects(topology("p"), { code: "auth-storage-failed" });
 			assert.deepStrictEqual(sent(), [], path);
 		}
@@ -383,6 +378,28 @@ describe("requests of a profile with a user login", () => {
 			isCancelled,
 		);
 		assert.strictEqual(count("/token", before.paths), 0);
+
+		// The same for mcp-proxy, whose requests do not go through the above.
+		const mcp = cancelAfter("/v2/topology");
+		const mcpClient = createTargetClient(config, { ...ctx, fetch: mcp.own });
+		const sendMcp = createCamundaFetch(mcpClient, makeMockLogger());
+		await assert.rejects(
+			sendMcp(`${idp.url}/v2/topology`, { signal: mcp.signal }),
+			{ name: "AbortError" },
+		);
+		assert.deepStrictEqual(mcp.paths, ["/v2/topology"]);
+
+		// Cancelled while mcp-proxy refreshes: the request is not sent again.
+		const mid = cancelAfter("/token");
+		const midClient = createTargetClient(config, { ...ctx, fetch: mid.own });
+		await assert.rejects(
+			createCamundaFetch(midClient, makeMockLogger())(
+				`${idp.url}/v2/topology`,
+				{ signal: mid.signal },
+			),
+			isCancelled,
+		);
+		assert.strictEqual(count("/v2/topology", mid.paths), 1);
 	});
 
 	test("each physical tenant uses its own login, others keep theirs", async () => {
