@@ -28,6 +28,7 @@ describe("list filters", () => {
 		);
 		assert.deepStrictEqual(body.filter, {
 			tenantId: "t",
+			state: { $in: ["CREATED", "FAILED"] },
 			processInstanceKey: "1",
 			processDefinitionKey: "2",
 		});
@@ -56,6 +57,11 @@ describe("list filters", () => {
 				listProcessInstancesRequest({ state }, "t").body.filter,
 				{ tenantId: "t" },
 			);
+			for (const build of [listIncidentsRequest, listJobsRequest]) {
+				assert.deepStrictEqual(build({ state }, "t").body.filter, {
+					tenantId: "t",
+				});
+			}
 		}
 	});
 
@@ -71,6 +77,7 @@ describe("list filters", () => {
 		);
 		assert.deepStrictEqual(body.filter, {
 			tenantId: "t",
+			state: "ACTIVE",
 			errorType: "JOB_NO_RETRIES",
 			errorMessage: "boom",
 			processDefinitionKey: "2",
@@ -188,11 +195,12 @@ describe("incident request builders validate dateField", () => {
 		}
 		test(`${name} accepts dateField=creationTime`, () => {
 			const { body } = build(
-				{ between: "2026-12-16..", dateField: "creationTime" },
+				{ state: "ACTIVE", between: "2026-12-16..", dateField: "creationTime" },
 				"t",
 			);
 			assert.deepStrictEqual(Object.keys(body.filter ?? {}).sort(), [
 				"creationTime",
+				"state",
 				"tenantId",
 			]);
 		});

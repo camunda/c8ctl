@@ -26,6 +26,7 @@ import {
 	sendClientCall,
 	TenantId,
 } from "../core/index.ts";
+import { stateOrDefault } from "../utils/index.ts";
 import { callOperation } from "./operations.ts";
 import {
 	type SearchProcessInstancesInput,
@@ -54,13 +55,17 @@ export interface ListProcessInstancesInput extends SearchProcessInstancesInput {
 	state?: string;
 }
 
+/** The state `listProcessInstances` keeps when the input names none. */
+export const DEFAULT_PROCESS_INSTANCE_STATE = "ACTIVE";
+
 /** By default, only ACTIVE instances; `any` removes the state filter. */
 function withDefaultState(
 	input: ListProcessInstancesInput,
 ): SearchProcessInstancesInput {
-	if (input.state?.toLowerCase() === "any")
-		return { ...input, state: undefined };
-	return { ...input, state: input.state || "ACTIVE" };
+	return {
+		...input,
+		state: stateOrDefault(input.state, DEFAULT_PROCESS_INSTANCE_STATE),
+	};
 }
 
 /** The search request `listProcessInstances` sends. */

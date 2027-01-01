@@ -99,7 +99,9 @@ describe("list filters c8ctl applies itself", () => {
 
 	test("list pd --iid matches mixed case across pages", async () => {
 		const items = await list("pd", "--iid", "Order-Process");
-		assert.strictEqual(requests.length, 3);
+		// The total of a latest-version search is not reliable, so c8ctl reads
+		// on until a page is empty.
+		assert.strictEqual(requests.length, 4);
 		assert.deepStrictEqual(
 			keys(items, "Key"),
 			[0, 1, 3, 4, 6, 7].map((i) => item(i).processDefinitionKey).sort(),

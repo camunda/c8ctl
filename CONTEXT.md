@@ -47,6 +47,21 @@ c8ctl help          # get structured JSON command reference
 | `auth`| authorization(s)     |
 | `mr`  | mapping-rule(s)      |
 
+## Default Filters
+
+Some `list` commands filter by default. When a default applies, c8ctl prints
+one line naming it (on stderr in JSON mode, never on stdout).
+
+| Command     | Default                         | Everything      |
+|-------------|---------------------------------|-----------------|
+| `list pi`   | state `ACTIVE`                  | `--state=any`   |
+| `list ut`   | state `CREATED`                 | `--state=any`   |
+| `list inc`  | state `ACTIVE`                  | `--state=any`   |
+| `list jobs` | state `CREATED` or `FAILED`     | `--state=any`   |
+| `list pd`   | latest version                  | `--allVersions` |
+
+`list pd --version` and `list pd --key` look in every version.
+
 ## Agent Flags
 
 These flags exist specifically for agent/programmatic use. They are listed

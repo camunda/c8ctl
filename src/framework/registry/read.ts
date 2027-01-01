@@ -46,8 +46,8 @@ import {
 
 /**
  * `search` forms with an exact `list` equivalent.
- * They keep working through the `list` implementation, with no default
- * state, and print a deprecation notice naming the `list` command.
+ * They keep working through the `list` implementation, without its default
+ * filters, and print a deprecation notice naming the `list` command.
  */
 const DEPRECATED_SEARCH_RESOURCES = {
 	"process-instance": {
@@ -59,8 +59,12 @@ const DEPRECATED_SEARCH_RESOURCES = {
 		usage: "c8ctl list pi --state=any",
 	},
 	"process-definition": {
-		replacement: { verb: "list", resource: "process-definition" },
-		usage: "c8ctl list pd --newest",
+		replacement: {
+			verb: "list",
+			resource: "process-definition",
+			flagDefaults: { allVersions: true },
+		},
+		usage: "c8ctl list pd --newest --allVersions",
 	},
 	"user-task": {
 		replacement: {
@@ -71,12 +75,20 @@ const DEPRECATED_SEARCH_RESOURCES = {
 		usage: "c8ctl list ut --state=any",
 	},
 	incident: {
-		replacement: { verb: "list", resource: "incident" },
-		usage: "c8ctl list inc",
+		replacement: {
+			verb: "list",
+			resource: "incident",
+			flagDefaults: { state: "any" },
+		},
+		usage: "c8ctl list inc --state=any",
 	},
 	jobs: {
-		replacement: { verb: "list", resource: "jobs" },
-		usage: "c8ctl list jobs",
+		replacement: {
+			verb: "list",
+			resource: "jobs",
+			flagDefaults: { state: "any" },
+		},
+		usage: "c8ctl list jobs --state=any",
 	},
 	user: {
 		replacement: { verb: "list", resource: "user" },
@@ -102,7 +114,14 @@ export const READ_COMMANDS = {
 		requiresResource: true,
 		helpExamples: [
 			{ command: "c8ctl list pi", description: "List process instances" },
-			{ command: "c8ctl list pd", description: "List process definitions" },
+			{
+				command: "c8ctl list pd",
+				description: "List the latest version of each process definition",
+			},
+			{
+				command: "c8ctl list pd --allVersions",
+				description: "List every version of the process definitions",
+			},
 			{
 				command: "c8ctl list pd --iname='*order*'",
 				description: "List process definitions by name, case-insensitive",
@@ -113,13 +132,14 @@ export const READ_COMMANDS = {
 			},
 			{
 				command: "c8ctl list jobs --type='*service*'",
-				description: 'List jobs with type containing "service"',
+				description:
+					'List created and failed jobs with type containing "service"',
 			},
 			{
 				command:
 					"c8ctl list inc --processInstanceKey=2251799813685249 --includeCalled",
 				description:
-					"List incidents of a process instance and the instances it called",
+					"List active incidents of a process instance and the instances it called",
 			},
 			{ command: "c8ctl list users", description: "List users" },
 			{
@@ -158,7 +178,7 @@ export const READ_COMMANDS = {
 			all: {
 				type: "boolean",
 				description:
-					"Fetch every page (keeps the default state filter of pi and ut; use --state=any for every state)",
+					"Fetch every page (keeps the default filters; use --state=any for every state, --allVersions for every pd version)",
 			},
 			...SEARCH_FLAGS,
 		},
@@ -247,13 +267,13 @@ export const READ_COMMANDS = {
 			"| Deprecated | Use instead |",
 			"| --- | --- |",
 			"| `c8ctl search pi …` | `c8ctl list pi --state=any …` |",
-			"| `c8ctl search pd …` | `c8ctl list pd --newest …` |",
+			"| `c8ctl search pd …` | `c8ctl list pd --newest --allVersions …` |",
 			"| `c8ctl search ut …` | `c8ctl list ut --state=any …` |",
-			"| `c8ctl search inc …` | `c8ctl list inc …` |",
-			"| `c8ctl search jobs …` | `c8ctl list jobs …` |",
+			"| `c8ctl search inc …` | `c8ctl list inc --state=any …` |",
+			"| `c8ctl search jobs …` | `c8ctl list jobs --state=any …` |",
 			"| `c8ctl search users …` | `c8ctl list users …` |",
 			"",
-			"`--state=any` keeps every state, as `search` did. If you already pass `--state`, keep that value and leave out `--state=any`.",
+			"`--state=any` keeps every state, as `search` did. If you already pass `--state`, keep that value and leave out `--state=any`. `--allVersions` keeps every version of a process definition.",
 		],
 		deprecatedResources: DEPRECATED_SEARCH_RESOURCES,
 		resources: [

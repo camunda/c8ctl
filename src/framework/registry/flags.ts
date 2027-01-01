@@ -181,6 +181,11 @@ export const PD_SEARCH_FLAGS = {
 		description:
 			"Newest first (by version, then key), so --limit keeps the newest",
 	},
+	allVersions: {
+		type: "boolean",
+		description:
+			"Every version (list: without it, --version or --key, only the latest version)",
+	},
 } as const satisfies Record<string, FlagDef>;
 
 export const UT_SEARCH_FLAGS = {
@@ -207,7 +212,10 @@ export const UT_SEARCH_FLAGS = {
 } as const satisfies Record<string, FlagDef>;
 
 export const INC_SEARCH_FLAGS = {
-	state: { type: "string", description: "Filter by state" },
+	state: {
+		type: "string",
+		description: "Filter by state (list: default ACTIVE, any for every state)",
+	},
 	processInstanceKey: {
 		type: "string",
 		description: "Filter by process instance key",
@@ -254,7 +262,11 @@ export const INC_SEARCH_ONLY_FLAGS = {
 } as const satisfies Record<string, FlagDef>;
 
 export const JOB_SEARCH_FLAGS = {
-	state: { type: "string", description: "Filter by state" },
+	state: {
+		type: "string",
+		description:
+			"Filter by state (list: default CREATED and FAILED, any for every state)",
+	},
 	type: { type: "string", description: "Filter by job type" },
 	processInstanceKey: {
 		type: "string",

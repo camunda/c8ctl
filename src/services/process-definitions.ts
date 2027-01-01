@@ -20,17 +20,31 @@ type ProcessDefinition = Awaited<
  * `list process-definition` takes the same filters as `search
  * process-definition`. It keeps the server's order (no sort), unless
  * `newest` is set: then it lists newest first, like `search
- * process-definition`.
+ * process-definition`. It lists only the latest version of each process
+ * definition, unless `allVersions` is set or `version` or `key` names one.
  */
 export interface ListProcessDefinitionsInput
-	extends Omit<SearchProcessDefinitionsInput, "serverOrder"> {
+	extends Omit<SearchProcessDefinitionsInput, "serverOrder" | "latestVersion"> {
 	/** Newest first (by version, then key), so a limit keeps the newest. */
 	newest?: boolean;
+	/** Every version, not only the latest one. */
+	allVersions?: boolean;
+}
+
+/** Whether `listProcessDefinitions` keeps only the latest versions. */
+export function listsLatestVersions(
+	input: ListProcessDefinitionsInput,
+): boolean {
+	return !input.allVersions && input.version === undefined && !input.key;
 }
 
 function toSearchInput<T extends ListProcessDefinitionsInput>(input: T) {
-	const { newest, ...rest } = input;
-	return { ...rest, serverOrder: !newest };
+	const { newest, allVersions: _, ...rest } = input;
+	return {
+		...rest,
+		serverOrder: !newest,
+		latestVersion: listsLatestVersions(input),
+	};
 }
 
 /** The search request `listProcessDefinitions` sends. */

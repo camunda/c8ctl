@@ -26,6 +26,32 @@ export const toStringFilter = (value: string): string | { $like: string } =>
 	hasUnescapedWildcard(value) ? { $like: value } : value;
 
 /**
+ * The state filter of a `list` command: the state given, no filter for `any`
+ * (in any case), else the default.
+ */
+export function stateOrDefault<T>(
+	state: string | undefined,
+	defaultState: T,
+): string | T | undefined {
+	if (!state) return defaultState;
+	return state.toLowerCase() === "any" ? undefined : state;
+}
+
+/**
+ * The criteria line of a `list` command whose default state filter applies;
+ * undefined when the user named a state.
+ */
+export function defaultStateCriteria(
+	resourceName: string,
+	state: string | undefined,
+	defaultState: string | readonly string[],
+): string | undefined {
+	if (state) return undefined;
+	const states = [defaultState].flat().map((s) => `"${s}"`);
+	return `Listing ${resourceName} where 'state' = ${states.join(" or ")} (default, use --state=any for every state)`;
+}
+
+/**
  * Convert a wildcard pattern (* and ?) to a case-insensitive RegExp.
  * Handles escaped wildcards (\* and \?).
  */

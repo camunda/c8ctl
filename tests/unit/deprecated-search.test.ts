@@ -80,9 +80,9 @@ const PAIRS: { search: string[]; list: string[]; notice: string }[] = [
 		notice: "c8ctl list pi --state=any",
 	},
 	{
-		search: ["search", "pd", "--name=*main*", "--version=3"],
-		list: ["list", "pd", "--newest", "--name=*main*", "--version=3"],
-		notice: "c8ctl list pd --newest",
+		search: ["search", "pd", "--name=*main*"],
+		list: ["list", "pd", "--newest", "--allVersions", "--name=*main*"],
+		notice: "c8ctl list pd --newest --allVersions",
 	},
 	{
 		search: ["search", "ut", "--assignee=john"],
@@ -90,14 +90,14 @@ const PAIRS: { search: string[]; list: string[]; notice: string }[] = [
 		notice: "c8ctl list ut --state=any",
 	},
 	{
-		search: ["search", "inc", "--processInstanceKey=1", "--includeCalled"],
-		list: ["list", "inc", "--processInstanceKey=1", "--includeCalled"],
-		notice: "c8ctl list inc",
+		search: ["search", "inc", "--processInstanceKey=1"],
+		list: ["list", "inc", "--state=any", "--processInstanceKey=1"],
+		notice: "c8ctl list inc --state=any",
 	},
 	{
-		search: ["search", "jobs", "--type=*service*", "--state=CREATED"],
-		list: ["list", "jobs", "--type=*service*", "--state=CREATED"],
-		notice: "c8ctl list jobs",
+		search: ["search", "jobs", "--type=*service*"],
+		list: ["list", "jobs", "--state=any", "--type=*service*"],
+		notice: "c8ctl list jobs --state=any",
 	},
 	{
 		search: ["search", "users", "--username=john"],
@@ -153,7 +153,7 @@ describe("deprecated search forms", () => {
 	});
 
 	test("search with an empty --state keeps every state", async () => {
-		for (const resource of ["pi", "ut"]) {
+		for (const resource of ["pi", "ut", "inc", "jobs"]) {
 			const { stdout } = await c8("search", resource, "--state=", "--dry-run");
 			assert.strictEqual(request(stdout).body.filter.state, undefined);
 		}
@@ -163,11 +163,13 @@ describe("deprecated search forms", () => {
 		for (const [resource, state] of [
 			["pi", "ACTIVE"],
 			["ut", "CREATED"],
-		]) {
+			["inc", "ACTIVE"],
+			["jobs", { $in: ["CREATED", "FAILED"] }],
+		] as const) {
 			const filterOf = async (...flags: string[]) =>
 				request((await c8("list", resource, ...flags, "--dry-run")).stdout).body
 					.filter;
-			assert.strictEqual((await filterOf("--all")).state, state);
+			assert.deepStrictEqual((await filterOf("--all")).state, state);
 			assert.strictEqual(
 				(await filterOf("--all", "--state=COMPLETED")).state,
 				"COMPLETED",
@@ -179,7 +181,7 @@ describe("deprecated search forms", () => {
 		}
 	});
 
-	test("list pd sends no sort, search pd and list pd --newest sort newest first", async () => {
+	test("list pd sends no sort, search pd and list pd --newest --allVersions sort newest first", async () => {
 		const newestFirst = [
 			{ field: "version", order: "DESC" },
 			{ field: "processDefinitionKey", order: "DESC" },
@@ -189,11 +191,11 @@ describe("deprecated search forms", () => {
 				(await c8("list", "pd", ...extra, "--dry-run")).stdout,
 			);
 			assert.deepStrictEqual(list.body, {
-				filter: { tenantId: "<default>" },
+				filter: { tenantId: "<default>", isLatestVersion: true },
 			});
 			for (const args of [
 				["search", "pd"],
-				["list", "pd", "--newest"],
+				["list", "pd", "--newest", "--allVersions"],
 			]) {
 				const sorted = request(
 					(await c8(...args, ...extra, "--dry-run")).stdout,

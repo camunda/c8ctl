@@ -19,6 +19,7 @@ import {
 	getProcessDefinitionXmlRequest,
 	listProcessDefinitions,
 	listProcessDefinitionsRequest,
+	listsLatestVersions,
 	type ProcessDefinitionId,
 	type ProcessDefinitionKey,
 	type suspendProcessDefinitionsInput,
@@ -107,6 +108,7 @@ export const listProcessDefinitionsCommand = defineServiceCommand(
 				version: validateVersionFlag(scope.version),
 				// The deprecated `search pd` keeps its newest-first order.
 				newest: flags.newest || scope.deprecatedAlias,
+				allVersions: flags.allVersions,
 				limit: scope.limit,
 			};
 		},
@@ -115,6 +117,10 @@ export const listProcessDefinitionsCommand = defineServiceCommand(
 			request: listProcessDefinitionsRequest,
 		},
 		service: listProcessDefinitions,
+		defaultCriteria: (input) =>
+			listsLatestVersions(input)
+				? "Listing Process Definitions where 'version' is the latest (default, use --allVersions for every version)"
+				: undefined,
 		render: ({ items }) => ({
 			kind: "list",
 			items: items.map((pd) => ({

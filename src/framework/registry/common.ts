@@ -176,7 +176,7 @@ export interface CommandDef {
 	 * resource with a dispatch handler, e.g. `list process-instance`), and
 	 * prints a deprecation notice on stderr naming `usage`. `flagDefaults`
 	 * are flag values the replacement gets when the user gave none (e.g.
-	 * `state: "any"`, so no default state filter applies).
+	 * `state: "any"` or `allVersions: true`, so no default filter applies).
 	 */
 	deprecatedResources?: Readonly<Record<string, DeprecatedResourceDef>>;
 	/** Verb aliases that dispatch to this command (e.g. "rm" → remove, "w" → watch). */
@@ -236,7 +236,7 @@ export interface DeprecatedResourceDef {
 	replacement: {
 		verb: string;
 		resource: string;
-		flagDefaults?: Readonly<Record<string, string>>;
+		flagDefaults?: Readonly<Record<string, string | boolean>>;
 	};
 	/** The command the notice names, e.g. `c8ctl list pi --state=any`. */
 	usage: string;
