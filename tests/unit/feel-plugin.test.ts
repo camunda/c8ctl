@@ -13,7 +13,7 @@ import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { asyncSpawn } from "../utils/spawn.ts";
+import { asyncSpawn, asyncSpawnWithStdin } from "../utils/spawn.ts";
 
 const CLI = "src/index.ts";
 
@@ -201,17 +201,126 @@ describe("CLI behavioural: feel evaluate (local engine)", () => {
 		assert.ok((result.stdout + result.stderr).includes("Expected key=value"));
 	});
 
-	test("rejects invalid --vars JSON", async () => {
+	for (const flag of ["--variables", "--vars"]) {
+		test(`${flag} takes inline JSON, @file and the = form`, async () => {
+			const dir = mkdtempSync(join(tmpdir(), "c8ctl-feel-json-"));
+			const file = join(dir, "vars.json");
+			writeFileSync(file, '{"a":1,"b":2}');
+			try {
+				for (const variables of [
+					[flag, '{"a":1,"b":2}'],
+					[`${flag}={"a":1,"b":2}`],
+					[flag, `@${file}`],
+				]) {
+					const result = await feelText(
+						"evaluate",
+						"a + b",
+						...variables,
+						"--engine",
+						"local",
+					);
+					const call = variables.join(" ");
+					assert.strictEqual(result.status, 0, `${call}: ${result.stderr}`);
+					assert.match(result.stdout, /^3\s*$/, call);
+					assert.strictEqual(result.stderr, "", call);
+				}
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+
+		test(`${flag} @- reads JSON from stdin`, async () => {
+			const dataDir = mkdtempSync(join(tmpdir(), "c8ctl-feel-stdin-"));
+			try {
+				const result = await asyncSpawnWithStdin(
+					"node",
+					[
+						"--experimental-strip-types",
+						CLI,
+						"feel",
+						"evaluate",
+						"a + b",
+						flag,
+						"@-",
+						"--engine",
+						"local",
+					],
+					(stdin) => {
+						stdin.write('{"a":1,"b":2}');
+					},
+					{
+						env: {
+							...envWithoutCamundaAuth(),
+							HOME: "/tmp/c8ctl-test-nonexistent-home",
+							C8CTL_DATA_DIR: dataDir,
+						},
+					},
+				);
+				assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+				assert.match(result.stdout, /^3\s*$/);
+			} finally {
+				rmSync(dataDir, { recursive: true, force: true });
+			}
+		});
+
+		test(`${flag} is the base that --var overrides`, async () => {
+			const result = await feelText(
+				"evaluate",
+				"a + b",
+				"--var",
+				"b=99",
+				flag,
+				'{"a":1,"b":2}',
+				"--engine",
+				"local",
+			);
+			assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+			assert.match(result.stdout, /^100\s*$/);
+		});
+
+		test(`errors name ${flag} when that is the flag used`, async () => {
+			for (const [value, message] of [
+				[[flag, "not-json"], `Invalid JSON for ${flag}: `],
+				[[`${flag}=`], `Invalid JSON for ${flag}: `],
+				[[flag, "[1]"], `${flag} must be a JSON object`],
+				[[flag], `${flag} requires a JSON object value`],
+			] as const) {
+				const result = await feelText(
+					"evaluate",
+					"a",
+					...value,
+					"--engine",
+					"local",
+				);
+				assert.strictEqual(result.status, 1, value.join(" "));
+				assert.ok(
+					result.stderr.includes(message),
+					`Expected "${message}". Got: ${result.stderr}`,
+				);
+			}
+		});
+	}
+
+	test("--variables together with --vars is rejected, not silently dropped", async () => {
 		const result = await feelText(
 			"evaluate",
-			"a",
+			"a + b",
 			"--vars",
-			"not-json",
+			'{"a":1}',
+			"--variables",
+			'{"b":2}',
 			"--engine",
 			"local",
 		);
 		assert.strictEqual(result.status, 1);
-		assert.ok((result.stdout + result.stderr).includes("Invalid --vars JSON"));
+		assert.match(result.stderr, /Use either --variables or --vars, not both/);
+	});
+
+	test("help lists --variables and --vars", async () => {
+		const result = await feelText("--help");
+		assert.strictEqual(result.status, 0, `stderr: ${result.stderr}`);
+		assert.match(result.stdout, /--variables <variables>/);
+		assert.match(result.stdout, /--vars <vars>/);
 	});
 
 	test("parse error exits 1 with cleaned message", async () => {

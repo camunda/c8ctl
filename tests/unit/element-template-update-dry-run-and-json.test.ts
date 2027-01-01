@@ -223,6 +223,7 @@ test("--json prints one document with dryRun, command, results and summary", asy
 		"dryRun",
 		"results",
 		"summary",
+		"warnings",
 	]);
 	assert.strictEqual(json.dryRun, true);
 	assert.strictEqual(json.command, "element-template update");
@@ -406,6 +407,12 @@ test("reports an embedded recipe when only the source lineage's recipe ran", asy
 	assert.match(
 		text.stdout + text.stderr,
 		new RegExp(`recipe: embedded in ${V1.id.replaceAll(".", "\\.")}\\n`),
+	);
+	assert.match(
+		text.stderr,
+		new RegExp(
+			`metadata\\.migratesFrom in ${V1.id.replaceAll(".", "\\.")} is deprecated`,
+		),
 	);
 });
 

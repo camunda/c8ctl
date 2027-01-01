@@ -274,7 +274,7 @@ export interface CommandContext {
 	sortBy: string | undefined;
 	/** Pagination limit from --limit flag (parsed to number). */
 	limit: number | undefined;
-	/** Whether --all was set (e.g. list all, disable default state filter). */
+	/** Whether --all was set (fetch every page; it does not change any filter). */
 	all: boolean | undefined;
 	/** Date range from --between flag (e.g. "7d", "2024-01-01..2024-12-31"). */
 	between: string | undefined;
@@ -1080,11 +1080,17 @@ export function deprecatedCommandEntries(): {
 					// (building the SDK client even for --dry-run).
 					const replacementCtx: CommandContext = Object.create(ctx, {
 						deprecatedAlias: { value: true, enumerable: true },
-						...(def.replacement.all
-							? { all: { value: true, enumerable: true } }
-							: {}),
 					});
-					await target.execute(replacementCtx, rawValues, rawArgs);
+					const defaults = Object.fromEntries(
+						Object.entries(def.replacement.flagDefaults ?? {}).filter(
+							([flag]) => !rawValues[flag],
+						),
+					);
+					await target.execute(
+						replacementCtx,
+						{ ...rawValues, ...defaults },
+						rawArgs,
+					);
 				};
 				return brandHandler<AnyCommandHandler>({
 					verb: target.verb,

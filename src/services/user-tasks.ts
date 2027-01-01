@@ -14,21 +14,19 @@ import {
 type UserTask = Awaited<ReturnType<CamundaClient["getUserTask"]>>;
 
 /**
- * `list user-task` takes the same filters as `search user-task`, plus `all`.
+ * `list user-task` takes the same filters as `search user-task`, with a
+ * default state.
  */
 export interface ListUserTasksInput extends SearchUserTasksInput {
-	/** Task state. Default: `CREATED`, unless `all` is set; `any` removes the state filter. */
+	/** Task state. Default: `CREATED`; `any` removes the state filter. */
 	state?: string;
-	/** Include tasks in every state (no default state filter). */
-	all?: boolean;
 }
 
-/** By default, exclude COMPLETED tasks unless `all` is set. */
+/** By default, only CREATED tasks; `any` removes the state filter. */
 function withDefaultState(input: ListUserTasksInput): SearchUserTasksInput {
-	const { all, ...rest } = input;
 	if (input.state?.toLowerCase() === "any")
-		return { ...rest, state: undefined };
-	return { ...rest, state: input.state || (all ? undefined : "CREATED") };
+		return { ...input, state: undefined };
+	return { ...input, state: input.state || "CREATED" };
 }
 
 /** The search request `listUserTasks` sends. */

@@ -66,7 +66,7 @@ List resources
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--all` | boolean |  | List all (disable pagination limit) |
+| `--all` | boolean |  | Fetch every page (keeps the default state filter of pi and ut; use --state=any for every state) |
 
 **Resource-specific flags:**
 
@@ -483,14 +483,14 @@ c8 search auth --own --resourceType=CLUSTER_VARIABLE        # Search your own au
 
 | Deprecated | Use instead |
 | --- | --- |
-| `c8ctl search pi …` | `c8ctl list pi --all …` |
+| `c8ctl search pi …` | `c8ctl list pi --state=any …` |
 | `c8ctl search pd …` | `c8ctl list pd --newest …` |
-| `c8ctl search ut …` | `c8ctl list ut --all …` |
+| `c8ctl search ut …` | `c8ctl list ut --state=any …` |
 | `c8ctl search inc …` | `c8ctl list inc …` |
 | `c8ctl search jobs …` | `c8ctl list jobs …` |
 | `c8ctl search users …` | `c8ctl list users …` |
 
-`--all` keeps every state, as `search` did; with `--state`, `list` filters on that state alone.
+`--state=any` keeps every state, as `search` did. If you already pass `--state`, keep that value and leave out `--state=any`.
 
 ---
 

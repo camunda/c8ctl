@@ -111,9 +111,9 @@ function parseItems<T>(stdout: string): T[] {
 	return parseJsonOutput<T[]>(stdout);
 }
 
-/** Extract the created resource key from the success message in CLI stderr (JSON mode). */
+/** Extract the created resource key from the success message in CLI stdout (JSON mode). */
 function parseCreatedKey(result: SpawnResult): string | undefined {
-	for (const line of result.stderr.split("\n").filter(Boolean)) {
+	for (const line of result.stdout.split("\n").filter(Boolean)) {
 		try {
 			const data = JSON.parse(line);
 			if (data.status === "success" && data.key !== undefined) {
@@ -1124,7 +1124,7 @@ describe("Search Command Integration Tests (requires Camunda 8 at localhost:8080
 			"list",
 			"ut",
 			`--between=${todayRange()}`,
-			"--all",
+			"--state=any",
 		);
 
 		assert.strictEqual(

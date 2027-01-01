@@ -174,8 +174,9 @@ export interface CommandDef {
 	 * Deprecated resources of this verb, by canonical resource name. Each
 	 * still runs, as the command it names in `replacement` (a verb and
 	 * resource with a dispatch handler, e.g. `list process-instance`), and
-	 * prints a deprecation notice on stderr naming `usage`. `all` runs the
-	 * replacement with `--all` set, so no default state filter applies.
+	 * prints a deprecation notice on stderr naming `usage`. `flagDefaults`
+	 * are flag values the replacement gets when the user gave none (e.g.
+	 * `state: "any"`, so no default state filter applies).
 	 */
 	deprecatedResources?: Readonly<Record<string, DeprecatedResourceDef>>;
 	/** Verb aliases that dispatch to this command (e.g. "rm" → remove, "w" → watch). */
@@ -232,8 +233,12 @@ export interface CommandDef {
 /** A deprecated resource of a verb (see `CommandDef.deprecatedResources`). */
 export interface DeprecatedResourceDef {
 	/** The verb and canonical resource that run instead, e.g. `list process-instance`. */
-	replacement: { verb: string; resource: string; all?: boolean };
-	/** The command the notice names, e.g. `c8ctl list pi --all`. */
+	replacement: {
+		verb: string;
+		resource: string;
+		flagDefaults?: Readonly<Record<string, string>>;
+	};
+	/** The command the notice names, e.g. `c8ctl list pi --state=any`. */
 	usage: string;
 }
 
@@ -362,7 +367,8 @@ export const GLOBAL_FLAGS = {
 		description: "Comma-separated list of fields to display",
 		agentDescription:
 			"Comma-separated list of output fields to include.\nReduces context window size when parsing output.\nExample: c8ctl list pi --fields Key,State,processDefinitionId\nCase-insensitive.",
-		agentAppliesTo: "all list/search/get commands",
+		agentAppliesTo:
+			"all list/search/get commands; in JSON mode also any success record with a key on stdout (e.g. create pi, run, upgrade plugin)",
 	},
 	json: {
 		type: "boolean",

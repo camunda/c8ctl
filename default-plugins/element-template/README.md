@@ -140,13 +140,9 @@ c8ctl element-template update io.camunda.connectors.HttpJson.v2 process.bpmn --d
 c8ctl element-template update io.camunda.connectors.HttpJson.v2 Task_1 process.bpmn \
   --to io.camunda.connectors.HttpJson.v2@15 --in-place
 
-# Move all elements to another template (its embedded recipe moves renamed values)
+# Move all elements to another template (its updatePaths move renamed values)
 c8ctl element-template update io.camunda.connectors.agenticai.aiagent.v1 process.bpmn \
   --to io.camunda.connectors.agenticai.ai-agent-task.v2 --in-place
-
-# Same, with a recipe from a file, or a single value moved by hand
-c8ctl element-template update old.id process.bpmn --to new.json --recipe recipe.json -i
-c8ctl element-template update old.id process.bpmn --to new.json --map maxTokens=limit -i
 
 # The report as data (needs --in-place or --dry-run, because stdout carries the BPMN otherwise)
 c8ctl element-template update old.id process.bpmn --dry-run --json
@@ -162,8 +158,9 @@ c8ctl element-template update old.id process.bpmn --dry-run --json
   An id resolves like everywhere else: local templates (`.camunda/element-templates/`
   from the BPMN file's directory up, then Desktop Modeler's user-data dir) first,
   the cache only when no local version fits.
-- `--map <from>=<to>` moves the original value of one binding to another on every
-  selected element, after the recipe steps. A moved value does not count as
+- `--map <from>=<to>` (deprecated) moves the original value of one binding to another on every
+  selected element, after the recipe steps. A target that declares
+  `updatePaths` ignores it. A moved value does not count as
   dropped. Prefixes such as `input:` work as in `apply --set`.
 - Values the engine cannot read, such as message, called-element or form
   bindings, are not diffed. Unless the target binds such an editable field
@@ -177,18 +174,20 @@ c8ctl element-template update old.id process.bpmn --dry-run --json
 - All selected elements migrate in memory and the file is written once, only if
   every element succeeds. A dry run exits 1 when an element would fail to migrate or the write would
   need `--allow-lossy`. It does not serialize the BPMN. JSON output is one document:
-  `{dryRun, command, results, summary, deprecation}`.
+  `{dryRun, command, results, summary, deprecation, warnings}`.
 - Each JSON result carries `elementId` and, when the element has a name,
-  `elementName`. An updated result carries `recipe` (with `path` for a
-  `--recipe` file, as given, and `owner`, the template carrying an embedded recipe), `counts` and `report` with `moved`, `added`,
+  `elementName`. An updated result carries `recipe` (`source` is
+  `updatePaths`, `embedded`, `file` or `none`; with `path` for a
+  `--recipe` file, as given, and `owner`, the template carrying the `updatePaths` or embedded recipe), `counts` and `report` with `moved`, `added`,
   `changed`, `dropped` and `kept`. Fields use template IDs: `group` is the group
   ID, `groupLabel` its label, `propertyId` the property `id`. `moved` and
   `added` items carry the stored `value`; `moved`, `added` and `changed` items
-  carry `source`: `recipe`, `map` or `default` (target template default).
+  carry `source`: `updatePath`, `recipe`, `map` or `default` (target template default).
   `kept` lists unchanged values without their values. Items follow the group
   and property order of the target template; `dropped` follows the source
   template. `deprecation` is `{templateId, successors}` for a deprecated
-  selected template, else `null`. A failed result carries `hint` when a next
+  selected template, else `null`. `warnings` lists the deprecation warnings that
+  text mode prints, and is empty when there are none. A failed result carries `hint` when a next
   step exists.
 - Without `--in-place` the BPMN goes to stdout and the report to stderr.
 - Lossy in-place writes and refused embedded-recipe fallbacks require `--allow-lossy`.
@@ -239,7 +238,34 @@ c8ctl element-template update old.id process.bpmn --dry-run --json
   unknown secret text and alternate encodings cannot be identified reliably.
   **Raw BPMN XML retains secrets**, including no-op stdout; avoid logging it.
 
-### Migration recipes
+### Update paths
+
+A template declares how older templates map onto it in `updatePaths`. When the
+target declares them, `update` hands the whole migration to the template engine
+(`bpmn-js-element-templates`) in one operation: it moves values between
+bindings, rewrites them with `values` and fills in defaults, across a change of
+template as well as a version bump. The template engine alone writes the values;
+c8ctl compares the element before and after and follows the paths' hints to
+report each value as moved, added, changed, dropped or kept. The same safeguards
+apply: itemized losses need `--allow-lossy`. A value that is still the old
+template's default and becomes the new template's default is reported as changed,
+not lost. An outcome c8ctl cannot establish, such as a
+source template that is not available, a value it cannot read or an unexpected
+resulting template, fails the element and nothing is written, even with
+`--allow-lossy`. c8ctl versions without `updatePaths` support ignore the paths,
+so upgrade c8ctl before you update to a template that declares them; the commands
+stay the same.
+
+### Migration recipes (deprecated)
+
+`metadata.migratesFrom`, `--recipe` and `--map` are deprecated and will be
+removed. Each use prints a warning, or adds it to `warnings` with `--json`. Until
+then they keep working as described here.
+
+`update` uses one rule set per run, never a merge: an explicit `--recipe`
+first, then the target's `updatePaths`, then a legacy `metadata.migratesFrom`
+only when the target has no `updatePaths`. The text report names it on the
+`migration:` or `recipe:` line, and JSON in `recipe.source`.
 
 A recipe describes how values of older templates map onto the template that
 carries it. It lives in the target template as `metadata.migratesFrom`, or in
@@ -336,8 +362,8 @@ but sources, groups, guard lists, and value-map rules must be non-empty.
 #### AI Agent v1 to v2
 
 c8ctl ships no connector recipes. The AI Agent v2 templates in
-`camunda/connectors` embed their v1 recipes as `metadata.migratesFrom`,
-so `update` picks them up after syncing the npm package.
+`camunda/connectors` carry their migrations (`updatePaths`, or the legacy
+`metadata.migratesFrom`), so `update` picks them up after syncing the npm package.
 
 ## Inspecting a template
 

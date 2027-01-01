@@ -32,9 +32,9 @@ function cli(dataDir: string, ...args: string[]) {
 	});
 }
 
-/** Extract the `key` from the JSON success line the CLI writes to stderr. */
-function successKey(stderr: string): string {
-	for (const line of stderr.trim().split("\n").reverse()) {
+/** Extract the `key` from the JSON success line the CLI writes to stdout. */
+function successKey(stdout: string): string {
+	for (const line of stdout.trim().split("\n").reverse()) {
 		try {
 			const parsed: unknown = JSON.parse(line);
 			if (isRecord(parsed) && parsed.key !== undefined) {
@@ -44,7 +44,7 @@ function successKey(stderr: string): string {
 			// not a JSON line
 		}
 	}
-	throw new Error(`no success key in stderr:\n${stderr}`);
+	throw new Error(`no success key in stdout:\n${stdout}`);
 }
 
 describe("Message correlation Integration Tests (requires Camunda 8 at localhost:8080)", () => {
@@ -84,7 +84,7 @@ describe("Message correlation Integration Tests (requires Camunda 8 at localhost
 			0,
 			`create failed: ${createResult.stderr}`,
 		);
-		const instanceKey = successKey(createResult.stderr);
+		const instanceKey = successKey(createResult.stdout);
 
 		let correlated: Record<string, unknown> | undefined;
 		const ok = await pollUntil(

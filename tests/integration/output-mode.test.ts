@@ -62,7 +62,7 @@ describe("Output Mode Integration Tests", () => {
 					"pi",
 					"--id",
 					"Process_0t60ay7",
-					"--all",
+					"--state=any",
 				);
 				return result.status === 0 && result.stdout.trim().length > 2;
 			},
@@ -82,7 +82,7 @@ describe("Output Mode Integration Tests", () => {
 			"pi",
 			"--id",
 			"Process_0t60ay7",
-			"--all",
+			"--state=any",
 		);
 		assert.strictEqual(
 			jsonResult.status,
@@ -109,7 +109,7 @@ describe("Output Mode Integration Tests", () => {
 			"pi",
 			"--id",
 			"Process_0t60ay7",
-			"--all",
+			"--state=any",
 		);
 		assert.strictEqual(
 			textResult.status,

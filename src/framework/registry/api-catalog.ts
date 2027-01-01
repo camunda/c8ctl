@@ -16,6 +16,7 @@ import {
 	consoleApiCatalog,
 	consoleSecretCommands,
 	hubApiCatalog,
+	positionalLabels,
 } from "../../utils/index.ts";
 import type { FlagDef } from "./common.ts";
 
@@ -248,7 +249,7 @@ export function apiDocsTable(catalog: ApiCatalog): string[] {
 			.commands()
 			.map(
 				(c) =>
-					`| \`c8ctl ${catalog.namespace} ${[...c.command, ...c.positionals.map((p) => `<${p}>`)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/[\\|]/g, "\\$&")} |`,
+					`| \`c8ctl ${catalog.namespace} ${[...c.command, ...positionalLabels(c)].join(" ")}\` | \`${c.operationId}\` | ${c.summary.replace(/[\\|]/g, "\\$&")} |`,
 			),
 		"",
 	];

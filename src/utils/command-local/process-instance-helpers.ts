@@ -31,7 +31,7 @@ export function extractProcessId(bpmnContent: string): string | null {
  * scope of the query that returned nothing.
  *
  * In particular the default `state = ACTIVE` filter — applied unless `--state`
- * or `--all` is given — is otherwise invisible, so a bare `list pi` that hides
+ * is given — is otherwise invisible, so a bare `list pi` that hides
  * completed/terminated instances looks like "no instances at all". Rendering the
  * state as an adjective on the resource noun ("No ACTIVE process instances
  * found") makes the constraint obvious.

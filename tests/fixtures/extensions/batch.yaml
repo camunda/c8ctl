@@ -1,0 +1,30 @@
+openapi: 3.0.3
+info:
+  title: Batch
+  version: "1"
+servers:
+  - url: http://127.0.0.1:47125/api
+paths:
+  /batches:
+    post:
+      operationId: startBatch
+      summary: Start a batch
+      x-cli:
+        command: [start, batch]
+        positional: [mode, "issues..."]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [issues]
+              properties:
+                mode:
+                  type: string
+                issues:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: ok

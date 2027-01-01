@@ -7,7 +7,7 @@ fixtures: runtime
 
 Work on a user task from the command line: find it, assign it, unassign it,
 change it, and complete it with variables so the process finishes.
-`c8 list user-task --all`, `c8 list user-task` and `c8 complete user-task` are
+`c8 list user-task --state any`, `c8 list user-task` and `c8 complete user-task` are
 curated commands; assigning, unassigning and updating a task go through the
 generated `c8 cluster-api user-task …` commands.
 
@@ -61,7 +61,7 @@ succeeded
 ### Search finds it by its assignee
 
 ```sh
-c8 list user-task --all --processInstanceKey {{piKey}} --assignee scenario-user --json
+c8 list user-task --state any --processInstanceKey {{piKey}} --assignee scenario-user --json
 ```
 
 retry: 60s
@@ -95,7 +95,7 @@ succeeded
 ### The task is unassigned again
 
 ```sh
-c8 list ut --all --processInstanceKey {{piKey}} --json
+c8 list ut --state any --processInstanceKey {{piKey}} --json
 ```
 
 retry: 60s

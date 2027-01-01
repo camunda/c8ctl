@@ -396,7 +396,7 @@ Pass `--profile` to any command to use a different profile without changing the 
 ```bash
 c8 list pi --profile=staging
 c8 deploy ./process.bpmn --profile=prod
-c8 list ut --all --assignee=jane --profile=dev
+c8 list ut --state=any --assignee=jane --profile=dev
 ```
 
 The `--profile` flag works with both CLI profiles and Camunda Modeler profiles (prefixed with `modeler:`):
@@ -662,6 +662,20 @@ c8 output text    # back to formatted tables (default)
 These commands save the output preference. Use `--json` to select JSON for one invocation without changing the saved preference.
 
 For scripts that invoke multiple commands, set `C8CTL_OUTPUT_MODE=json` in their environment rather than adding `--json` to every invocation. `C8CTL_OUTPUT_MODE=text` also allows a temporary text override when the saved preference is JSON, without changing session state. An explicit `--json` flag takes precedence over the environment override, which takes precedence over the saved preference.
+
+In JSON mode, data goes to stdout; messages, warnings and errors go to stderr. The key of a created resource is data, so `create pi` and `run` write their success record to stdout:
+
+```bash
+c8 create pi --id=order-process --json
+# {"status":"success","message":"Process instance created","key":"2251799813685249"}
+
+c8 create pi --id=order-process --json --fields key
+# {"key":"2251799813685249"}
+```
+
+If `--fields` names no field of this record, c8ctl prints the whole record, so the key is not lost.
+
+Commands that print a result of their own, such as `deploy`, `await pi` and `create pi --awaitCompletion`, write only that result to stdout and their success record to stderr. A success record without a key (for example from `complete ut`) goes to stderr.
 
 ### Version output
 

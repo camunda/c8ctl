@@ -612,14 +612,14 @@ describe("two-stage parser: `--` terminator", () => {
 	});
 
 	test("tokens after `--` after the verb are positionals, never flags", async () => {
-		// `--all` would drop the default ACTIVE state filter.
+		// `--state=any` would drop the default ACTIVE state filter.
 		const payload = await dryRun(
 			"--json",
 			"--dry-run",
 			"list",
 			"pi",
 			"--",
-			"--all",
+			"--state=any",
 		);
 		assert.strictEqual(filterOf(payload).state, "ACTIVE");
 	});

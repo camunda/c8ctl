@@ -535,7 +535,7 @@ The JSON output returns the process instance key, for example `2251799813685260`
 In a **separate terminal**, use `watch` (the Unix utility) to poll the process instance status every second:
 
 ```bash
-watch -n 1 c8 list pi --all --key=2251799813685260
+watch -n 1 c8 list pi --state=any --key=2251799813685260
 ```
 
 This continuously refreshes until the process instance reaches the `COMPLETED` state.
@@ -624,6 +624,8 @@ c8 list pd --fields Key,processDefinitionId,name
 c8 output json
 c8 list pi --fields Key,State,processDefinitionId | jq .
 ```
+
+In JSON mode, `--fields` also filters any success record with a key that goes to stdout, for example from `create pi`, `run` or `upgrade plugin`: `c8 create pi --id=order-process --json --fields key` prints `{"key":"2251799813685249"}`. If `--fields` names no field of that record, c8ctl prints the whole record. Success records on stderr, such as the one from `create pi --awaitCompletion`, are not filtered.
 
 ### Preview requests with `--dry-run`
 

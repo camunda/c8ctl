@@ -170,9 +170,12 @@ export const metadata = {
 				"update <template-id> moves every element that uses that template to its latest compatible version, " +
 				"or to the template given with --to <template>[@<n>] (an id, path or URL; an id resolves as above, " +
 				"local templates first); pass an element id to update " +
-				"only that element. Values the target binds under another key are moved when it carries a migration " +
-				"recipe (metadata.migratesFrom) or one is passed with --recipe <file>; --map <from>=<to> moves a value " +
-				"per element when no recipe covers it; the rest carry over by key. " +
+				"only that element. When the target declares updatePaths, the template engine runs them in one operation " +
+				"and moves, transforms and sets values as they say; c8ctl reports each change and refuses to write " +
+				"an outcome it cannot establish, even with --allow-lossy. Without updatePaths, a legacy recipe " +
+				"(metadata.migratesFrom, or --recipe <file>, which overrides updatePaths) moves values; --map <from>=<to> moves a value " +
+				"per element when no recipe covers it; the rest carry over by key. metadata.migratesFrom, --recipe and --map " +
+				"are deprecated and will be removed. " +
 				"A report lists what was dropped, added, moved and changed. --dry-run previews the migration and writes " +
 				"nothing; it exits 1 when an element would fail to migrate or the write would need --allow-lossy. The file is written once, " +
 				"and only if every element migrates.\n\n" +
@@ -335,19 +338,7 @@ export const metadata = {
 					command:
 						"c8ctl element-template update io.camunda.connectors.agenticai.aiagent.v1 process.bpmn --to io.camunda.connectors.agenticai.ai-agent-task.v2 --in-place",
 					description:
-						"Move all elements to another template; its embedded recipe moves renamed values",
-				},
-				{
-					command:
-						"c8ctl element-template update old.id process.bpmn --to new-template.json --recipe recipe.json --in-place",
-					description:
-						"Migrate with a recipe from a file instead of the one embedded in the template",
-				},
-				{
-					command:
-						"c8ctl element-template update old.id process.bpmn --to new-template.json --map maxTokens=limit --in-place",
-					description:
-						"Move a value to a key the target binds differently; each element keeps its own value",
+						"Move all elements to another template; its updatePaths move renamed values",
 				},
 				{
 					command:
@@ -376,7 +367,7 @@ export const commands = {
 			"allow-lossy": {
 				type: "boolean",
 				description:
-					"Authorize lossy in-place migration or embedded-recipe fallback [update]",
+					"Authorize the itemized losses of an in-place migration or embedded-recipe fallback; never an unknown outcome [update]",
 			},
 			"in-place": {
 				type: "boolean",
@@ -409,7 +400,7 @@ export const commands = {
 			recipe: {
 				type: "string",
 				description:
-					"Migration recipe file, used instead of the one embedded in the target template [update]",
+					"Deprecated: legacy migration recipe file; overrides the target's updatePaths or embedded recipe [update]",
 			},
 			to: {
 				type: "string",
@@ -420,7 +411,7 @@ export const commands = {
 				type: "string",
 				multiple: true,
 				description:
-					"Move the original value of binding <from> to binding <to> on every selected element: from=to (repeatable) [update]",
+					"Deprecated: move the original value of binding <from> to binding <to> on every selected element: from=to (repeatable; ignored when the target declares updatePaths) [update]",
 			},
 			prune: {
 				type: "boolean",

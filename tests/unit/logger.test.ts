@@ -36,6 +36,7 @@ describe("Logger Module", () => {
 		console.log = originalLog;
 		console.error = originalError;
 		c8ctl.quiet = undefined;
+		c8ctl.fields = undefined;
 		c8ctl.activeProfile = undefined;
 		c8ctl.resolvedBaseUrl = undefined;
 	});
@@ -66,7 +67,7 @@ describe("Logger Module", () => {
 					if (mode === "text") {
 						assert.deepStrictEqual(consoleLogSpy, ["2251799813685249"]);
 					} else {
-						assert.deepStrictEqual(JSON.parse(consoleErrorSpy[0]), {
+						assert.deepStrictEqual(JSON.parse(consoleLogSpy[0]), {
 							status: "success",
 							message: "Process instance created",
 							key: "2251799813685249",
@@ -320,16 +321,96 @@ describe("Logger Module", () => {
 			assert.strictEqual(output.message, "Operation successful");
 		});
 
-		test("success outputs JSON with key to stderr in JSON mode", () => {
+		test("success outputs JSON with key to stdout in JSON mode", () => {
 			c8ctl.outputMode = "json";
 			const logger = new Logger();
 			logger.success("Process created", 123456);
 
-			assert.strictEqual(consoleErrorSpy.length, 1);
-			const output = JSON.parse(consoleErrorSpy[0]);
-			assert.strictEqual(output.status, "success");
-			assert.strictEqual(output.message, "Process created");
-			assert.strictEqual(output.key, 123456);
+			assert.deepStrictEqual(consoleErrorSpy, []);
+			assert.deepStrictEqual(consoleLogSpy, [
+				'{"status":"success","message":"Process created","key":123456}',
+			]);
+		});
+
+		test("success with dataFollows keeps the key record on stderr in JSON mode", () => {
+			c8ctl.outputMode = "json";
+			const logger = new Logger();
+			logger.success("Deployed", 123456, { dataFollows: true });
+
+			assert.deepStrictEqual(consoleLogSpy, []);
+			assert.deepStrictEqual(consoleErrorSpy, [
+				'{"status":"success","message":"Deployed","key":123456}',
+			]);
+		});
+
+		describe("--fields on a success record in JSON mode", () => {
+			const whole = '{"status":"success","message":"Created","key":"3"}';
+			const cases: readonly [name: string, fields: string[], out: string][] = [
+				["a matching field", ["key"], '{"key":"3"}'],
+				[
+					"a different case",
+					["KEY", "Status"],
+					'{"status":"success","key":"3"}',
+				],
+				["fields without the key", ["status"], '{"status":"success"}'],
+				["a known and an unknown field", ["key", "nope"], '{"key":"3"}'],
+				["no matching field", ["processInstanceKey"], whole],
+				["no matching dotted field", ["items.key"], whole],
+				// The record is flat, so a path into one of its fields names nothing.
+				["a dotted path into status", ["status.detail"], whole],
+				["a dotted path into the key", ["key.value"], whole],
+				// Matching ignores punctuation, but a dot is a path, not punctuation.
+				["a dotted path that spells status", ["sta.tus"], whole],
+				["a dotted path that spells the key", ["k.ey"], whole],
+				["a field and a dotted path", ["key", "status.detail"], '{"key":"3"}'],
+				["an empty list", [], whole],
+			];
+			for (const quiet of [false, true]) {
+				for (const [name, fields, out] of cases) {
+					test(`${name}${quiet ? " with --quiet" : ""}`, () => {
+						c8ctl.outputMode = "json";
+						c8ctl.quiet = quiet;
+						c8ctl.fields = fields;
+						new Logger().success("Created", "3");
+
+						assert.deepStrictEqual(consoleLogSpy, [out]);
+						assert.deepStrictEqual(consoleErrorSpy, []);
+					});
+				}
+			}
+
+			test("records on stderr stay whole", () => {
+				c8ctl.outputMode = "json";
+				c8ctl.fields = ["key"];
+				const logger = new Logger();
+				logger.success("Created", "3", { dataFollows: true });
+				logger.success("Done");
+
+				assert.deepStrictEqual(consoleLogSpy, []);
+				assert.deepStrictEqual(consoleErrorSpy, [
+					whole,
+					'{"status":"success","message":"Done"}',
+				]);
+			});
+
+			test("text mode ignores --fields", () => {
+				c8ctl.fields = ["status"];
+				const logger = new Logger();
+				logger.success("Created", "3");
+				c8ctl.quiet = true;
+				logger.success("Created", "3");
+
+				assert.deepStrictEqual(consoleLogSpy, ["✓ Created [Key: 3]", "3"]);
+			});
+		});
+
+		test("dataFollows does not change text mode", () => {
+			c8ctl.outputMode = "text";
+			const logger = new Logger();
+			logger.success("Deployed", 123456, { dataFollows: true });
+
+			assert.deepStrictEqual(consoleLogSpy, ["✓ Deployed [Key: 123456]"]);
+			assert.deepStrictEqual(consoleErrorSpy, []);
 		});
 
 		test("error outputs JSON in JSON mode", () => {
@@ -624,18 +705,18 @@ describe("Logger Module", () => {
 			logger.success("JSON success", 456);
 			logger.error("JSON error");
 
-			// info and success go to stderr in JSON mode (alongside error)
-			assert.strictEqual(logOutput.length, 0);
-			assert.strictEqual(errorOutput.length, 3);
+			// a success with a key is data; info goes to stderr alongside error
+			assert.strictEqual(logOutput.length, 1);
+			assert.strictEqual(errorOutput.length, 2);
 			const infoObj = JSON.parse(errorOutput[0]);
 			assert.strictEqual(infoObj.status, "info");
 			assert.strictEqual(infoObj.message, "JSON info");
 
-			const successObj = JSON.parse(errorOutput[1]);
+			const successObj = JSON.parse(logOutput[0]);
 			assert.strictEqual(successObj.status, "success");
 			assert.strictEqual(successObj.key, 456);
 
-			const errorObj = JSON.parse(errorOutput[2]);
+			const errorObj = JSON.parse(errorOutput[1]);
 			assert.strictEqual(errorObj.status, "error");
 			assert.strictEqual(errorObj.message, "JSON error");
 		});

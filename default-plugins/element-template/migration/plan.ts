@@ -34,6 +34,8 @@ export interface MovedFact {
 	transformed: boolean;
 	/** Set when a `--map` entry produced the move instead of a recipe entry. */
 	map?: boolean;
+	/** Set when the target's `updatePaths` produced the move. */
+	updatePath?: boolean;
 }
 
 export interface PlanFacts {

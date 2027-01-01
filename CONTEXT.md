@@ -26,6 +26,10 @@ c8ctl help          # get structured JSON command reference
 - `c8ctl output text` → human-readable table output
 - In JSON mode: operational messages (info/warn/success/error) go to **stderr**;
   data output goes to **stdout**
+- The key of a created resource is data: `create pi --json` and `run --json` write
+  `{"status":"success","message":…,"key":…}` to **stdout**. `deploy`, `await pi` and
+  `create pi --awaitCompletion` print their result as JSON there instead, and their
+  success record goes to stderr
 - `c8ctl --version` (or `-v`) always writes its result to **stdout**: `c8ctl v<version>` in text mode, or `{"status":"info","message":"c8ctl v<version>"}` in JSON mode. It exits 0, ignores `--fields`, and does not change the saved preference.
 - Exit code 1 + JSON error on stderr on failure
 
@@ -60,6 +64,17 @@ c8ctl list pd --fields Key,processDefinitionId,name | jq .
 ```
 
 Use this to reduce context window size when parsing output programmatically.
+
+In JSON mode it also filters any success record with a key on stdout, for
+example from `create pi`, `run`, batch `migrate pi` or `upgrade plugin`:
+
+```sh
+c8ctl create pi --id main --json --fields key   # {"key":"2251799813685249"}
+```
+
+If `--fields` names no field of that record (`status`, `message`, `key`), the
+whole record is printed, so the key is not lost. If it names some of them but not
+`key`, only those are printed. Success records on stderr are not filtered.
 
 ### `--dry-run`
 
@@ -148,6 +163,7 @@ Use `c8ctl help mcp-proxy` for full setup and configuration details.
 
 - Default: fetches up to 1,000,000 results (all pages)
 - Use `--limit <n>` to cap results
+- `list pi` and `list ut` return only active instances and open tasks by default. Use `--state=any` for every state; `--all` only fetches every page and keeps that default
 - Use `--fields` together with `--limit` to minimize payload size
 
 ## Error Handling

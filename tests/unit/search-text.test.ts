@@ -339,7 +339,7 @@ describe("search <text>: review fixes", () => {
 			"c8ctl search vars --value=42",
 		]);
 		assert.deepStrictEqual(moreResultsCommands("processInstances", "42"), [
-			"c8ctl list pi --all --businessId=42",
+			"c8ctl list pi --state=any --businessId=42",
 			"c8ctl get pi 42",
 		]);
 		assert.deepStrictEqual(moreResultsCommands("variables", "order"), [
@@ -352,7 +352,7 @@ describe("search <text>: review fixes", () => {
 		assert.deepStrictEqual(
 			moreResultsCommands("processInstances", "42", "staging"),
 			[
-				"c8ctl list pi --all --businessId=42 --profile=staging",
+				"c8ctl list pi --state=any --businessId=42 --profile=staging",
 				"c8ctl get pi 42 --profile=staging",
 			],
 		);

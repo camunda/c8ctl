@@ -554,6 +554,78 @@ c8 extension remove tree
 Extension 'tree' removed
 ```
 
+## Phase 5b: a variadic last positional
+
+The `batch` fixture marks its last `x-cli.positional` entry `issues...`: every
+remaining argument goes into the `issues` array body field, and its
+`--issues` flag is an alternative that wins on conflict.
+
+### add the batch extension
+
+```sh
+c8 extension add batch --spec ./extensions/batch.yaml
+```
+
+```expect contains
+Extension 'batch' added (1 commands).
+```
+
+### The remaining arguments are sent as an array
+
+```sh
+c8 batch start batch fast o/r#1 o/r#2 --dry-run
+```
+
+```expect json
+{"dryRun": true, "method": "POST", "body": {"mode": "fast", "issues": ["o/r#1", "o/r#2"]}}
+```
+
+### The flag wins over the arguments
+
+```sh
+c8 batch start batch fast o/r#1 --issues '["o/r#9"]' --dry-run
+```
+
+```expect json
+{"dryRun": true, "method": "POST", "body": {"mode": "fast", "issues": ["o/r#9"]}}
+```
+
+### No argument for the variadic positional is a usage error
+
+```sh
+c8 batch start batch fast
+```
+
+exit: 1
+
+```expect contains stderr
+Missing <issues>...
+```
+
+### Help shows the positional and its flag as alternatives
+
+```sh
+c8 batch start batch --help
+```
+
+```expect contains
+<issues>... (required unless --issues is given)
+```
+
+```expect contains
+[--issues <
+```
+
+### remove the batch extension
+
+```sh
+c8 extension remove batch
+```
+
+```expect contains
+Extension 'batch' removed
+```
+
 ## Phase 6: control characters in a spec's server URL
 
 A spec's server URL is untrusted text. `extension list` and the `add` errors

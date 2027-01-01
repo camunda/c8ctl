@@ -364,9 +364,25 @@ export class Logger {
 	/**
 	 * Success confirmation. Hidden by `--quiet`, except that a `key` is
 	 * data (e.g. a new process instance's key): quiet text mode prints it
-	 * bare on stdout, and JSON mode keeps the record, which carries it.
+	 * bare on stdout, and JSON mode keeps the record, which carries it
+	 * unless `--fields` names some of the record's fields but not `key`
+	 * (e.g. `--fields status`): then the key is left out, with or without
+	 * `--quiet`.
+	 *
+	 * In JSON mode a record with a `key` goes to stdout and one without to
+	 * stderr. Set `dataFollows` when the command prints its data after this
+	 * record: the record then stays on stderr, so that stdout holds one JSON
+	 * document.
+	 *
+	 * `--fields` selects from the record on stdout, but only when it names one
+	 * of its fields: an empty result would lose the key, and a script that
+	 * retries creates a duplicate. Records on stderr are never filtered.
 	 */
-	success(message: string, key?: string | number): void {
+	success(
+		message: string,
+		key?: string | number,
+		{ dataFollows = false }: { dataFollows?: boolean } = {},
+	): void {
 		if (c8ctl.quiet && key === undefined) return;
 		if (c8ctl.quiet && this.mode === "text") {
 			this._writeLog(String(key));
@@ -378,12 +394,19 @@ export class Logger {
 			} else {
 				this._writeLog(`✓ ${message}`);
 			}
+		} else if (key !== undefined && !dataFollows) {
+			const record = { status: "success", message, key };
+			// The record is flat, so a dotted path (`status.detail`) names none
+			// of its fields. Drop such paths first: filterObjectFields ignores
+			// punctuation and would match `sta.tus` to `status`.
+			const names = (c8ctl.fields ?? []).filter((f) => !f.includes("."));
+			const selected = filterObjectFields(record, names);
+			this._writeLog(
+				JSON.stringify(Object.keys(selected).length > 0 ? selected : record),
+			);
 		} else {
-			if (key !== undefined) {
-				this._writeError(JSON.stringify({ status: "success", message, key }));
-			} else {
-				this._writeError(JSON.stringify({ status: "success", message }));
-			}
+			// JSON.stringify leaves out an undefined `key`.
+			this._writeError(JSON.stringify({ status: "success", message, key }));
 		}
 	}
 

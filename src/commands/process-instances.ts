@@ -66,7 +66,6 @@ export const listProcessInstancesCommand = defineServiceCommand(
 			// (stage 2 of the two-stage parser) and surfaced as scope.version.
 			version: validateVersionFlag(scope.version),
 			state: flags.state,
-			all: scope.all,
 			between: scope.between,
 			dateField: scope.dateField,
 			limit: scope.limit,
@@ -213,7 +212,9 @@ export const createProcessInstanceCommand = defineCommand(
 
 		if (awaitCompletion) {
 			// When awaitCompletion is true, the API returns the completed process instance with variables
-			logger.success("Process instance completed", result.processInstanceKey);
+			logger.success("Process instance completed", result.processInstanceKey, {
+				dataFollows: true,
+			});
 			logger.json(result);
 		} else {
 			// When awaitCompletion is false, just show the process instance key
@@ -252,7 +253,9 @@ export const awaitProcessInstanceCommand = defineCommand(
 			{},
 		);
 
-		logger.success("Process instance completed", result.processInstanceKey);
+		logger.success("Process instance completed", result.processInstanceKey, {
+			dataFollows: true,
+		});
 		logger.json(result);
 	},
 	{ errorHints: outcomeUnknownHints(CREATE_INSTANCE_OUTCOME_CHECK) },

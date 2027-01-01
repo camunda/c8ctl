@@ -286,7 +286,7 @@ Use the client factory when your plugin needs direct Camunda API access, `resolv
 
 Use `logger.output(content)` for raw stdout content and `logger.json(data)` for structured data with `--fields` filtering.
 
-With `--quiet`, `logger.info` and `logger.success` print nothing, except that `logger.success(message, key)` still prints the key (bare on stdout in text mode; JSON mode keeps the record). Pass `{ essential: true }` to `logger.info` when the message is the command's answer or explains a warning or error, so it still prints. Data written with `logger.output`, `logger.json` or `logger.table`, warnings and errors are never hidden.
+With `--quiet`, `logger.info` and `logger.success` print nothing, except that `logger.success(message, key)` still prints the bare key on stdout in text mode, and its success record in JSON mode. In JSON mode, a record with a key goes to stdout and one without a key to stderr. `--fields` filters the record on stdout; if it names none of the record's fields (`status`, `message`, `key`), the whole record is printed, so the key is not lost. If it names some of them but not `key` (for example `--fields status`), the key is left out, with or without `--quiet`. Records on stderr are not filtered. If your command also prints its result with `logger.json` or `logger.table`, call `logger.success(message, key, { dataFollows: true })`: the record then goes to stderr in JSON mode, and stdout stays one JSON document. Pass `{ essential: true }` to `logger.info` when the message is the command's answer or explains a warning or error, so it still prints. Data written with `logger.output`, `logger.json` or `logger.table`, warnings and errors are never hidden.
 
 ### Declaring the c8ctl version you need
 
