@@ -13,6 +13,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -54,7 +55,9 @@ let ctx: C8ctlContext;
 let events: C8ctlEvent[];
 
 beforeEach(async () => {
-	dir = mkdtempSync(join(tmpdir(), "c8ctl-auth-"));
+	// The real path, because the login client reports resolved paths and the
+	// temporary directory of macOS is behind a symbolic link.
+	dir = realpathSync(mkdtempSync(join(tmpdir(), "c8ctl-auth-")));
 	// Not created yet: the first login of a new installation.
 	dataDir = join(dir, "data");
 	idp = await startFakeIdp();
