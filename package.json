@@ -28,9 +28,6 @@
     "README.md",
     "LICENSE"
   ],
-  "bundleDependencies": [
-    "@camunda8/security-client"
-  ],
   "scripts": {
     "prepare": "node scripts/prepare-git-hooks.mjs",
     "build:vendor": "npm run build:vendor:element-template && npm run build:vendor:bpmnlint",
@@ -93,7 +90,7 @@
     "@camunda8/console-api": "0.5.0",
     "@camunda8/hub-api": "0.6.0",
     "@camunda8/orchestration-cluster-api": "11.0.0-alpha.79",
-    "@camunda8/security-client": "file:vendor/camunda8-security-client-0.0.0.tgz",
+    "@camunda8/security-client": "0.1.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "camunda-schema-bundler": "^2.8.0",
     "jsonc-parser": "^3.3.1",
