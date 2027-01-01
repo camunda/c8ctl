@@ -12,6 +12,7 @@ import {
 	sendClientCall,
 	TenantId,
 } from "../core/index.ts";
+import { stateOrDefault } from "../utils/index.ts";
 import { callOperation } from "./operations.ts";
 import {
 	type SearchJobsInput,
@@ -30,23 +31,33 @@ function invalid(field: string, message: string): C8ctlError {
 /**
  * `list jobs` takes the same filters as `search jobs`: state, type
  * (wildcards), process instance and definition keys, case-insensitive
- * type, and a date range.
+ * type, and a date range. It has a default state.
  */
-export type ListJobsInput = SearchJobsInput;
+export interface ListJobsInput extends Omit<SearchJobsInput, "state"> {
+	/** Job state. Default: `CREATED` or `FAILED`; `any` removes the state filter. */
+	state?: string;
+}
+
+/** The states `listJobs` keeps when the input names none. */
+export const DEFAULT_JOB_STATES = ["CREATED", "FAILED"] as const;
+
+function withDefaultState(input: ListJobsInput): SearchJobsInput {
+	return { ...input, state: stateOrDefault(input.state, DEFAULT_JOB_STATES) };
+}
 
 /** The search request `listJobs` sends. */
 export function listJobsRequest(
 	input: ListJobsInput,
 	tenantId: string | undefined,
 ) {
-	return searchJobsRequest(input, tenantId);
+	return searchJobsRequest(withDefaultState(input), tenantId);
 }
 
 export async function listJobs(
 	input: ListJobsInput & ClusterInput,
 	ctx: C8ctlContext = {},
 ): Promise<{ items: Job[] }> {
-	return searchJobs(input, ctx);
+	return searchJobs({ ...input, ...withDefaultState(input) }, ctx);
 }
 
 // ─── activate ────────────────────────────────────────────────────────────────

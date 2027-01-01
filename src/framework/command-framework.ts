@@ -13,6 +13,7 @@
  * Phase 2 of #230.
  */
 
+import { styleText } from "node:util";
 import type { CamundaClient } from "@camunda8/orchestration-cluster-api";
 import {
 	buildOperationRequest,
@@ -907,6 +908,12 @@ export interface ServiceBinding<
 		input: Input & { target: Target; tenantId?: string },
 		ctx: C8ctlContext,
 	): Promise<Output>;
+	/**
+	 * One line naming the default filters that apply to this input, printed
+	 * dimmed before the result (on stderr in JSON mode, like all info
+	 * messages); undefined when none apply.
+	 */
+	defaultCriteria?(input: Input): string | undefined;
 	/** Render the result for the terminal (table, JSON, message). */
 	render(output: Output, input: Input, scope: CommandScope): CommandResult;
 	/** Hints printed after the error message (see `CommandOptions`). */
@@ -953,6 +960,13 @@ export function defineServiceCommand<
 				{ ...input, ...clusterInputOf(ctx) },
 				{},
 			);
+			const criteria = binding.defaultCriteria?.(input);
+			if (criteria) {
+				// styleText leaves the text plain when stdout is no colour terminal.
+				ctx.logger.info(
+					ctx.logger.mode === "text" ? styleText("dim", criteria) : criteria,
+				);
+			}
 			return binding.render(output, input, ctx);
 		},
 		binding.errorHints ? { errorHints: binding.errorHints } : {},

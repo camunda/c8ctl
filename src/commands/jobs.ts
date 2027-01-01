@@ -10,11 +10,13 @@ import {
 import {
 	activateJobs,
 	activateJobsRequest,
+	DEFAULT_JOB_STATES,
 	listJobs,
 	listJobsRequest,
 	updateJob,
 	updateJobRequest,
 } from "../services/index.ts";
+import { defaultStateCriteria } from "../utils/index.ts";
 
 /** Parse an optional integer flag; an absent or empty flag is `undefined`. */
 function intFlag(value: string | undefined): number | undefined {
@@ -37,6 +39,8 @@ export const listJobsCommand = defineServiceCommand("list", "jobs", {
 	}),
 	dryRun: { command: "list jobs", request: listJobsRequest },
 	service: listJobs,
+	defaultCriteria: ({ state }) =>
+		defaultStateCriteria("Jobs", state, DEFAULT_JOB_STATES),
 	render: ({ items }) => ({
 		kind: "list",
 		items: items.map((job) => ({

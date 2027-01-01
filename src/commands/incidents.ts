@@ -6,7 +6,12 @@
  */
 
 import { defineServiceCommand } from "../framework/index.ts";
-import { listIncidents, listIncidentsRequest } from "../services/index.ts";
+import {
+	DEFAULT_INCIDENT_STATE,
+	listIncidents,
+	listIncidentsRequest,
+} from "../services/index.ts";
+import { defaultStateCriteria } from "../utils/index.ts";
 
 /**
  * List incidents
@@ -29,6 +34,8 @@ export const listIncidentsCommand = defineServiceCommand("list", "incident", {
 	}),
 	dryRun: { command: "list incidents", request: listIncidentsRequest },
 	service: listIncidents,
+	defaultCriteria: ({ state }) =>
+		defaultStateCriteria("Incidents", state, DEFAULT_INCIDENT_STATE),
 	render: ({ items }) => ({
 		kind: "list",
 		items: items.map((incident) => ({

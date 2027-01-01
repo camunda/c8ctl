@@ -66,7 +66,7 @@ List resources
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--all` | boolean |  | Fetch every page (keeps the default state filter of pi and ut; use --state=any for every state) |
+| `--all` | boolean |  | Fetch every page (keeps the default filters; use --state=any for every state, --allVersions for every pd version) |
 
 **Resource-specific flags:**
 
@@ -83,6 +83,7 @@ List resources
 | `--iid` | string |  | Case-insensitive filter by BPMN process ID |
 | `--iname` | string |  | Case-insensitive filter by name |
 | `--newest` | boolean |  | Newest first (by version, then key), so --limit keeps the newest |
+| `--allVersions` | boolean |  | Every version (list: without it, --version or --key, only the latest version) |
 
 </details>
 
@@ -122,7 +123,7 @@ List resources
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--state` | string |  | Filter by state |
+| `--state` | string |  | Filter by state (list: default ACTIVE, any for every state) |
 | `--processInstanceKey` | string |  | Filter by process instance key |
 | `--processDefinitionKey` | string |  | Filter by process definition key |
 | `--bpmnProcessId` | string |  | Filter by BPMN process ID |
@@ -141,7 +142,7 @@ List resources
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--state` | string |  | Filter by state |
+| `--state` | string |  | Filter by state (list: default CREATED and FAILED, any for every state) |
 | `--type` | string |  | Filter by job type |
 | `--processInstanceKey` | string |  | Filter by process instance key |
 | `--processDefinitionKey` | string |  | Filter by process definition key |
@@ -218,11 +219,12 @@ List resources
 
 ```bash
 c8 list pi                                                  # List process instances
-c8 list pd                                                  # List process definitions
+c8 list pd                                                  # List the latest version of each process definition
+c8 list pd --allVersions                                    # List every version of the process definitions
 c8 list pd --iname='*order*'                                # List process definitions by name, case-insensitive
 c8 list ut --assignee=john                                  # List the open user tasks assigned to john
-c8 list jobs --type='*service*'                             # List jobs with type containing "service"
-c8 list inc --processInstanceKey=2251799813685249 --includeCalled  # List incidents of a process instance and the instances it called
+c8 list jobs --type='*service*'                             # List created and failed jobs with type containing "service"
+c8 list inc --processInstanceKey=2251799813685249 --includeCalled  # List active incidents of a process instance and the instances it called
 c8 list users                                               # List users
 c8 list cluster-variables                                   # List cluster variables
 c8 list secrets                                             # List secret references (names only; Camunda 8.10+)
@@ -251,6 +253,7 @@ Search variables, element instances, wait states, message subscriptions and othe
 | `--iid` | string |  | Case-insensitive filter by BPMN process ID |
 | `--iname` | string |  | Case-insensitive filter by name |
 | `--newest` | boolean |  | Newest first (by version, then key), so --limit keeps the newest |
+| `--allVersions` | boolean |  | Every version (list: without it, --version or --key, only the latest version) |
 
 </details>
 
@@ -290,7 +293,7 @@ Search variables, element instances, wait states, message subscriptions and othe
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--state` | string |  | Filter by state |
+| `--state` | string |  | Filter by state (list: default ACTIVE, any for every state) |
 | `--processInstanceKey` | string |  | Filter by process instance key |
 | `--processDefinitionKey` | string |  | Filter by process definition key |
 | `--bpmnProcessId` | string |  | Filter by BPMN process ID |
@@ -309,7 +312,7 @@ Search variables, element instances, wait states, message subscriptions and othe
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--state` | string |  | Filter by state |
+| `--state` | string |  | Filter by state (list: default CREATED and FAILED, any for every state) |
 | `--type` | string |  | Filter by job type |
 | `--processInstanceKey` | string |  | Filter by process instance key |
 | `--processDefinitionKey` | string |  | Filter by process definition key |
@@ -484,13 +487,13 @@ c8 search auth --own --resourceType=CLUSTER_VARIABLE        # Search your own au
 | Deprecated | Use instead |
 | --- | --- |
 | `c8ctl search pi …` | `c8ctl list pi --state=any …` |
-| `c8ctl search pd …` | `c8ctl list pd --newest …` |
+| `c8ctl search pd …` | `c8ctl list pd --newest --allVersions …` |
 | `c8ctl search ut …` | `c8ctl list ut --state=any …` |
-| `c8ctl search inc …` | `c8ctl list inc …` |
-| `c8ctl search jobs …` | `c8ctl list jobs …` |
+| `c8ctl search inc …` | `c8ctl list inc --state=any …` |
+| `c8ctl search jobs …` | `c8ctl list jobs --state=any …` |
 | `c8ctl search users …` | `c8ctl list users …` |
 
-`--state=any` keeps every state, as `search` did. If you already pass `--state`, keep that value and leave out `--state=any`.
+`--state=any` keeps every state, as `search` did. If you already pass `--state`, keep that value and leave out `--state=any`. `--allVersions` keeps every version of a process definition.
 
 ---
 

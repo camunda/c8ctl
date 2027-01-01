@@ -25,7 +25,7 @@ c8 list pd --id order-process --dry-run
 ```
 
 ```expect json
-{"body": {"filter": {"processDefinitionId": "order-process"}}}
+{"body": {"filter": {"processDefinitionId": "order-process", "isLatestVersion": true}}}
 ```
 
 ### list pd --processDefinitionId is the process ID filter
@@ -56,12 +56,14 @@ c8 list pd --iid ORDER-PROCESS --iname "*order*" --sortBy Version --asc --limit 
 ORDER-PROCESS
 ```
 
-### list pd --newest sorts newest first
+### list pd --newest --allVersions sorts newest first
 
-Without `--newest`, `list pd` sends no sort and keeps the server's order.
+Without `--newest`, `list pd` sends no sort and keeps the server's order. The
+API rejects this sort for the latest versions only, so without `--allVersions`
+c8ctl sorts the results itself.
 
 ```sh
-c8 list pd --newest --limit 5 --dry-run
+c8 list pd --newest --allVersions --limit 5 --dry-run
 ```
 
 ```expect json
@@ -95,14 +97,42 @@ exit: 1
 
 ## List
 
-### list pd lists every definition of the tenant
+### list pd lists the latest version of each definition of the tenant
 
 ```sh
 c8 list pd --dry-run
 ```
 
 ```expect json
-{"command": "list process-definitions", "method": "POST", "url": "http://test-cluster/v2/process-definitions/search", "body": {"filter": {"tenantId": "<default>"}}}
+{"command": "list process-definitions", "method": "POST", "url": "http://test-cluster/v2/process-definitions/search", "body": {"filter": {"tenantId": "<default>", "isLatestVersion": true}}}
+```
+
+### list pd --allVersions lists every version
+
+```sh
+c8 list pd --allVersions --dry-run
+```
+
+```expect json
+{"command": "list process-definitions", "body": {"filter": {"tenantId": "<default>"}}}
+```
+
+```expect not-contains
+isLatestVersion
+```
+
+### list pd --version looks in every version
+
+```sh
+c8 list pd --id order-process --version 1 --dry-run
+```
+
+```expect json
+{"body": {"filter": {"processDefinitionId": "order-process", "version": 1}}}
+```
+
+```expect not-contains
+isLatestVersion
 ```
 
 ### list pd sends its filter flags

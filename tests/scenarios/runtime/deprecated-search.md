@@ -3,9 +3,10 @@
 `search` for process instances, process definitions, user tasks, incidents,
 jobs and users is deprecated in favour of `list`, which takes the same flags.
 The old forms still work: they print one notice on stderr naming the command
-to use instead, and send the same request as that command. `search pi` and
-`search ut` keep every state, so their notice names `list pi --state=any` and
-`list ut --state=any`. This scenario uses `--dry-run`, so it needs no cluster.
+to use instead, and send the same request as that command. They have none of
+the default filters of `list`, so their notices name `--state=any` (process
+instances, user tasks, incidents, jobs) and `--allVersions` (process
+definitions). This scenario uses `--dry-run`, so it needs no cluster.
 
 ### search pi prints a notice on stderr and sends the list pi --state=any request
 
@@ -35,18 +36,22 @@ deprecated
 {"dryRun": true, "command": "list process-instances", "method": "POST", "url": "http://test-cluster/v2/process-instances/search", "body": {"filter": {"tenantId": "<default>", "processDefinitionId": {"$like": "order*"}}}}
 ```
 
-### search jobs names list jobs
+### search jobs names list jobs --state=any
 
 ```sh
 c8 search jobs --type "*service*" --dry-run
 ```
 
 ```expect contains stderr
-Use 'c8ctl list jobs' with the same flags instead.
+Use 'c8ctl list jobs --state=any' with the same flags instead.
 ```
 
 ```expect json
 {"command": "list jobs", "url": "http://test-cluster/v2/jobs/search", "body": {"filter": {"tenantId": "<default>", "type": {"$like": "*service*"}}}}
+```
+
+```expect not-contains
+"state"
 ```
 
 ### search vars prints no notice
@@ -59,18 +64,22 @@ c8 search vars --name orderId --dry-run
 deprecated
 ```
 
-### search pd names list pd --newest
+### search pd names list pd --newest --allVersions
 
 ```sh
 c8 search pd --name "*order*" --dry-run
 ```
 
 ```expect contains stderr
-Use 'c8ctl list pd --newest' with the same flags instead.
+Use 'c8ctl list pd --newest --allVersions' with the same flags instead.
 ```
 
 ```expect json
 {"command": "list process-definitions", "url": "http://test-cluster/v2/process-definitions/search"}
+```
+
+```expect not-contains
+isLatestVersion
 ```
 
 ### search ut names list ut --state=any
@@ -87,18 +96,22 @@ Use 'c8ctl list ut --state=any' with the same flags instead.
 {"command": "list user-tasks", "url": "http://test-cluster/v2/user-tasks/search", "body": {"filter": {"tenantId": "<default>", "assignee": "demo"}}}
 ```
 
-### search inc names list inc
+### search inc names list inc --state=any
 
 ```sh
 c8 search inc --errorType JOB_NO_RETRIES --dry-run
 ```
 
 ```expect contains stderr
-Use 'c8ctl list inc' with the same flags instead.
+Use 'c8ctl list inc --state=any' with the same flags instead.
 ```
 
 ```expect json
 {"command": "list incidents", "url": "http://test-cluster/v2/incidents/search", "body": {"filter": {"tenantId": "<default>", "errorType": "JOB_NO_RETRIES"}}}
+```
+
+```expect not-contains
+"state"
 ```
 
 ### search users names list users

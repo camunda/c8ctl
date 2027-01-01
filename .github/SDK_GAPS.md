@@ -14,6 +14,14 @@ When a new SDK limitation is discovered during development, add it here followin
 
 ## Open Gaps
 
+- [ ] **`totalItems` is the page size for latest-version process definition searches on Camunda 8.8**
+  - **Component:** Camunda 8 REST API, not the SDK. Affects 8.8 (checked up to 8.8.51) and 8.9 before 8.9.9, with Elasticsearch or OpenSearch.
+  - **Behavior:** `POST /process-definitions/search` with `isLatestVersion: true` returns the number of items on the page as `page.totalItems`. Fixed in 8.9.9 and 8.10 by [camunda/camunda#55156](https://github.com/camunda/camunda/pull/55156); `stable/8.8` does not have the fix.
+  - **Affected:** `c8ctl list process-definition`, which lists only the latest versions by default, and the `listProcessDefinitions` service.
+  - **Impact:** Paging that stops at `totalItems` would end after the first page and leave out the other definitions without a warning.
+  - **Workaround (exception granted by a maintainer in [c8ctl#1713](https://github.com/camunda/c8ctl/pull/1713)):** `searchProcessDefinitions()` in `src/services/search.ts` passes `ignoreTotal` to `fetchAllPages()` (`src/core/client.ts`), which then reads pages until one is empty. This costs one extra request unless `--limit` is reached first.
+  - **Remediation:** Reported upstream in [camunda/camunda#74927](https://github.com/camunda/camunda/issues/74927). Remove `ignoreTotal` once c8ctl no longer supports an 8.8 release without the fix.
+
 - [ ] **Hub SDK sends the request unauthenticated when the token request fails**
   - **SDK:** `@camunda8/hub-api` **0.2.0**
   - **Behavior:** The request interceptor swallows the `CamundaAuthError` (`TOKEN_FETCH_FAILED`) from a failed OAuth token request (rejected credentials, unreachable `CAMUNDA_OAUTH_URL`) and sends the Hub request without an `Authorization` header.

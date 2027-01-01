@@ -80,6 +80,8 @@ export interface SearchProcessDefinitionsInput {
 	 * server decides which definitions a limit keeps. Default: newest first.
 	 */
 	serverOrder?: boolean;
+	/** Only the latest version of each process definition (per tenant). */
+	latestVersion?: boolean;
 }
 
 export function searchProcessDefinitionsRequest(
@@ -93,7 +95,10 @@ export function searchProcessDefinitionsRequest(
 	if (input.name) filter.name = toStringFilter(input.name);
 	if (input.version !== undefined) filter.version = input.version;
 	if (input.key) filter.processDefinitionKey = input.key;
-	if (input.serverOrder) {
+	if (input.latestVersion) filter.isLatestVersion = true;
+	// The API rejects a sort by version or key together with
+	// `isLatestVersion`, so `searchProcessDefinitions` sorts those itself.
+	if (input.serverOrder || input.latestVersion) {
 		return {
 			operation: "searchProcessDefinitions" as const,
 			body: { filter },
@@ -123,8 +128,10 @@ export async function searchProcessDefinitions(
 		input.tenantId ?? defaultTenantId,
 	);
 	const caseInsensitive = !!(input.iid || input.iname);
-	// If c8ctl filters the items itself, fetch all and limit the matches.
-	const maxItems = caseInsensitive ? undefined : input.limit;
+	// If c8ctl filters or sorts the items itself, fetch all and limit the
+	// matches.
+	const sortedHere = input.latestVersion && !input.serverOrder;
+	const maxItems = caseInsensitive || sortedHere ? undefined : input.limit;
 	let items = await callCluster(
 		(signal) =>
 			fetchAllPages(
@@ -133,6 +140,7 @@ export async function searchProcessDefinitions(
 				caseInsensitive ? CI_PAGE_SIZE : undefined,
 				maxItems,
 				signal,
+				{ ignoreTotal: input.latestVersion },
 			),
 		ctx,
 	);
@@ -328,6 +336,8 @@ export async function searchUserTasks(
 
 export interface SearchIncidentsInput {
 	state?: string;
+	/** Like `state`, but matched here instead of sent to the cluster. */
+	localState?: string;
 	processInstanceKey?: string;
 	processDefinitionKey?: string;
 	errorType?: string;
@@ -418,6 +428,7 @@ export async function searchIncidents(
 	const caseInsensitive = !!(
 		input.ierrorMessage ||
 		input.iid ||
+		input.localState ||
 		wildcardMessage
 	);
 	const rootKey = input.includeCalled
@@ -449,6 +460,7 @@ export async function searchIncidents(
 
 	if (caseInsensitive) {
 		items = items.filter((incident) => {
+			if (input.localState && incident.state !== input.localState) return false;
 			if (
 				input.ierrorMessage &&
 				!matchesCaseInsensitive(incident.errorMessage, input.ierrorMessage)
@@ -474,7 +486,8 @@ export async function searchIncidents(
 // ─── jobs ────────────────────────────────────────────────────────────────────
 
 export interface SearchJobsInput {
-	state?: string;
+	/** Job state; a list matches any of its states. */
+	state?: string | readonly string[];
 	type?: string;
 	processInstanceKey?: string;
 	processDefinitionKey?: string;
@@ -493,7 +506,10 @@ export function searchJobsRequest(
 	tenantId: string | undefined,
 ) {
 	const filter: Record<string, unknown> = { tenantId };
-	if (input.state) filter.state = input.state;
+	if (input.state) {
+		filter.state =
+			typeof input.state === "string" ? input.state : { $in: [...input.state] };
+	}
 	if (input.type) filter.type = toStringFilter(input.type);
 	if (input.processInstanceKey) {
 		filter.processInstanceKey = input.processInstanceKey;

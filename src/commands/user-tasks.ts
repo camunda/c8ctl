@@ -3,7 +3,12 @@
  */
 
 import { defineServiceCommand } from "../framework/index.ts";
-import { listUserTasks, listUserTasksRequest } from "../services/index.ts";
+import {
+	DEFAULT_USER_TASK_STATE,
+	listUserTasks,
+	listUserTasksRequest,
+} from "../services/index.ts";
+import { defaultStateCriteria } from "../utils/index.ts";
 
 /**
  * List user tasks
@@ -22,6 +27,8 @@ export const listUserTasksCommand = defineServiceCommand("list", "user-task", {
 	}),
 	dryRun: { command: "list user-tasks", request: listUserTasksRequest },
 	service: listUserTasks,
+	defaultCriteria: ({ state }) =>
+		defaultStateCriteria("User Tasks", state, DEFAULT_USER_TASK_STATE),
 	render: ({ items }) => ({
 		kind: "list",
 		items: items.map((task) => ({

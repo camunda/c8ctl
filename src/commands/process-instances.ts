@@ -14,6 +14,7 @@ import {
 	awaitProcessInstanceRequest,
 	createProcessInstance,
 	createProcessInstanceRequest,
+	DEFAULT_PROCESS_INSTANCE_STATE,
 	getProcessInstance,
 	getProcessInstanceRequest,
 	listProcessInstances,
@@ -30,6 +31,7 @@ import {
 	type ProcessInstanceModificationInstruction,
 } from "../services/index.ts";
 import {
+	defaultStateCriteria,
 	parseActivateFlag,
 	parseJsonObjectFlag,
 	parseMigrationMapping,
@@ -75,6 +77,12 @@ export const listProcessInstancesCommand = defineServiceCommand(
 			request: listProcessInstancesRequest,
 		},
 		service: listProcessInstances,
+		defaultCriteria: ({ state }) =>
+			defaultStateCriteria(
+				"Process Instances",
+				state,
+				DEFAULT_PROCESS_INSTANCE_STATE,
+			),
 		render: ({ items }, input, scope) => ({
 			kind: "list",
 			items: items.map((pi) => ({

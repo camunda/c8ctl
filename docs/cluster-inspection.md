@@ -257,11 +257,16 @@ c8 list inc
 c8 list incidents
 
 # Filter by state
-c8 list inc --state=ACTIVE
+c8 list inc --state=RESOLVED
+
+# Include every state, also resolved incidents
+c8 list inc --state=any
 
 # Filter by process instance
 c8 list inc --processInstanceKey=2251799813685249
 ```
+
+Without `--state`, `list inc` returns only active incidents. `--all` fetches every page and keeps that default; add `--state=any` for every state.
 
 ### Get an incident
 
@@ -287,7 +292,12 @@ c8 list jobs --type=email-service
 
 # Filter by state
 c8 list jobs --state=FAILED
+
+# Include every state, also completed and canceled jobs
+c8 list jobs --state=any
 ```
+
+Without `--state`, `list jobs` returns only jobs in state `CREATED` or `FAILED`. `--all` fetches every page and keeps that default; add `--state=any` for every state, for example to also see jobs in state `TIMED_OUT` or `RETRIES_UPDATED`.
 
 ### Activate jobs
 
@@ -335,7 +345,21 @@ c8 update job 2251799813685252 --timeout=60000
 
 ## Search and filters
 
-`list` and `search` take wildcard matching, case-insensitive matching, date range filtering and fine-grained query options. For process instances, process definitions, user tasks, incidents, jobs and users, use `list`: `search pi`, `search pd`, `search ut`, `search inc`, `search jobs` and `search users` are deprecated. They still work, print a deprecation notice on stderr, and will be removed in the next major version. `search pi` and `search ut` keep every state, so their equivalents are `list pi --state=any` and `list ut --state=any`. Use `search` for variables, element instances, wait states, message subscriptions, cluster variables and the other identity resources.
+`list` and `search` take wildcard matching, case-insensitive matching, date range filtering and fine-grained query options. For process instances, process definitions, user tasks, incidents, jobs and users, use `list`: `search pi`, `search pd`, `search ut`, `search inc`, `search jobs` and `search users` are deprecated. They still work, print a deprecation notice on stderr, and will be removed in the next major version. `search pi` and `search ut` keep every state, so their equivalents are `list pi --state=any` and `list ut --state=any`. Likewise, `search inc` and `search jobs` correspond to `list inc --state=any` and `list jobs --state=any`, and `search pd` to `list pd --newest --allVersions`. Use `search` for variables, element instances, wait states, message subscriptions, cluster variables and the other identity resources.
+
+### Default filters
+
+Without the flags in the last column, these commands list only what is usually of interest:
+
+| Command     | Lists by default                                       | To list everything |
+| :---------- | :----------------------------------------------------- | :----------------- |
+| `list pi`   | Active process instances                               | `--state=any`      |
+| `list ut`   | User tasks in state `CREATED`                          | `--state=any`      |
+| `list inc`  | Active incidents                                       | `--state=any`      |
+| `list jobs` | Jobs in state `CREATED` or `FAILED`                    | `--state=any`      |
+| `list pd`   | The latest version of each process definition          | `--allVersions`    |
+
+When a default applies, c8ctl prints a dimmed line that names it before the result. In JSON mode the line goes to stderr, so stdout holds only the result. `--state=<state>` replaces a default state; `--version` or `--key` on `list pd` looks in every version.
 
 ### Date range filtering
 
@@ -383,13 +407,13 @@ c8 list pi --state=any --between=2025-01-01..2025-01-31 --dateField=endDate
 c8 list ut --state=any --between=2025-03-03..2025-03-07 --dateField=dueDate
 
 # Incidents created today
-c8 list inc --between=2025-03-05..2025-03-05
+c8 list inc --state=any --between=2025-03-05..2025-03-05
 
 # Jobs created in a date range
-c8 list jobs --between=2025-01-01..2025-12-31
+c8 list jobs --state=any --between=2025-01-01..2025-12-31
 ```
 
-Without `--state`, `list pi` returns only active instances and `list ut` only open tasks in the range:
+Without `--state`, the [default filters](#default-filters) apply in the range too, for example only active instances and open tasks:
 
 ```bash
 c8 list pi --between=2025-01-01..2025-03-31
@@ -458,6 +482,12 @@ c8 list pd --name=Order
 c8 list pd --key=2251799813685249
 c8 list pd --id=order-process --name=Order
 
+# Every version, not only the latest one
+c8 list pd --id=order-process --allVersions
+
+# One version
+c8 list pd --id=order-process --version=3
+
 # Using a specific profile for this search
 c8 list pd --id=order-process --profile=prod
 ```
@@ -495,13 +525,13 @@ c8 list ut --state=any --between=2025-03-01..2025-03-31 --dateField=dueDate
 
 ```bash
 c8 list inc --state=ACTIVE
-c8 list inc --processInstanceKey=2251799813685249
+c8 list inc --state=any --processInstanceKey=2251799813685249
 c8 list inc --errorType=JOB_NO_RETRIES
 c8 list inc --errorMessage='*timeout*'
 c8 list inc --state=ACTIVE --errorType=JOB_NO_RETRIES
 
 # Filter by creation time
-c8 list inc --between=2025-03-01..2025-03-05
+c8 list inc --state=any --between=2025-03-01..2025-03-05
 
 # Include the incidents of the instances it called (requires --processInstanceKey)
 c8 list inc --processInstanceKey=2251799813685249 --includeCalled
@@ -512,12 +542,12 @@ c8 list inc --processInstanceKey=2251799813685249 --includeCalled
 ```bash
 c8 list jobs --type=email-service
 c8 list jobs --state=CREATED
-c8 list jobs --processInstanceKey=2251799813685249
+c8 list jobs --state=any --processInstanceKey=2251799813685249
 c8 list jobs --type=email-service --state=CREATED
 
 # Filter by date range
-c8 list jobs --between=2025-01-01..2025-12-31
-c8 list jobs --between=2025-01-01..2025-12-31 --dateField=lastUpdateTime
+c8 list jobs --state=any --between=2025-01-01..2025-12-31
+c8 list jobs --state=any --between=2025-01-01..2025-12-31 --dateField=lastUpdateTime
 ```
 
 ### Search variables

@@ -43,6 +43,22 @@ c8 list jobs --state FAILED --type scenario-runtime-job --limit 5 --sortBy Retri
 {"command": "list jobs", "url": "http://test-cluster/v2/jobs/search", "body": {"filter": {"tenantId": "<default>", "state": "FAILED", "type": "scenario-runtime-job"}}}
 ```
 
+### list jobs --state=any keeps every state
+
+Without `--state`, `list jobs` lists only created and failed jobs.
+
+```sh
+c8 list jobs --state=any --dry-run
+```
+
+```expect json
+{"command": "list jobs", "body": {"filter": {"tenantId": "<default>"}}}
+```
+
+```expect not-contains
+"state"
+```
+
 ### list jobs with --all and a date range
 
 ```sh
@@ -63,7 +79,7 @@ c8 list jobs --processInstanceKey 2251799813685250 --processDefinitionKey 225179
 ```
 
 ```expect json
-{"command": "list jobs", "body": {"filter": {"tenantId": "<default>", "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249"}}}
+{"command": "list jobs", "body": {"filter": {"tenantId": "<default>", "state": {"$in": ["CREATED", "FAILED"]}, "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249"}}}
 ```
 
 ## User tasks
@@ -272,6 +288,22 @@ c8 list inc --state ACTIVE --processInstanceKey 2251799813685250 --limit 5 --sor
 {"command": "list incidents", "url": "http://test-cluster/v2/incidents/search", "body": {"filter": {"tenantId": "<default>", "state": "ACTIVE", "processInstanceKey": "2251799813685250"}}}
 ```
 
+### list incident --state=any keeps every state
+
+Without `--state`, `list incident` lists only active incidents.
+
+```sh
+c8 list incident --state=any --dry-run
+```
+
+```expect json
+{"command": "list incidents", "body": {"filter": {"tenantId": "<default>"}}}
+```
+
+```expect not-contains
+"state"
+```
+
 ### list incident with --all and a date range
 
 ```sh
@@ -294,7 +326,7 @@ c8 list inc --errorType JOB_NO_RETRIES --errorMessage boom --processDefinitionKe
 ```
 
 ```expect json
-{"command": "list incidents", "body": {"filter": {"tenantId": "<default>", "errorType": "JOB_NO_RETRIES", "errorMessage": "boom", "processDefinitionKey": "2251799813685249", "processDefinitionId": "scenario-runtime-job"}}}
+{"command": "list incidents", "body": {"filter": {"tenantId": "<default>", "state": "ACTIVE", "errorType": "JOB_NO_RETRIES", "errorMessage": "boom", "processDefinitionKey": "2251799813685249", "processDefinitionId": "scenario-runtime-job"}}}
 ```
 
 ## Variables
