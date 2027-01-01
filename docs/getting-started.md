@@ -406,6 +406,32 @@ c8 list pi --profile=modeler:Cloud Cluster
 c8 deploy ./process.bpmn --profile=modeler:Local Dev
 ```
 
+### Log in as a user
+
+`c8 auth login` logs you in through the browser, at a cluster or Hub that offers user login:
+
+```bash
+c8 auth login https://camunda.example.com   # a cluster
+c8 auth login                               # SaaS Hub
+c8 auth logout https://camunda.example.com  # remove one login
+c8 auth logout                              # remove every login
+```
+
+> Commands do not send the token of a login yet. They still use the credentials of the profile or the environment.
+
+- **Profiles.** A login belongs to the profile with the same base URL. The path counts, so each physical tenant has its own login; a trailing `/v2` does not count. If no profile matches, `auth login` creates one. If several match, select one with `--profile <name>`. The login stays when you rename the profile.
+- **Several login clients.** If the component offers more than one, c8ctl asks which to use. In a script, pass `--client <id>`.
+- **Trust.** c8ctl sends Camunda SaaS logins only to SaaS Hub and SaaS clusters. For any other issuer, it shows the exact issuer and the host and port of the component, and asks if you trust them. Neither `--yes` nor `--insecure` answers this. Without a terminal, `auth login` fails until you add the pair to `auth-hosts.json` in the c8ctl data directory:
+
+  ```json
+  {"allowedHosts": {"https://idp.example.com/realms/camunda": ["camunda.example.com:443"]}}
+  ```
+
+- **http.** Only `localhost` and other loopback hosts may use http. `--insecure` allows it for other hosts.
+- **Not supported yet:** SaaS clusters with secure connectivity (PrivateLink).
+
+The logins are in the `auth` directory of the c8ctl data directory, in files that only your user can read. The tokens in them are not encrypted.
+
 ## Tenant resolution
 
 Tenants are resolved in the following order:

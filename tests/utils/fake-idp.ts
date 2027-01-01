@@ -1,0 +1,104 @@
+/**
+ * A Camunda component and its identity provider on one loopback server, for
+ * tests of the user login: the discovery document, the OpenID configuration,
+ * an authorization endpoint that approves at once, and the token and
+ * revocation endpoints.
+ */
+
+import { createServer } from "node:http";
+import { listenOnLoopback } from "./http-server.ts";
+
+export interface FakeIdp {
+	/** The component URL and, for this server, also the issuer. */
+	url: string;
+	/** `host:port` of `url`. */
+	host: string;
+	/** The refresh tokens that were revoked. */
+	revoked: string[];
+	/** The ids of the login clients the component advertises. */
+	clientIds: string[];
+	/** The issuer the component advertises; default: `url`. */
+	advertisedIssuer?: string;
+	/** Follow a login URL as a browser would, to the callback page. */
+	browse: (loginUrl: string) => Promise<void>;
+	close: () => Promise<void>;
+}
+
+const base64url = (value: unknown) =>
+	Buffer.from(JSON.stringify(value)).toString("base64url");
+
+export async function startFakeIdp(): Promise<FakeIdp> {
+	let issued = 0;
+	const server = createServer(async (req, res) => {
+		const url = new URL(req.url ?? "/", idp.url);
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		const json = (value: unknown) => {
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(JSON.stringify(value));
+		};
+		if (url.pathname.endsWith("/.well-known/camunda-auth")) {
+			json({
+				version: 1,
+				clients: idp.clientIds.map((id) => ({
+					id,
+					issuer: idp.advertisedIssuer ?? idp.url,
+					client_id: `oauth-${id}`,
+				})),
+			});
+		} else if (url.pathname === "/.well-known/openid-configuration") {
+			json({
+				issuer: idp.url,
+				authorization_endpoint: `${idp.url}/authorize`,
+				token_endpoint: `${idp.url}/token`,
+				revocation_endpoint: `${idp.url}/revoke`,
+				code_challenge_methods_supported: ["S256"],
+			});
+		} else if (url.pathname === "/authorize") {
+			const callback = new URL(url.searchParams.get("redirect_uri") ?? "");
+			callback.searchParams.set("code", "code");
+			callback.searchParams.set("state", url.searchParams.get("state") ?? "");
+			res.writeHead(302, { location: callback.href });
+			res.end();
+		} else if (url.pathname === "/token") {
+			issued++;
+			const claims = {
+				iss: idp.url,
+				aud: "camunda",
+				sub: "user-1",
+				preferred_username: "demo",
+				jti: issued,
+				exp: Math.floor(Date.now() / 1000) + 3600,
+			};
+			json({
+				access_token: `${base64url({ alg: "none" })}.${base64url(claims)}.sig`,
+				refresh_token: `refresh-${issued}`,
+				token_type: "Bearer",
+				expires_in: 3600,
+			});
+		} else if (url.pathname === "/revoke") {
+			idp.revoked.push(new URLSearchParams(body).get("token") ?? "");
+			res.writeHead(200);
+			res.end();
+		} else {
+			res.writeHead(404);
+			res.end();
+		}
+	});
+	const host = `127.0.0.1:${await listenOnLoopback(server)}`;
+	const idp: FakeIdp = {
+		url: `http://${host}`,
+		host,
+		revoked: [],
+		clientIds: ["c8ctl"],
+		browse: async (loginUrl) => {
+			await (await fetch(loginUrl)).text();
+		},
+		close: () =>
+			new Promise((resolve) => {
+				server.close(() => resolve());
+				server.closeAllConnections();
+			}),
+	};
+	return idp;
+}

@@ -41,6 +41,9 @@ export interface C8ctlContext extends DataDirs {
 	/** Cancels the service; it then rejects with code `cancelled`. */
 	signal?: AbortSignal;
 	onProgress?: (event: C8ctlEvent) => void;
+	/** Opens a URL in the user's browser, for a login. Without it, the login
+	 *  URL arrives as a `login-url` progress event (`data.url`). */
+	openUrl?: (url: string) => void | Promise<void>;
 	/** Used for all cluster requests, e.g. with the host's proxy and CAs. */
 	fetch?: FetchFn;
 	/**

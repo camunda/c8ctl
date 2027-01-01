@@ -570,7 +570,7 @@ export const HELP_COMMAND_GROUPS: readonly {
 	},
 	{
 		title: "Profiles & session",
-		verbs: ["add", "remove", "use", "which", "output"],
+		verbs: ["auth", "add", "remove", "use", "which", "output"],
 	},
 	{
 		title: "Plugins",

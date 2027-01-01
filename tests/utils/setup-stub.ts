@@ -1069,8 +1069,10 @@ Object.defineProperty(childProcess, "spawn", {
 			const { status, stdout, stderr } = fakeGh(argv.slice(1));
 			return fakeChild(status, { stdout, stderr });
 		}
-		// Browser openers: open (macOS), xdg-open (Linux), cmd.exe /c start.
-		if (["open", "xdg-open", "cmd.exe"].includes(basename(String(command)))) {
+		// Browser openers: open (macOS), xdg-open (Linux), rundll32.exe (Windows).
+		if (
+			["open", "xdg-open", "rundll32.exe"].includes(basename(String(command)))
+		) {
 			return fakeChild(0);
 		}
 		return Reflect.apply(realSpawn, childProcess, args);

@@ -106,26 +106,26 @@ describe("open command", () => {
 			assert.deepStrictEqual(args, [url]);
 		});
 
-		test("returns cmd.exe on Windows", () => {
+		test("returns rundll32.exe on Windows", () => {
 			const { command, args } = getBrowserCommand(url, "win32");
-			assert.strictEqual(command, "cmd.exe");
-			assert.deepStrictEqual(args, ["/c", "start", "", url]);
+			assert.strictEqual(command, "rundll32.exe");
+			assert.deepStrictEqual(args, ["url.dll,FileProtocolHandler", url]);
 		});
 
-		test("returns cmd.exe on WSL (WSL_DISTRO_NAME)", () => {
+		test("returns rundll32.exe on WSL (WSL_DISTRO_NAME)", () => {
 			const { command, args } = getBrowserCommand(url, "linux", {
 				WSL_DISTRO_NAME: "Ubuntu",
 			});
-			assert.strictEqual(command, "cmd.exe");
-			assert.deepStrictEqual(args, ["/c", "start", "", url]);
+			assert.strictEqual(command, "rundll32.exe");
+			assert.deepStrictEqual(args, ["url.dll,FileProtocolHandler", url]);
 		});
 
-		test("returns cmd.exe on WSL (WSL_INTEROP)", () => {
+		test("returns rundll32.exe on WSL (WSL_INTEROP)", () => {
 			const { command, args } = getBrowserCommand(url, "linux", {
 				WSL_INTEROP: "/run/WSL/1_interop",
 			});
-			assert.strictEqual(command, "cmd.exe");
-			assert.deepStrictEqual(args, ["/c", "start", "", url]);
+			assert.strictEqual(command, "rundll32.exe");
+			assert.deepStrictEqual(args, ["url.dll,FileProtocolHandler", url]);
 		});
 
 		test("defaults to xdg-open for unknown platforms", () => {
@@ -353,7 +353,7 @@ describe("feedback command", () => {
 				'const { syncBuiltinESMExports } = require("node:module");',
 				"const original = cp.spawn;",
 				"cp.spawn = function (command, ...rest) {",
-				'\tif (["open", "xdg-open", "cmd", "cmd.exe", "start"].includes(String(command).split(/[\\\\/]/).pop().toLowerCase())) {',
+				'\tif (["open", "xdg-open", "cmd", "cmd.exe", "start", "rundll32.exe"].includes(String(command).split(/[\\\\/]/).pop().toLowerCase())) {',
 				`\t\tfs.writeFileSync(${JSON.stringify(marker)}, String(command));`,
 				"\t}",
 				"\treturn original.call(this, command, ...rest);",

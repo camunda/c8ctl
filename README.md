@@ -178,6 +178,7 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `sync` - Synchronize plugins
 - `init` - Create a new plugin from the TypeScript or JavaScript template
 - `doctor` - Diagnose plugin loading state and collisions
+- `auth` - Log in to Camunda in the browser, or log out
 - `use` - Set active profile or tenant
 - `output` - Show or set output format
 - `completion` - Generate shell completion script
@@ -191,7 +192,7 @@ c8ctl <verb> <resource> [arguments] [flags]
 - `help` (alias: `menu`) - Show help
 - `which` - Show active profile or output mode
 
-**Resources**: activity-events, activity-events-csv, authorization (auth), backup, backup-schedule, backups, catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, client, clients, cluster, cluster-encryption, cluster-registration, cluster-registrations, cluster-usage-metrics, cluster-variable, clusters, element-instance (ei), environments, external-idp, external-idp-credential, external-idps, failover, file, files, folder, form, from-backup, group, incident (inc), info, ip-allowlist, ip-ranges, ip-whitelist, job, jobs, mapping-rule (mr), member, members, message (msg), message-subscription, monitoring, monitoring-client, monitoring-client-password, monitoring-clients, parameters, plugin, process-definition (pd), process-instance (pi), profile, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, resource, restore-status, role, secret, secure-connectivity, secure-connectivity-status, tenant, topology, user, user-task (ut), variable (var, vars), version, versions, wait-state (ws), workspace, workspace-environments, workspaces
+**Resources**: activity-events, activity-events-csv, authorization (auth), backup, backup-schedule, backups, catalog-asset, catalog-asset-file-usages, catalog-asset-project-usages, catalog-assets, client, clients, cluster, cluster-encryption, cluster-registration, cluster-registrations, cluster-usage-metrics, cluster-variable, clusters, element-instance (ei), environments, external-idp, external-idp-credential, external-idps, failover, file, files, folder, form, from-backup, group, incident (inc), info, ip-allowlist, ip-ranges, ip-whitelist, job, jobs, login, logout, mapping-rule (mr), member, members, message (msg), message-subscription, monitoring, monitoring-client, monitoring-client-password, monitoring-clients, parameters, plugin, process-definition (pd), process-instance (pi), profile, project, project-catalog-asset-usages, project-environments, project-snapshot, project-snapshot-external-resources, project-snapshot-review, project-snapshots, projects, recently-deleted-files, recently-deleted-folders, recently-deleted-projects, recently-deleted-workspaces, resource, restore-status, role, secret, secure-connectivity, secure-connectivity-status, tenant, topology, user, user-task (ut), variable (var, vars), version, versions, wait-state (ws), workspace, workspace-environments, workspaces
 <!-- verb-resource-list:end -->
 
 **Tip**: Run `c8ctl help <command>` to see detailed help for specific commands with all available flags.
@@ -230,6 +231,8 @@ Files:
 
 - `profiles.json`: Saved cluster configurations
 - `session.json`: Active profile, tenant, and output mode
+- `auth/`: Logins of `c8ctl auth login`
+- `auth-hosts.json`: Hosts you trust with the logins of an issuer
 - `plugins.json`: Plugin registry tracking installed plugins
 - `extensions/`: Cached specs and commands of runtime OpenAPI extensions
 

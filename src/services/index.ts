@@ -2,6 +2,8 @@
 // framework, composition root). Hosts outside c8ctl use the curated
 // `src/internal/index.ts` instead.
 
+export * from "./auth.ts";
+export * from "./auth-hosts.ts";
 export * from "./catalogs.ts";
 export * from "./client.ts";
 export * from "./cluster-variables.ts";
