@@ -28,7 +28,7 @@ describe("list filters", () => {
 		);
 		assert.deepStrictEqual(body.filter, {
 			tenantId: "t",
-			state: { $in: ["CREATED", "FAILED"] },
+			state: { $in: ["CREATED", "FAILED", "RETRIES_UPDATED", "TIMED_OUT"] },
 			processInstanceKey: "1",
 			processDefinitionKey: "2",
 		});

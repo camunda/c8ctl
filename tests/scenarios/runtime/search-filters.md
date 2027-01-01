@@ -79,7 +79,7 @@ c8 list jobs --processInstanceKey 2251799813685250 --processDefinitionKey 225179
 ```
 
 ```expect json
-{"command": "list jobs", "body": {"filter": {"tenantId": "<default>", "state": {"$in": ["CREATED", "FAILED"]}, "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249"}}}
+{"command": "list jobs", "body": {"filter": {"tenantId": "<default>", "state": {"$in": ["CREATED", "FAILED", "RETRIES_UPDATED", "TIMED_OUT"]}, "processInstanceKey": "2251799813685250", "processDefinitionKey": "2251799813685249"}}}
 ```
 
 ## User tasks
