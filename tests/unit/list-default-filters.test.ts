@@ -8,6 +8,10 @@
 import assert from "node:assert";
 import { createServer, type Server } from "node:http";
 import { after, before, beforeEach, describe, test } from "node:test";
+import {
+	defaultStateCriteria,
+	stateOrDefault,
+} from "../../src/utils/command-local/search-helpers.ts";
 import { c8WithEnv } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -182,5 +186,26 @@ describe("the line naming the default filter", () => {
 			const { stdout } = await run("list", resource, "--state=any");
 			assert.doesNotMatch(stdout, /\(default, use/, resource);
 		}
+	});
+});
+
+describe("default state helpers", () => {
+	test("stateOrDefault: a state wins, any removes the filter", () => {
+		assert.strictEqual(stateOrDefault(undefined, "ACTIVE"), "ACTIVE");
+		assert.strictEqual(stateOrDefault("", "ACTIVE"), "ACTIVE");
+		assert.strictEqual(stateOrDefault("RESOLVED", "ACTIVE"), "RESOLVED");
+		assert.strictEqual(stateOrDefault("any", "ACTIVE"), undefined);
+		assert.strictEqual(stateOrDefault("ANY", "ACTIVE"), undefined);
+	});
+
+	test("defaultStateCriteria: names every default state, or nothing", () => {
+		assert.strictEqual(
+			defaultStateCriteria("Jobs", undefined, ["CREATED", "FAILED"]),
+			'Listing Jobs where \'state\' = "CREATED" or "FAILED" (default, use --state=any for every state)',
+		);
+		assert.strictEqual(
+			defaultStateCriteria("Incidents", "RESOLVED", "ACTIVE"),
+			undefined,
+		);
 	});
 });

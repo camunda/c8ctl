@@ -861,7 +861,8 @@ export async function fetchAllPages<
 		/**
 		 * Do not stop at `totalItems`: some searches (e.g. the latest version
 		 * of each process definition on Camunda 8.8) report the size of the
-		 * page there. Pages until one is empty or has no cursor.
+		 * page there; see `.github/SDK_GAPS.md`. Pages until one is empty or
+		 * has no cursor.
 		 */
 		ignoreTotal?: boolean;
 		/** Where to start: a caller's `after` cursor or `from` offset. */
