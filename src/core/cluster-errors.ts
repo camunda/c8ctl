@@ -4,6 +4,7 @@
  */
 
 import {
+	C8CTL_ERROR_CODES,
 	C8ctlError,
 	type C8ctlErrorCode,
 	isC8ctlError,
@@ -261,6 +262,10 @@ export function clusterErrorCode(
 	return "unknown";
 }
 
+function isErrorCode(code: unknown): code is C8ctlErrorCode {
+	return typeof code === "string" && Object.hasOwn(C8CTL_ERROR_CODES, code);
+}
+
 /**
  * A `C8ctlError` for a failed cluster request. The message is the one the
  * CLI showed before (`normalizeToError`); the original error is the
@@ -268,6 +273,19 @@ export function clusterErrorCode(
  */
 export function classifyClusterError(error: unknown): C8ctlError {
 	if (isC8ctlError(error)) return error;
+	// A user login that gives no token: the SDK wraps the error of the hook.
+	// The code of a create that may have been applied comes first.
+	if (!outcomeUnknownOf(error)) {
+		for (const cause of causeChain(error)) {
+			if (isC8ctlError(cause)) return cause;
+			// After a 401 the SDK keeps only a copy of the error.
+			if (cause.name === "C8ctlError" && isErrorCode(cause.code)) {
+				return new C8ctlError(cause.code, String(cause.message), {
+					cause: redactError(error),
+				});
+			}
+		}
+	}
 	const configError = invalidConnection(error);
 	if (isC8ctlError(configError)) return configError;
 	// A create whose answer was lost stays outcome-unknown even when a later

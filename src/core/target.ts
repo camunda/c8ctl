@@ -46,7 +46,7 @@ export function resolveTarget(
 		});
 	}
 	return {
-		config: profileToClusterConfig(profile),
+		config: profileToClusterConfig(profile, ctx),
 		defaultTenantId: profile.defaultTenantId,
 	};
 }

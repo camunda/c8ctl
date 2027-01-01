@@ -456,6 +456,16 @@ async function evaluateCluster({
 			warnings: response.warnings.map(({ message }) => ({ message })),
 		};
 	} catch (error) {
+		// The user login gave no token, so nothing was sent: the message says
+		// what to do.
+		if (
+			isC8ctlError(error) &&
+			(error.code === "login-required" || error.details?.authCode !== undefined)
+		) {
+			throw new Error(`${error.message}\n  Hint: ${LOCAL_HINT}`, {
+				cause: error,
+			});
+		}
 		// The cluster's answer (status, title, detail) is the error's problem;
 		// without one, the cluster was not reached.
 		const classified = classifyClusterError(

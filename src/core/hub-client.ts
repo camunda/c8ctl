@@ -65,9 +65,9 @@ export interface HubClientOptions {
 }
 
 /**
- * The bearer-token provider of the signed-in user, if any. There is no user
- * login yet, so Hub requests authenticate with the API client credentials
- * from the environment.
+ * The bearer-token provider of the signed-in user, if any. The public Hub API
+ * does not accept user tokens yet, so Hub requests authenticate with the API
+ * client credentials from the environment.
  */
 export function hubTokenProvider(): HubTokenProvider | undefined {
 	return undefined;
