@@ -9,6 +9,7 @@
 import {
 	type C8ctlContext,
 	C8ctlError,
+	type C8ctlErrorCode,
 	displayRequestUrl,
 	isRecord,
 	type Logger,
@@ -164,6 +165,20 @@ async function trustHost(
 	await trustAuthHost({ issuer, host }, service);
 }
 
+/**
+ * Say how to fix a directory that other users can write to. A umask of 0002,
+ * the default of some Linux distributions, creates the data directory so.
+ */
+function withPermissionHint(error: C8ctlError): C8ctlError {
+	const { reason, path } = error.details ?? {};
+	if (reason !== "writable-by-others" || typeof path !== "string") return error;
+	return new C8ctlError(
+		error.code,
+		`The login was not saved, because other users can write to ${path}. Remove their write access (chmod go-w), then log in again.`,
+		{ details: error.details, cause: error },
+	);
+}
+
 /** Log in, answering each question that a service error asks, once each. */
 async function loginWithQuestions(
 	ctx: CommandContext,
@@ -197,6 +212,8 @@ async function loginWithQuestions(
 						`${error.message} Use https, or pass --insecure to allow http.`,
 						{ details: error.details, cause: error },
 					);
+				case "auth-storage-failed":
+					throw withPermissionHint(error);
 				default:
 					throw error;
 			}
@@ -306,11 +323,14 @@ async function logoutAll(ctx: CommandContext, service: C8ctlContext) {
 	for (const entry of entries) {
 		if (entry.status === "logged-out") continue;
 		failed++;
-		ctx.logger.error(
+		const [message, code]: [string, C8ctlErrorCode] =
 			entry.status === "failed"
-				? `A login was not removed: ${entry.error.message}`
-				: `The login file ${entry.fileHash}.json in the auth directory cannot be read, so it was kept. Delete it to remove the login.`,
-		);
+				? [`A login was not removed: ${entry.error.message}`, entry.error.code]
+				: [
+						`The login file ${entry.fileHash}.json in the auth directory cannot be read, so it was kept. Delete it to remove the login.`,
+						"auth-storage-failed",
+					];
+		ctx.logger.error(message, undefined, { code });
 	}
 	if (failed > 0) {
 		throw new SilentError(`${failed} logins were not removed`);

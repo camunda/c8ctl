@@ -7,6 +7,7 @@ import assert from "node:assert";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -41,6 +42,10 @@ import { type FakeIdp, startFakeIdp } from "../utils/fake-idp.ts";
 const FAKE_TTY = pathToFileURL(
 	join(import.meta.dirname, "..", "utils", "fake-tty.ts"),
 ).href;
+
+// The login client refuses a directory that the group can write to, which a
+// umask of 0002 creates. Subprocesses inherit this.
+process.umask(0o022);
 
 let dir: string;
 let dataDir: string;
@@ -241,6 +246,18 @@ describe("target of a login", () => {
 		});
 	});
 
+	test("only /v2 is removed: another version-like segment names a tenant", async () => {
+		await saveProfile("root", "https://oc.example.com/physical-tenants");
+		for (const segment of ["v1", "v3", "V10"]) {
+			const url = `https://oc.example.com/physical-tenants/${segment}`;
+			for (const suffix of ["", "/", "/v2"]) {
+				const target = await resolveAuthTarget({ url: url + suffix }, ctx);
+				assert.strictEqual(target.url, url);
+				assert.strictEqual(target.create, true, url + suffix);
+			}
+		}
+	});
+
 	test("a SaaS profile with a zeebe host uses the api host", async () => {
 		await saveProfile("saas", "https://bru-2.zeebe.camunda.io/cluster-id");
 		const target = await resolveAuthTarget(
@@ -423,6 +440,33 @@ describe("login and logout services", () => {
 		assert.deepStrictEqual(
 			entries.map((e) => e.status),
 			["logged-out", "logged-out"],
+		);
+		assert.deepStrictEqual(idp.revoked.sort(), ["refresh-1", "refresh-2"]);
+	});
+
+	test("an invalid hosts file stops logins and tokens, but no logout", async () => {
+		await trust();
+		const a = `${idp.url}/a`;
+		await authLogin({ url: a }, ctx);
+		await authLogin({ url: `${idp.url}/b` }, ctx);
+		writeFileSync(join(dataDir, "auth-hosts.json"), "not json");
+
+		const invalid = { code: "invalid-config" };
+		await assert.rejects(authLogin({ url: a }, ctx), invalid);
+		await assert.rejects(
+			getAuthAccessToken({ url: a, targetUrl: a }, ctx),
+			invalid,
+		);
+
+		assert.strictEqual((await listAuthLogins({}, ctx)).logins.length, 2);
+		assert.strictEqual(
+			(await authLogout({ url: a }, ctx)).status,
+			"logged-out",
+		);
+		const { entries } = await authLogoutAll({}, ctx);
+		assert.deepStrictEqual(
+			entries.map((e) => e.status),
+			["logged-out"],
 		);
 		assert.deepStrictEqual(idp.revoked.sort(), ["refresh-1", "refresh-2"]);
 	});
@@ -676,6 +720,20 @@ describe("auth commands", () => {
 		assert.strictEqual((await listAuthLogins({}, ctx)).logins.length, 1);
 	});
 
+	test("a data directory that others can write to fails with the fix", async () => {
+		await trust();
+		chmodSync(dataDir, 0o775);
+		const { status, output } = await login();
+		if (process.platform === "win32") {
+			// Windows has no such permission bits.
+			assert.strictEqual(status, 0, output);
+			return;
+		}
+		assert.strictEqual(status, 1, output);
+		assert.ok(output.includes(`other users can write to ${dataDir}.`), output);
+		assert.match(output, /chmod go-w/);
+	});
+
 	test("a dry run shows the target and changes nothing", async () => {
 		const result = await c8("auth", "login", idp.url, "--dry-run");
 		assert.strictEqual(result.status, 0, result.stderr);
@@ -754,5 +812,41 @@ syncBuiltinESMExports();
 		assert.strictEqual(result.status, 1);
 		assert.match(result.stderr, /cannot be read/);
 		assert.ok(existsSync(join(dataDir, "auth", file)));
+	});
+
+	test("each login that logout --json keeps has a stable error code", async () => {
+		await trust();
+		await authLogin({ url: `${idp.url}/a` }, ctx);
+		await authLogin({ url: `${idp.url}/b` }, ctx);
+		const auth = join(dataDir, "auth");
+		const [corrupt, newer] = readdirSync(auth).filter((f) =>
+			f.endsWith(".json"),
+		);
+		writeFileSync(join(auth, corrupt), "not json");
+		// A file of a later version of the login client cannot be removed.
+		const login = JSON.parse(readFileSync(join(auth, newer), "utf-8"));
+		writeFileSync(
+			join(auth, newer),
+			JSON.stringify({ ...login, version: 999 }),
+		);
+
+		const { entries } = await authLogoutAll({}, ctx);
+		const failed = entries.find((e) => e.status === "failed");
+		assert.strictEqual(failed?.error.code, "auth-storage-failed");
+		assert.strictEqual(failed.error.details?.authCode, "unsupported-version");
+
+		const result = await c8("auth", "logout", "--json");
+		assert.strictEqual(result.status, 1);
+		const records = result.stderr
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		assert.deepStrictEqual(
+			records.map(({ status, code }) => ({ status, code })),
+			[
+				{ status: "error", code: "auth-storage-failed" },
+				{ status: "error", code: "auth-storage-failed" },
+			],
+		);
 	});
 });

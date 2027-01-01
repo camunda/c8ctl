@@ -13,6 +13,7 @@ import { join, resolve } from "node:path";
 import type {
 	AnyAuthError,
 	AuthContext,
+	AuthErrorData,
 	AuthWarning,
 	LogoutEntry,
 	StoredLogin,
@@ -21,9 +22,11 @@ import {
 	type C8ctlContext,
 	C8ctlError,
 	type C8ctlErrorCode,
+	type C8ctlErrorData,
 	cancelledError,
 	displayRequestUrl,
 	emit,
+	gatewayRoot,
 	getUserDataDir,
 	MODELER_PREFIX,
 	throwIfCancelled,
@@ -55,10 +58,14 @@ const loadClient = () => import("@camunda8/security-client");
 
 // ─── Context and errors ──────────────────────────────────────────────────────
 
+/**
+ * Without `allowedHosts`, the client sends no token to any host. Only a call
+ * that needs the list adds it (`withAllowedHosts`), so an invalid hosts file
+ * never stops a logout or the list of logins.
+ */
 function authContext(ctx: C8ctlContext): AuthContext {
 	return {
 		tokenDir: resolve(join(ctx.dataDir ?? getUserDataDir(), "auth")),
-		allowedHosts: allowedAuthHosts(ctx),
 		...(ctx.signal && { signal: ctx.signal }),
 		...(ctx.fetch && { fetch: ctx.fetch }),
 		...(ctx.openUrl && { openUrl: ctx.openUrl }),
@@ -82,7 +89,13 @@ function authContext(ctx: C8ctlContext): AuthContext {
 	};
 }
 
-function codeOf(error: AnyAuthError): C8ctlErrorCode {
+/** Add the hosts that may receive a token; fails when the file is invalid. */
+const withAllowedHosts = (
+	authCtx: AuthContext,
+	ctx: C8ctlContext,
+): AuthContext => ({ ...authCtx, allowedHosts: allowedAuthHosts(ctx) });
+
+function codeOf(error: AnyAuthError | AuthErrorData): C8ctlErrorCode {
 	switch (error.code) {
 		case "discovery-not-found":
 		case "discovery-failed":
@@ -114,7 +127,7 @@ function codeOf(error: AnyAuthError): C8ctlErrorCode {
 }
 
 /** The `C8ctlError` of an error of the client; `details.authCode` is its code. */
-function mapAuthError(error: AnyAuthError): C8ctlError {
+function mapAuthError(error: AnyAuthError | AuthErrorData): C8ctlError {
 	if (error.code === "aborted") return cancelledError(error);
 	return new C8ctlError(codeOf(error), error.message, {
 		...(error.code === "client-not-found" && { field: "discoveryClientId" }),
@@ -189,8 +202,9 @@ function invalidUrl(message: string): C8ctlError {
 }
 
 /**
- * The component a base URL belongs to: the URL without the API version and
- * without a trailing slash. The path stays, as it names the physical tenant.
+ * The component a base URL belongs to: the URL without a trailing `/v2` and
+ * without a trailing slash. The rest of the path stays, as it names the
+ * physical tenant, which can look like a version (`v1`).
  */
 function componentUrlOf(input: string): URL {
 	const url = URL.parse(input.trim());
@@ -204,10 +218,7 @@ function componentUrlOf(input: string): URL {
 	}
 	const component = new URL(url.origin);
 	component.hostname = saasApiHostname(url.hostname);
-	component.pathname = url.pathname
-		.replace(/\/+$/, "")
-		.replace(/\/v\d+$/i, "")
-		.replace(/\/+$/, "");
+	component.pathname = gatewayRoot(url.pathname);
 	return component;
 }
 
@@ -367,7 +378,7 @@ export async function authLogin(
 					...(input.allowHttp && { allowHttp: true }),
 					...(port !== undefined && { port }),
 				},
-				authCtx,
+				withAllowedHosts(authCtx, ctx),
 			),
 		);
 	} catch (error) {
@@ -443,12 +454,31 @@ export async function authLogout(
 	return { ...target, status, warnings };
 }
 
+/** One login file. `unreadable`: it is corrupt, and was kept. */
+export type AuthLogoutEntry =
+	| Exclude<LogoutEntry, { status: "failed" }>
+	| {
+			fileHash: string;
+			key?: string;
+			status: "failed";
+			error: C8ctlErrorData;
+	  };
+
 /** Remove every login. One that fails does not stop the others. */
 export async function authLogoutAll(
 	_input: Record<string, never> = {},
 	ctx: C8ctlContext = {},
-): Promise<{ entries: LogoutEntry[] }> {
-	return callClient(ctx, (client, authCtx) => client.logoutAll({}, authCtx));
+): Promise<{ entries: AuthLogoutEntry[] }> {
+	const { entries } = await callClient(ctx, (client, authCtx) =>
+		client.logoutAll({}, authCtx),
+	);
+	return {
+		entries: entries.map((entry) =>
+			entry.status === "failed"
+				? { ...entry, error: mapAuthError(entry.error).toJSON() }
+				: entry,
+		),
+	};
 }
 
 /** The stored logins, without tokens. */
@@ -490,7 +520,7 @@ export async function getAuthAccessToken(
 	return callClient(ctx, (client, authCtx) =>
 		client.getAccessToken(
 			{ key, targetUrl, ...(forceRefresh && { forceRefresh: true }) },
-			authCtx,
+			withAllowedHosts(authCtx, ctx),
 		),
 	);
 }

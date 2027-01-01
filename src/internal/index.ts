@@ -41,6 +41,7 @@ export {
 	type AuthAccessTokenInput,
 	type AuthLoginInput,
 	type AuthLoginResult,
+	type AuthLogoutEntry,
 	type AuthLogoutResult,
 	type AuthorizationKeyInput,
 	type AuthTarget,
