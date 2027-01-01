@@ -168,16 +168,19 @@ export function allowedAuthHosts(ctx: C8ctlContext): Record<string, string[]> {
 	return Object.fromEntries(merged);
 }
 
-/** A holder only reads and writes one small file, so this is generous. */
+/** A holder only reads and writes small files, so this is generous. */
 const LOCK_TIMEOUT_MS = 10_000;
 const LOCK_RETRY_MS = 25;
 
 /**
- * Create the lock file of the hosts file, waiting while another process
- * (the CLI or a host that shares the data directory) has it. Returns its path.
+ * Create the lock file of `path`, a file in the data directory, waiting while
+ * another process (the CLI or a host that shares the data directory) has it.
+ * Returns the lock's path.
  */
-async function acquireHostsLock(ctx: C8ctlContext): Promise<string> {
-	const path = authHostsFile(ctx);
+async function acquireFileLock(
+	path: string,
+	ctx: C8ctlContext,
+): Promise<string> {
 	const lock = `${path}.lock`;
 	const deadline = Date.now() + LOCK_TIMEOUT_MS;
 	for (;;) {
@@ -200,6 +203,20 @@ async function acquireHostsLock(ctx: C8ctlContext): Promise<string> {
 			}
 		}
 		await sleep(LOCK_RETRY_MS);
+	}
+}
+
+/** Run `change` while holding the lock of `path`; always releases it. */
+export async function withFileLock<T>(
+	path: string,
+	ctx: C8ctlContext,
+	change: () => T | Promise<T>,
+): Promise<T> {
+	const lock = await acquireFileLock(path, ctx);
+	try {
+		return await change();
+	} finally {
+		rmSync(lock, { force: true });
 	}
 }
 
@@ -248,8 +265,7 @@ export async function trustAuthHost(
 	} catch (error) {
 		throw fsError(error, path, "write to");
 	}
-	const lock = await acquireHostsLock(ctx);
-	try {
+	await withFileLock(path, ctx, () => {
 		// Read again: another process may have added a pair before the lock.
 		const hosts = readUserHosts(ctx);
 		const current = hosts.get(issuer) ?? [];
@@ -257,9 +273,7 @@ export async function trustAuthHost(
 			hosts.set(issuer, [...current, host]);
 			writeUserHosts(path, hosts);
 		}
-	} finally {
-		rmSync(lock, { force: true });
-	}
+	});
 	return { issuer, host };
 }
 

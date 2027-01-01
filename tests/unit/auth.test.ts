@@ -84,7 +84,9 @@ function saveProfile(name: string, baseUrl: string) {
 }
 
 /** Save profiles as a c8ctl from before profile ids did. */
-function writeProfiles(profiles: { name: string; baseUrl: string }[]) {
+function writeProfiles(
+	profiles: { name: string; baseUrl: string; id?: string }[],
+) {
 	mkdirSync(dataDir, { recursive: true });
 	writeFileSync(join(dataDir, "profiles.json"), JSON.stringify({ profiles }));
 }
@@ -380,6 +382,58 @@ describe("login and logout services", () => {
 			ctx,
 		);
 		assert.ok(token.accessToken);
+	});
+
+	test("concurrent first logins of a profile without an id share one key", async () => {
+		await trust();
+		writeProfiles([{ name: "old", baseUrl: `${idp.url}/v2` }]);
+		const lock = join(dataDir, "profiles.json.lock");
+		const lockedInBrowser: boolean[] = [];
+		const browserCtx: C8ctlContext = {
+			...ctx,
+			openUrl: (url) => {
+				lockedInBrowser.push(existsSync(lock));
+				void idp.browse(url);
+			},
+		};
+		await Promise.all([
+			authLogin({ url: idp.url }, browserCtx),
+			authLogin({ url: idp.url }, browserCtx),
+		]);
+		const { id } = await getProfile({ name: "old" }, ctx);
+		assert.ok(id);
+		assert.deepStrictEqual(
+			(await listAuthLogins({}, ctx)).logins.map((l) => l.key),
+			[id],
+		);
+		assert.ok(lockedInBrowser.length > 0);
+		assert.ok(!lockedInBrowser.includes(true), "released before the browser");
+		assert.ok(!existsSync(lock));
+	});
+
+	test("a first login that waited for another one uses the id it saved", async () => {
+		await trust();
+		const profile = { name: "old", baseUrl: `${idp.url}/v2` };
+		writeProfiles([profile]);
+		const lock = join(dataDir, "profiles.json.lock");
+		writeFileSync(lock, "");
+		// The call has read the profile, without an id, when it returns.
+		const login = authLogin({ url: idp.url }, ctx);
+		writeProfiles([{ ...profile, id: "saved-meanwhile" }]);
+		rmSync(lock);
+		await login;
+		const keys = async () =>
+			(await listAuthLogins({}, ctx)).logins.map((l) => l.key);
+		assert.deepStrictEqual(await keys(), ["saved-meanwhile"]);
+		assert.strictEqual(
+			(await getProfile({ name: "old" }, ctx)).id,
+			"saved-meanwhile",
+		);
+
+		// A profile with an id needs no lock, so a held one does not matter.
+		writeFileSync(lock, "");
+		await authLogin({ url: idp.url }, ctx);
+		assert.deepStrictEqual(await keys(), ["saved-meanwhile"]);
 	});
 
 	test("two physical tenants on one host have separate logins", async () => {

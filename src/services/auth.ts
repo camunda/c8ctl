@@ -41,6 +41,7 @@ import {
 	isSaasIssuer,
 	SAAS_HUB_URL,
 	saasApiHostname,
+	withFileLock,
 } from "./auth-hosts.ts";
 import {
 	addProfile,
@@ -309,6 +310,22 @@ function keyOf({ kind, url, summary }: ResolvedAuthTarget): string | undefined {
 		: summary?.id;
 }
 
+/**
+ * Give a stored profile without an id one, and return it. Concurrent first
+ * logins must agree on the id, so this reads the profile again under a lock:
+ * the id that was saved first is the key.
+ */
+function assignProfileId(name: string, ctx: C8ctlContext): Promise<string> {
+	const path = join(ctx.dataDir ?? getUserDataDir(), "profiles.json");
+	return withFileLock(path, ctx, async () => {
+		const { id } = await getProfile({ name }, ctx);
+		if (id !== undefined) return id;
+		const newId = randomUUID();
+		await updateProfile({ name, profile: { id: newId } }, ctx);
+		return newId;
+	});
+}
+
 // ─── Services ────────────────────────────────────────────────────────────────
 
 export interface AuthLoginInput extends AuthTargetInput {
@@ -353,11 +370,9 @@ export async function authLogin(
 		);
 	}
 	const { summary, ...target } = await resolveTargetOf(input, ctx);
-	const stored = keyOf({ ...target, summary });
-	const key = stored ?? randomUUID();
-	if (summary && stored === undefined) {
-		await updateProfile({ name: summary.name, profile: { id: key } }, ctx);
-	}
+	const key =
+		keyOf({ ...target, summary }) ??
+		(summary ? await assignProfileId(summary.name, ctx) : randomUUID());
 
 	// Without its profile, nothing could use or name a login. It can be
 	// stored already when the client reports a cancellation. The caller's
