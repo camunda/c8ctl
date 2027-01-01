@@ -332,7 +332,9 @@ async function sendOnce(
 			),
 		);
 		if (!replaced) {
-			await res.body?.cancel();
+			// Not awaited: with an unread clone of the response, cancel()
+			// settles only once the clone is cancelled too.
+			void res.body?.cancel().catch(() => {});
 			const fresh = await authHeadersForConfig(auth, fetchImpl, signal, {
 				targetUrl: url,
 				forceRefresh: true,

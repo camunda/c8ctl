@@ -402,6 +402,58 @@ describe("requests of a profile with a user login", () => {
 		assert.strictEqual(count("/v2/topology", mid.paths), 1);
 	});
 
+	test("a 401 with an unread clone is still sent once more", async () => {
+		await loadClusterSdk();
+		await saveProfile("p");
+		await login("p");
+		const { config } = resolveTarget({ profile: "p" }, ctx);
+		const kept: Response[] = [];
+		const paths: string[] = [];
+		/** Like a host's logging fetch: keeps a clone of each 401 unread. */
+		const cloning: FetchFn = async (input, init) => {
+			const url = input instanceof Request ? input.url : String(input);
+			paths.push(new URL(url).pathname);
+			const response = await fetch(input, init);
+			if (response.status === 401) kept.push(response.clone());
+			return response;
+		};
+		const bounded = <T>(promise: Promise<T>) =>
+			Promise.race([
+				promise,
+				setTimeout(5000).then(() => {
+					throw new Error("the request hung after a 401");
+				}),
+			]);
+		const count = () => paths.filter((p) => p === "/v2/topology").length;
+
+		await topology("p");
+		idp.rejected.add(sent()[0] ?? "");
+		await bounded(
+			rawRequest(
+				{ method: "GET", url: `${idp.url}/v2/topology`, auth: config },
+				{ ...ctx, fetch: cloning },
+			),
+		);
+		assert.strictEqual(count(), 2);
+
+		idp.requests.length = 0;
+		await topology("p");
+		idp.rejected.add(sent()[0] ?? "");
+		paths.length = 0;
+		const client = createTargetClient(config, { ...ctx, fetch: cloning });
+		const send = withClientFetch(client, ctx).fetch;
+		assert.ok(send);
+		const again = await bounded(
+			send(`${idp.url}/v2/topology`, {
+				headers: await client.getAuthHeaders(),
+			}),
+		);
+		assert.strictEqual(again.status, 200);
+		assert.strictEqual(count(), 2);
+		assert.ok(kept.length >= 2);
+		await Promise.all(kept.map((r) => r.body?.cancel()));
+	});
+
 	test("each physical tenant uses its own login, others keep theirs", async () => {
 		await saveProfile("a", `${idp.url}/physical-tenants/a`);
 		await saveProfile("b", `${idp.url}/physical-tenants/b`);

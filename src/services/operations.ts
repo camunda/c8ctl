@@ -344,7 +344,9 @@ export function withClientFetch(
 		fetch: async (input, init) => {
 			const response = await send(input, init);
 			if (response.status !== 401) return response;
-			await response.body?.cancel();
+			// Not awaited: with an unread clone of the response, cancel()
+			// settles only once the clone is cancelled too.
+			void response.body?.cancel().catch(() => {});
 			const headers = new Headers(init?.headers);
 			headers.set("Authorization", await refresh(init?.signal ?? undefined));
 			return send(input, { ...init, headers });
