@@ -535,7 +535,7 @@ The JSON output returns the process instance key, for example `2251799813685260`
 In a **separate terminal**, use `watch` (the Unix utility) to poll the process instance status every second:
 
 ```bash
-watch -n 1 c8 list pi --all --key=2251799813685260
+watch -n 1 c8 list pi --state=any --key=2251799813685260
 ```
 
 This continuously refreshes until the process instance reaches the `COMPLETED` state.

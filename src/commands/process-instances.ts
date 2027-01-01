@@ -66,7 +66,6 @@ export const listProcessInstancesCommand = defineServiceCommand(
 			// (stage 2 of the two-stage parser) and surfaced as scope.version.
 			version: validateVersionFlag(scope.version),
 			state: flags.state,
-			all: scope.all,
 			between: scope.between,
 			dateField: scope.dateField,
 			limit: scope.limit,

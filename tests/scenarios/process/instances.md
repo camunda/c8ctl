@@ -238,10 +238,10 @@ c8 list pi --id simple-user-task --between 2000-01-01..2000-01-02
 No ACTIVE process instances found for process "simple-user-task", startDate within the given range
 ```
 
-### list pi --all --dateField endDate finds completed instances
+### list pi --state any --dateField endDate finds completed instances
 
 ```sh
-c8 list pi --id simple-process --all --between 2000-01-01.. --dateField endDate
+c8 list pi --id simple-process --state any --between 2000-01-01.. --dateField endDate
 ```
 
 retry: 60s
@@ -265,7 +265,7 @@ retry: 60s
 ### list pi by key returns it as JSON
 
 ```sh
-c8 list pi --all --key {{piKey}} --json
+c8 list pi --state any --key {{piKey}} --json
 ```
 
 retry: 60s
@@ -277,7 +277,7 @@ retry: 60s
 ### list pi by definition key, case-insensitive ID, sorted and limited
 
 ```sh
-c8 list pi --all --processDefinitionKey {{utKey}} --iid SIMPLE-USER-TASK --bpmnProcessId simple-user-task --sortBy Key --desc --limit 1000
+c8 list pi --state any --processDefinitionKey {{utKey}} --iid SIMPLE-USER-TASK --bpmnProcessId simple-user-task --sortBy Key --desc --limit 1000
 ```
 
 retry: 60s
@@ -289,7 +289,7 @@ retry: 60s
 ### list pi --processDefinitionId with --between and --asc
 
 ```sh
-c8 list pi --all --processDefinitionId simple-user-task --between 2000-01-01.. --dateField startDate --sortBy Key --asc
+c8 list pi --state any --processDefinitionId simple-user-task --between 2000-01-01.. --dateField startDate --sortBy Key --asc
 ```
 
 retry: 60s
@@ -301,7 +301,7 @@ retry: 60s
 ### list pi finds no child instances of a process without call activities
 
 ```sh
-c8 list pi --all --parentProcessInstanceKey {{piKey}}
+c8 list pi --state any --parentProcessInstanceKey {{piKey}}
 ```
 
 ```expect contains
@@ -710,7 +710,7 @@ On a Camunda 8.9+ cluster:
 c8 create pi --id simple-user-task --businessId order-123
 ```
 
-Then `c8 list pi --businessId order-123` and `c8 list pi --all --businessId order-123`
+Then `c8 list pi --businessId order-123` and `c8 list pi --state any --businessId order-123`
 list the instance with `order-123` in the Business ID column, and
 `c8 await pi --id simple-process --businessId claim-456` completes with
 `"businessId": "claim-456"` in its result.
@@ -724,7 +724,7 @@ at `Task_A`:
 c8 modify pi <key> --move Task_A=Task_B
 ```
 
-The instance then waits at `Task_B` only (`c8 list ut --all --processInstanceKey <key>`).
+The instance then waits at `Task_B` only (`c8 list ut --state any --processInstanceKey <key>`).
 `c8 modify pi <key> --terminate Task_B` on another such instance (after
 `--activate Task_B`) leaves it waiting only at `Task_A`.
 

@@ -47,23 +47,20 @@ const CONSISTENCY = { consistency: { waitUpToMs: 0 } };
 
 /**
  * `list process-instance` takes the same filters as `search
- * process-instance`, plus `all`.
+ * process-instance`, with a default state.
  */
 export interface ListProcessInstancesInput extends SearchProcessInstancesInput {
-	/** Instance state. Default: `ACTIVE`, unless `all` is set; `any` removes the state filter. */
+	/** Instance state. Default: `ACTIVE`; `any` removes the state filter. */
 	state?: string;
-	/** Include instances in every state (no default state filter). */
-	all?: boolean;
 }
 
-/** By default, only ACTIVE instances, unless `all` is set. */
+/** By default, only ACTIVE instances; `any` removes the state filter. */
 function withDefaultState(
 	input: ListProcessInstancesInput,
 ): SearchProcessInstancesInput {
-	const { all, ...rest } = input;
 	if (input.state?.toLowerCase() === "any")
-		return { ...rest, state: undefined };
-	return { ...rest, state: input.state || (all ? undefined : "ACTIVE") };
+		return { ...input, state: undefined };
+	return { ...input, state: input.state || "ACTIVE" };
 }
 
 /** The search request `listProcessInstances` sends. */

@@ -71,13 +71,13 @@ const INCIDENT_INSTANCE = {
 const PAIRS: { search: string[]; list: string[]; notice: string }[] = [
 	{
 		search: ["search", "pi", "--id=order*", "--version=2"],
-		list: ["list", "pi", "--all", "--id=order*", "--version=2"],
-		notice: "c8ctl list pi --all",
+		list: ["list", "pi", "--state=any", "--id=order*", "--version=2"],
+		notice: "c8ctl list pi --state=any",
 	},
 	{
 		search: ["search", "pi", "--state=COMPLETED"],
-		list: ["list", "pi", "--all", "--state=COMPLETED"],
-		notice: "c8ctl list pi --all",
+		list: ["list", "pi", "--state=any", "--state=COMPLETED"],
+		notice: "c8ctl list pi --state=any",
 	},
 	{
 		search: ["search", "pd", "--name=*main*", "--version=3"],
@@ -86,8 +86,8 @@ const PAIRS: { search: string[]; list: string[]; notice: string }[] = [
 	},
 	{
 		search: ["search", "ut", "--assignee=john"],
-		list: ["list", "ut", "--all", "--assignee=john"],
-		notice: "c8ctl list ut --all",
+		list: ["list", "ut", "--state=any", "--assignee=john"],
+		notice: "c8ctl list ut --state=any",
 	},
 	{
 		search: ["search", "inc", "--processInstanceKey=1", "--includeCalled"],
@@ -152,6 +152,33 @@ describe("deprecated search forms", () => {
 		assert.strictEqual(list.body.filter.state, "ACTIVE");
 	});
 
+	test("search with an empty --state keeps every state", async () => {
+		for (const resource of ["pi", "ut"]) {
+			const { stdout } = await c8("search", resource, "--state=", "--dry-run");
+			assert.strictEqual(request(stdout).body.filter.state, undefined);
+		}
+	});
+
+	test("list --all keeps the default state filter, --state=any removes it", async () => {
+		for (const [resource, state] of [
+			["pi", "ACTIVE"],
+			["ut", "CREATED"],
+		]) {
+			const filterOf = async (...flags: string[]) =>
+				request((await c8("list", resource, ...flags, "--dry-run")).stdout).body
+					.filter;
+			assert.strictEqual((await filterOf("--all")).state, state);
+			assert.strictEqual(
+				(await filterOf("--all", "--state=COMPLETED")).state,
+				"COMPLETED",
+			);
+			assert.strictEqual(
+				(await filterOf("--all", "--state=any")).state,
+				undefined,
+			);
+		}
+	});
+
 	test("list pd sends no sort, search pd and list pd --newest sort newest first", async () => {
 		const newestFirst = [
 			{ field: "version", order: "DESC" },
@@ -189,7 +216,7 @@ describe("deprecated search forms", () => {
 			INCIDENT_INSTANCE,
 			"list",
 			"pi",
-			"--all",
+			"--state=any",
 		);
 		assert.strictEqual(list.status, 0, list.stderr);
 		assert.ok(list.stdout.includes("⚠ 2251799813685249"), list.stdout);
@@ -207,7 +234,10 @@ describe("deprecated search forms", () => {
 		const help = JSON.parse(verb.stdout);
 		const description = (name: string): string =>
 			help.children.find((c: { name: string }) => c.name === name).description;
-		assert.match(description("pi"), /deprecated: use c8ctl list pi --all/);
+		assert.match(
+			description("pi"),
+			/deprecated: use c8ctl list pi --state=any/,
+		);
 		assert.match(description("users"), /deprecated: use c8ctl list users/);
 		assert.doesNotMatch(description("vars"), /deprecated/);
 		assert.doesNotMatch(description("roles"), /deprecated/);

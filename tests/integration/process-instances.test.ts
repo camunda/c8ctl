@@ -182,7 +182,7 @@ describe("Process Instance Integration Tests (requires Camunda 8 at localhost:80
 			"pi",
 			"--id",
 			"simple-process",
-			"--all",
+			"--state=any",
 		);
 		assert.strictEqual(
 			result.status,
@@ -250,7 +250,7 @@ describe("Process Instance Integration Tests (requires Camunda 8 at localhost:80
 			testDir,
 			"list",
 			"pi",
-			"--all",
+			"--state=any",
 			"--businessId",
 			businessId,
 			"--fields",
@@ -278,7 +278,14 @@ describe("Process Instance Integration Tests (requires Camunda 8 at localhost:80
 			processDefinitionId: ProcessDefinitionId.assumeExists("simple-process"),
 		});
 
-		const result = await cli(testDir, "list", "pi", "--all", "--limit", "2");
+		const result = await cli(
+			testDir,
+			"list",
+			"pi",
+			"--state=any",
+			"--limit",
+			"2",
+		);
 		assert.strictEqual(
 			result.status,
 			0,
@@ -401,7 +408,14 @@ describe("Process Instance Integration Tests (requires Camunda 8 at localhost:80
 			processDefinitionId: ProcessDefinitionId.assumeExists("simple-process"),
 		});
 
-		const result = await cli(testDir, "list", "pi", "--all", "--limit", "1");
+		const result = await cli(
+			testDir,
+			"list",
+			"pi",
+			"--state=any",
+			"--limit",
+			"1",
+		);
 		assert.strictEqual(
 			result.status,
 			0,

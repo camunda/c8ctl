@@ -4,27 +4,27 @@
 jobs and users is deprecated in favour of `list`, which takes the same flags.
 The old forms still work: they print one notice on stderr naming the command
 to use instead, and send the same request as that command. `search pi` and
-`search ut` keep every state, so their notice names `list pi --all` and
-`list ut --all`. This scenario uses `--dry-run`, so it needs no cluster.
+`search ut` keep every state, so their notice names `list pi --state=any` and
+`list ut --state=any`. This scenario uses `--dry-run`, so it needs no cluster.
 
-### search pi prints a notice on stderr and sends the list pi --all request
+### search pi prints a notice on stderr and sends the list pi --state=any request
 
 ```sh
 c8 search pi --id "order*" --dry-run
 ```
 
 ```expect contains stderr
-'c8ctl search process-instance' is deprecated and will be removed in the next major version. Use 'c8ctl list pi --all' with the same flags instead.
+'c8ctl search process-instance' is deprecated and will be removed in the next major version. Use 'c8ctl list pi --state=any' with the same flags instead.
 ```
 
 ```expect json
 {"dryRun": true, "command": "list process-instances", "method": "POST", "url": "http://test-cluster/v2/process-instances/search", "body": {"filter": {"tenantId": "<default>", "processDefinitionId": {"$like": "order*"}}}}
 ```
 
-### list pi --all sends the same request without a notice
+### list pi --state=any sends the same request without a notice
 
 ```sh
-c8 list pi --all --id "order*" --dry-run
+c8 list pi --state=any --id "order*" --dry-run
 ```
 
 ```expect not-contains stderr
@@ -73,14 +73,14 @@ Use 'c8ctl list pd --newest' with the same flags instead.
 {"command": "list process-definitions", "url": "http://test-cluster/v2/process-definitions/search"}
 ```
 
-### search ut names list ut --all
+### search ut names list ut --state=any
 
 ```sh
 c8 search ut --assignee demo --dry-run
 ```
 
 ```expect contains stderr
-Use 'c8ctl list ut --all' with the same flags instead.
+Use 'c8ctl list ut --state=any' with the same flags instead.
 ```
 
 ```expect json

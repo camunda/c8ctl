@@ -121,7 +121,7 @@ function baseMoreResultsCommands(resource: string, text: string): string[] {
 	switch (resource) {
 		case "processInstances":
 			return [
-				`c8ctl list pi --all --businessId=${shellQuote(text)}`,
+				`c8ctl list pi --state=any --businessId=${shellQuote(text)}`,
 				...(isKey ? [`c8ctl get pi ${text}`] : []),
 			];
 		case "variables":

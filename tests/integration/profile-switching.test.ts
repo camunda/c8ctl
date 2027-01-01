@@ -105,7 +105,7 @@ describe("Profile Switching Integration Tests", () => {
 					"pi",
 					"--id",
 					"Process_0t60ay7",
-					"--all",
+					"--state=any",
 					"--output",
 					"json",
 				);
@@ -125,7 +125,7 @@ describe("Profile Switching Integration Tests", () => {
 			"pi",
 			"--id",
 			"Process_0t60ay7",
-			"--all",
+			"--state=any",
 		);
 		assert.strictEqual(
 			result.status,

@@ -51,16 +51,24 @@ import {
  */
 const DEPRECATED_SEARCH_RESOURCES = {
 	"process-instance": {
-		replacement: { verb: "list", resource: "process-instance", all: true },
-		usage: "c8ctl list pi --all",
+		replacement: {
+			verb: "list",
+			resource: "process-instance",
+			flagDefaults: { state: "any" },
+		},
+		usage: "c8ctl list pi --state=any",
 	},
 	"process-definition": {
 		replacement: { verb: "list", resource: "process-definition" },
 		usage: "c8ctl list pd --newest",
 	},
 	"user-task": {
-		replacement: { verb: "list", resource: "user-task", all: true },
-		usage: "c8ctl list ut --all",
+		replacement: {
+			verb: "list",
+			resource: "user-task",
+			flagDefaults: { state: "any" },
+		},
+		usage: "c8ctl list ut --state=any",
 	},
 	incident: {
 		replacement: { verb: "list", resource: "incident" },
@@ -149,7 +157,8 @@ export const READ_COMMANDS = {
 		flags: {
 			all: {
 				type: "boolean",
-				description: "List all (disable pagination limit)",
+				description:
+					"Fetch every page (keeps the default state filter of pi and ut; use --state=any for every state)",
 			},
 			...SEARCH_FLAGS,
 		},
@@ -237,14 +246,14 @@ export const READ_COMMANDS = {
 			"",
 			"| Deprecated | Use instead |",
 			"| --- | --- |",
-			"| `c8ctl search pi …` | `c8ctl list pi --all …` |",
+			"| `c8ctl search pi …` | `c8ctl list pi --state=any …` |",
 			"| `c8ctl search pd …` | `c8ctl list pd --newest …` |",
-			"| `c8ctl search ut …` | `c8ctl list ut --all …` |",
+			"| `c8ctl search ut …` | `c8ctl list ut --state=any …` |",
 			"| `c8ctl search inc …` | `c8ctl list inc …` |",
 			"| `c8ctl search jobs …` | `c8ctl list jobs …` |",
 			"| `c8ctl search users …` | `c8ctl list users …` |",
 			"",
-			"`--all` keeps every state, as `search` did; with `--state`, `list` filters on that state alone.",
+			"`--state=any` keeps every state, as `search` did. If you already pass `--state`, keep that value and leave out `--state=any`.",
 		],
 		deprecatedResources: DEPRECATED_SEARCH_RESOURCES,
 		resources: [
