@@ -369,16 +369,16 @@ export async function authLogin(
 	}
 
 	if (target.create && target.profile !== undefined) {
+		const saas = isSaasClusterUrl(new URL(target.url));
 		try {
 			await addProfile(
 				{
 					profile: {
 						name: target.profile,
 						id: key,
-						baseUrl: target.url,
-						targetType: isSaasClusterUrl(new URL(target.url))
-							? "camundaCloud"
-							: "selfHosted",
+						// `c8ctl open` recognizes a Self-Managed cluster by the /v2.
+						baseUrl: saas ? target.url : `${target.url}/v2`,
+						targetType: saas ? "camundaCloud" : "selfHosted",
 					},
 				},
 				ctx,

@@ -294,7 +294,8 @@ describe("login and logout services", () => {
 
 		const name = result.profile ?? "";
 		const profile = await getProfile({ name }, ctx);
-		assert.strictEqual(profile.baseUrl, idp.url);
+		// With the /v2 that `c8ctl open` needs.
+		assert.strictEqual(profile.baseUrl, `${idp.url}/v2`);
 		const { logins } = await listAuthLogins({}, ctx);
 		assert.deepStrictEqual(
 			logins.map((l) => l.key),
