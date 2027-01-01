@@ -164,7 +164,7 @@ describe("deprecated search forms", () => {
 			["pi", "ACTIVE"],
 			["ut", "CREATED"],
 			["inc", "ACTIVE"],
-			["jobs", { $in: ["CREATED", "FAILED"] }],
+			["jobs", { $in: ["CREATED", "FAILED", "RETRIES_UPDATED", "TIMED_OUT"] }],
 		] as const) {
 			const filterOf = async (...flags: string[]) =>
 				request((await c8("list", resource, ...flags, "--dry-run")).stdout).body

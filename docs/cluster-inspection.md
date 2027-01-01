@@ -297,7 +297,7 @@ c8 list jobs --state=FAILED
 c8 list jobs --state=any
 ```
 
-Without `--state`, `list jobs` returns only jobs in state `CREATED` or `FAILED`. `--all` fetches every page and keeps that default; add `--state=any` for every state, for example to also see jobs in state `TIMED_OUT` or `RETRIES_UPDATED`.
+Without `--state`, `list jobs` returns only jobs in state `CREATED`, `FAILED`, `RETRIES_UPDATED` or `TIMED_OUT`: a job whose retries were updated or whose activation timed out is still open. `--all` fetches every page and keeps that default; add `--state=any` for every state, for example to also see completed and canceled jobs.
 
 ### Activate jobs
 
@@ -356,7 +356,7 @@ Without the flags in the last column, these commands list only what is usually o
 | `list pi`   | Active process instances                               | `--state=any`      |
 | `list ut`   | User tasks in state `CREATED`                          | `--state=any`      |
 | `list inc`  | Active incidents                                       | `--state=any`      |
-| `list jobs` | Jobs in state `CREATED` or `FAILED`                    | `--state=any`      |
+| `list jobs` | Jobs in state `CREATED`, `FAILED`, `RETRIES_UPDATED` or `TIMED_OUT` | `--state=any`      |
 | `list pd`   | The latest version of each process definition          | `--allVersions`    |
 
 When a default applies, c8ctl prints a dimmed line that names it before the result. In JSON mode the line goes to stderr, so stdout holds only the result. `--state=<state>` replaces a default state; `--version` or `--key` on `list pd` looks in every version.

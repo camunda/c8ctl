@@ -265,7 +265,7 @@ export const JOB_SEARCH_FLAGS = {
 	state: {
 		type: "string",
 		description:
-			"Filter by state (list: default CREATED and FAILED, any for every state)",
+			"Filter by state (list: default CREATED, FAILED, RETRIES_UPDATED and TIMED_OUT, any for every state)",
 	},
 	type: { type: "string", description: "Filter by job type" },
 	processInstanceKey: {

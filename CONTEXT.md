@@ -57,7 +57,7 @@ one line naming it (on stderr in JSON mode, never on stdout).
 | `list pi`   | state `ACTIVE`                  | `--state=any`   |
 | `list ut`   | state `CREATED`                 | `--state=any`   |
 | `list inc`  | state `ACTIVE`                  | `--state=any`   |
-| `list jobs` | state `CREATED` or `FAILED`     | `--state=any`   |
+| `list jobs` | state `CREATED`, `FAILED`, `RETRIES_UPDATED` or `TIMED_OUT` | `--state=any`   |
 | `list pd`   | latest version                  | `--allVersions` |
 
 `list pd --version` and `list pd --key` look in every version.

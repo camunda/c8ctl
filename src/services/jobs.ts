@@ -34,12 +34,20 @@ function invalid(field: string, message: string): C8ctlError {
  * type, and a date range. It has a default state.
  */
 export interface ListJobsInput extends Omit<SearchJobsInput, "state"> {
-	/** Job state. Default: `CREATED` or `FAILED`; `any` removes the state filter. */
+	/** Job state. Default: {@link DEFAULT_JOB_STATES}; `any` removes the state filter. */
 	state?: string;
 }
 
-/** The states `listJobs` keeps when the input names none. */
-export const DEFAULT_JOB_STATES = ["CREATED", "FAILED"] as const;
+/**
+ * The states `listJobs` keeps when the input names none. A job with updated
+ * retries or an expired activation is still open: workers can pick it up.
+ */
+export const DEFAULT_JOB_STATES = [
+	"CREATED",
+	"FAILED",
+	"RETRIES_UPDATED",
+	"TIMED_OUT",
+] as const;
 
 function withDefaultState(input: ListJobsInput): SearchJobsInput {
 	return { ...input, state: stateOrDefault(input.state, DEFAULT_JOB_STATES) };

@@ -142,7 +142,7 @@ List resources
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--state` | string |  | Filter by state (list: default CREATED and FAILED, any for every state) |
+| `--state` | string |  | Filter by state (list: default CREATED, FAILED, RETRIES_UPDATED and TIMED_OUT, any for every state) |
 | `--type` | string |  | Filter by job type |
 | `--processInstanceKey` | string |  | Filter by process instance key |
 | `--processDefinitionKey` | string |  | Filter by process definition key |
@@ -312,7 +312,7 @@ Search variables, element instances, wait states, message subscriptions and othe
 
 | Flag | Type | Required | Description |
 |------|------|----------|-------------|
-| `--state` | string |  | Filter by state (list: default CREATED and FAILED, any for every state) |
+| `--state` | string |  | Filter by state (list: default CREATED, FAILED, RETRIES_UPDATED and TIMED_OUT, any for every state) |
 | `--type` | string |  | Filter by job type |
 | `--processInstanceKey` | string |  | Filter by process instance key |
 | `--processDefinitionKey` | string |  | Filter by process definition key |
