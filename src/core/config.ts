@@ -32,7 +32,11 @@ import { resolveEnvBaseUrl, resolveEnvBasicAuth } from "./env-address.ts";
 import type { OutputMode } from "./logger.ts";
 import { getLogger, isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
-import { hasStoredLogin, type UserLogin } from "./user-login.ts";
+import {
+	hasStoredLogin,
+	type UserLogin,
+	userLoginBaseUrl,
+} from "./user-login.ts";
 
 // ============================================================================
 // Constants - matching Camunda Modeler exactly
@@ -1566,7 +1570,7 @@ export function profileToClusterConfig(
 	const userLogin = userLoginOf(profile, dirs.dataDir ?? getUserDataDir());
 	return {
 		...(userLogin && { userLogin }),
-		baseUrl: profile.baseUrl,
+		baseUrl: userLogin ? userLoginBaseUrl(profile.baseUrl) : profile.baseUrl,
 		clientId: profile.clientId,
 		clientSecret: profile.clientSecret,
 		audience: profile.audience,

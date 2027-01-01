@@ -9,7 +9,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { C8ctlError } from "./c8ctl-error.ts";
 import type { FetchFn } from "./context.ts";
@@ -55,19 +55,57 @@ export function userLoginDir(dataDir: string): string {
  * Whether a login is stored for `key`, without loading the login client: it
  * keeps each login in a file named after the SHA-256 of its key. A file that
  * exists but cannot be used counts, so the request fails instead of silently
- * using other credentials. Logging out removes the file.
+ * using other credentials. That includes a link whose target is missing, as
+ * the file or as its directory. Logging out removes the file.
  */
 export function hasStoredLogin(key: string, dataDir: string): boolean {
 	const hash = createHash("sha256").update(key, "utf8").digest("hex");
+	const dir = userLoginDir(dataDir);
+	const options = { throwIfNoEntry: false } as const;
 	try {
+		if (lstatSync(join(dir, `${hash}.json`), options)) return true;
+		// Without a usable directory, nobody can tell whether a login is stored.
 		return (
-			statSync(join(userLoginDir(dataDir), `${hash}.json`), {
-				throwIfNoEntry: false,
-			}) !== undefined
+			lstatSync(dir, options) !== undefined &&
+			statSync(dir, options)?.isDirectory() !== true
 		);
 	} catch {
 		return true;
 	}
+}
+
+/** The domains of the Camunda SaaS stages. */
+export const SAAS_DOMAINS = [
+	"camunda.io",
+	"ultrawombat.com",
+	"dev.ultrawombat.com",
+] as const;
+
+/**
+ * The API host of a SaaS cluster whose URL uses the older
+ * `<region>.zeebe.<domain>` form; any other host name unchanged.
+ */
+export function saasApiHostname(hostname: string): string {
+	for (const domain of SAAS_DOMAINS) {
+		const suffix = `.zeebe.${domain}`;
+		if (hostname.endsWith(suffix)) {
+			return `${hostname.slice(0, -suffix.length)}.api.${domain}`;
+		}
+	}
+	return hostname;
+}
+
+/**
+ * The URL that requests with a user login go to: the one the user logged in
+ * to, which is on the API host of a SaaS cluster. Any other URL is unchanged.
+ */
+export function userLoginBaseUrl(baseUrl: string): string {
+	const url = URL.parse(baseUrl.trim());
+	if (url === null) return baseUrl;
+	const hostname = saasApiHostname(url.hostname);
+	if (hostname === url.hostname) return baseUrl;
+	url.hostname = hostname;
+	return url.href;
 }
 
 /** The `Authorization` header of a login for a request to `targetUrl`. */
@@ -78,6 +116,7 @@ export async function userLoginAuthorization(
 		throw new C8ctlError(
 			"login-required",
 			`The login of profile '${request.login.profile}' cannot be used: no token source is registered.`,
+			{ details: { userLogin: true } },
 		);
 	}
 	return `Bearer ${await tokenSource(request)}`;

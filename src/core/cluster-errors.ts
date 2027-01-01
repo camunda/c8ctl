@@ -278,9 +278,11 @@ export function classifyClusterError(error: unknown): C8ctlError {
 	if (!outcomeUnknownOf(error)) {
 		for (const cause of causeChain(error)) {
 			if (isC8ctlError(cause)) return cause;
-			// After a 401 the SDK keeps only a copy of the error.
+			// After a 401 the SDK keeps only a copy of the error, without its
+			// details. Only the hook of a user login throws one there.
 			if (cause.name === "C8ctlError" && isErrorCode(cause.code)) {
 				return new C8ctlError(cause.code, String(cause.message), {
+					details: { userLogin: true },
 					cause: redactError(error),
 				});
 			}

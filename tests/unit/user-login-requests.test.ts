@@ -7,8 +7,10 @@ import assert from "node:assert";
 import {
 	mkdtempSync,
 	readdirSync,
+	readFileSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +23,7 @@ import {
 	C8ctlError,
 	createClientFromConfig,
 	type FetchFn,
+	isRecord,
 	loadClusterSdk,
 } from "../../src/core/index.ts";
 import { createTargetClient, resolveTarget } from "../../src/core/target.ts";
@@ -31,6 +34,7 @@ import {
 	callOperation,
 	rawRequest,
 	trustAuthHost,
+	updateProfile,
 } from "../../src/services/index.ts";
 import { withClientFetch } from "../../src/services/operations.ts";
 import { createCamundaFetch } from "../../src/utils/command-local/mcp-proxy-helpers.ts";
@@ -100,7 +104,13 @@ const cli = (...args: string[]) =>
 	c8WithOptions(
 		{
 			isolatedEnv: true,
-			env: { C8CTL_DATA_DIR: dataDir, HOME: dir, USERPROFILE: dir },
+			env: {
+				C8CTL_DATA_DIR: dataDir,
+				HOME: dir,
+				USERPROFILE: dir,
+				C8CTL_CHAT_BASE_URL: idp.url,
+				C8CTL_CHAT_MODEL: "test",
+			},
 		},
 		...args,
 	);
@@ -155,7 +165,12 @@ describe("requests of a profile with a user login", () => {
 		idp.requests.length = 0;
 		idp.rejected.add(token);
 		idp.refuseRefresh = true;
-		await assert.rejects(topology("p"), isLoginRequired);
+		const isFailedRetry = (error: unknown) => {
+			assert.ok(error instanceof C8ctlError);
+			assert.match(error.message, /\(401\), so the request was not sent again/);
+			return isLoginRequired(error);
+		};
+		await assert.rejects(topology("p"), isFailedRetry);
 		assert.deepStrictEqual(sent(), [token]);
 	});
 
@@ -179,6 +194,69 @@ describe("requests of a profile with a user login", () => {
 		}
 		await assert.rejects(topology("p"), C8ctlError);
 		assert.deepStrictEqual(sent(), []);
+	});
+
+	test("a login file or directory that is a dangling link sends nothing", async (t) => {
+		await saveProfile("p");
+		await login("p");
+		const auth = join(dataDir, "auth");
+		const file = readdirSync(auth).find((name) => name.endsWith(".json"));
+		assert.ok(file);
+		for (const path of [join(auth, file), auth]) {
+			rmSync(path, { recursive: true });
+			try {
+				symlinkSync(join(dir, "missing"), path, path === auth ? "dir" : "file");
+			} catch (error) {
+				// Windows needs a privilege to create links.
+				if (process.platform !== "win32") throw error;
+				return t.skip("cannot create a symbolic link");
+			}
+			await assert.rejects(topology("p"), { code: "auth-storage-failed" });
+			assert.deepStrictEqual(sent(), [], path);
+		}
+	});
+
+	test("a SaaS profile with a zeebe host sends the token to the api host", async () => {
+		await saveProfile("p");
+		await login("p");
+		await updateProfile(
+			{
+				name: "p",
+				profile: { baseUrl: "https://bru-2.zeebe.camunda.io/cluster-id" },
+			},
+			ctx,
+		);
+		await trustAuthHost(
+			{ issuer: idp.url, host: "bru-2.api.camunda.io:443" },
+			ctx,
+		);
+		const requests: string[] = [];
+		const saas: C8ctlContext = {
+			...ctx,
+			fetch: async (input, init) => {
+				const request = new Request(input, init);
+				requests.push(request.url);
+				assert.match(request.headers.get("authorization") ?? "", /^Bearer ey/);
+				return Response.json({});
+			},
+		};
+		const { config } = resolveTarget({ profile: "p" }, saas);
+		await createTargetClient(config, saas).getTopology();
+		await rawRequest(
+			{ method: "GET", url: `${config.baseUrl}/v2/x`, auth: config },
+			saas,
+		);
+		assert.deepStrictEqual(requests, [
+			"https://bru-2.api.camunda.io/cluster-id/v2/topology",
+			"https://bru-2.api.camunda.io/cluster-id/v2/x",
+		]);
+
+		// Without the login, the profile's own URL stays.
+		await authLogout({ profile: "p" }, ctx);
+		assert.strictEqual(
+			resolveTarget({ profile: "p" }, ctx).config.baseUrl,
+			"https://bru-2.zeebe.camunda.io/cluster-id",
+		);
 	});
 
 	test("a 401 refreshes the token and sends the request once more", async () => {
@@ -351,6 +429,45 @@ describe("commands of a profile with a user login", () => {
 			assert.notStrictEqual(result.status, 0);
 			assert.match(result.stderr, /c8ctl auth login --profile "p"/);
 			assert.deepStrictEqual(sent(), []);
+		}
+	});
+
+	test("feel and chat report why the login gave no token, with its code", async () => {
+		await saveProfile("p");
+		await login("p");
+		const hosts = join(dataDir, "auth-hosts.json");
+		const trusted = readFileSync(hosts, "utf-8");
+		const feel = ["feel", "evaluate", "=1", "--profile", "p"];
+		const chat = ["chat", "--prompt", "hi", "--profile", "p"];
+		const fails = async (args: string[], code: string, message: RegExp) => {
+			const json = await cli(...args, "--json");
+			assert.strictEqual(json.status, 1);
+			const line = json.stderr
+				.split("\n")
+				.find((l) => l.startsWith(`{"status":"error"`));
+			const error: unknown = JSON.parse(line ?? "");
+			assert.ok(isRecord(error), json.stderr);
+			assert.strictEqual(error.code, code, json.stderr);
+			assert.match(String(error.message), message);
+			const text = await cli(...args);
+			assert.strictEqual(text.stderr.split("The login of profile").length, 2);
+			assert.match(text.stderr, message);
+		};
+		for (const args of [feel, chat]) {
+			writeFileSync(hosts, "{");
+			await fails(args, "invalid-config", /auth-hosts\.json is not valid/);
+			writeFileSync(hosts, JSON.stringify({ allowedHosts: {} }));
+			await fails(args, "host-not-allowed", /auth-hosts\.json/);
+			writeFileSync(hosts, trusted);
+			assert.deepStrictEqual(sent(), []);
+		}
+		// After a 401, the SDK passes on only a copy of the error.
+		await topology("p");
+		idp.rejected.add(sent()[0] ?? "");
+		idp.refuseRefresh = true;
+		for (const args of [feel, chat]) {
+			await fails(args, "login-required", /was not sent again.*auth login/s);
+			idp.requests.length = 0;
 		}
 	});
 

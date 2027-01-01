@@ -30,6 +30,7 @@ import {
 	getUserDataDir,
 	MODELER_PREFIX,
 	registerUserTokenSource,
+	saasApiHostname,
 	throwIfCancelled,
 	userLoginDir,
 } from "../core/index.ts";
@@ -42,7 +43,6 @@ import {
 	isSaasHubUrl,
 	isSaasIssuer,
 	SAAS_HUB_URL,
-	saasApiHostname,
 	withFileLock,
 } from "./auth-hosts.ts";
 import {
@@ -553,7 +553,8 @@ function accessTokenOf(
 
 /**
  * The token of a profile's login for a cluster request. Every failure names
- * the profile and keeps its code, because the request is not sent then.
+ * the profile and keeps its code. `details.userLogin` marks it, so a caller
+ * can tell it from a failure of the cluster.
  */
 registerUserTokenSource(async (request) => {
 	const { login, targetUrl, forceRefresh, fetch, signal } = request;
@@ -581,10 +582,14 @@ registerUserTokenSource(async (request) => {
 			problem.code === "login-required"
 				? ` Run 'c8ctl auth login --profile "${login.profile}"' to log in again.`
 				: "";
+		// A forced refresh follows a 401: that request did reach the cluster.
+		const outcome = forceRefresh
+			? "gave no new token after the cluster rejected the last one (401), so the request was not sent again"
+			: "gave no token, so the request was not sent";
 		throw new C8ctlError(
 			problem.code,
-			`The login of profile '${login.profile}' gave no token, so the request was not sent: ${problem.message}${fix}`,
-			{ details: problem.details, cause: problem },
+			`The login of profile '${login.profile}' ${outcome}: ${problem.message}${fix}`,
+			{ details: { ...problem.details, userLogin: true }, cause: problem },
 		);
 	}
 });

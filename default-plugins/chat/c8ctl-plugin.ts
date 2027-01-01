@@ -22,7 +22,12 @@ import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { redactText, redactUrl } from "../../src/core/index.ts";
+import {
+	classifyClusterError,
+	isC8ctlError,
+	redactText,
+	redactUrl,
+} from "../../src/core/index.ts";
 import type {} from "../../src/core/runtime.ts";
 import type {
 	PluginCommands,
@@ -355,6 +360,9 @@ async function connectTools(
 			}),
 		);
 	} catch (error) {
+		// The user login gave no token: the message says what to do.
+		const failure = classifyClusterError(error);
+		if (failure.details?.userLogin === true) throw failure;
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(
 			`Cannot connect to the cluster's MCP gateway at ${redactUrl(url, "(redacted URL)")}: ${redactText(message, { knownUrls: [url] })}. Check the profile and that the MCP gateway is enabled (Camunda 8.9+).`,
@@ -602,7 +610,11 @@ async function chatHandler(
 		await runChat(prompt, ctx?.profile);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		c8ctl.getLogger().error(`Failed to chat: ${message}`);
+		const logger = c8ctl.getLogger();
+		logger.error(
+			`Failed to chat: ${message}`,
+			logger.mode === "json" && isC8ctlError(error) ? error : undefined,
+		);
 		process.exitCode = 1;
 	}
 }

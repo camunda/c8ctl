@@ -14,7 +14,7 @@ import {
 	type EvaluationResult,
 	evaluate as feelinEvaluate,
 } from "feelin";
-import { isC8ctlError } from "../../src/core/c8ctl-error.ts";
+import { C8ctlError, isC8ctlError } from "../../src/core/c8ctl-error.ts";
 import type { Logger } from "../../src/core/logger.ts";
 import { displayRequestUrl } from "../../src/core/redact.ts";
 import type {} from "../../src/core/runtime.ts";
@@ -424,6 +424,18 @@ function classifyClusterError(error: unknown): ClusterErrorClassification {
 	};
 }
 
+/** An error with this message that keeps the code and problem of `error`. */
+function withMessage(error: unknown, message: string): Error {
+	if (!isC8ctlError(error)) return new Error(message, { cause: error });
+	const { code, field, problem, details } = error;
+	return new C8ctlError(code, message, {
+		field,
+		problem,
+		details,
+		cause: error,
+	});
+}
+
 async function evaluateCluster({
 	expression,
 	variables,
@@ -440,7 +452,10 @@ async function evaluateCluster({
 		client = c8ctl.createClient(profile);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`No cluster configured: ${message}\n${LOCAL_HINT}.`);
+		throw withMessage(
+			error,
+			`No cluster configured: ${message}\n${LOCAL_HINT}.`,
+		);
 	}
 
 	try {
@@ -456,15 +471,9 @@ async function evaluateCluster({
 			warnings: response.warnings.map(({ message }) => ({ message })),
 		};
 	} catch (error) {
-		// The user login gave no token, so nothing was sent: the message says
-		// what to do.
-		if (
-			isC8ctlError(error) &&
-			(error.code === "login-required" || error.details?.authCode !== undefined)
-		) {
-			throw new Error(`${error.message}\n  Hint: ${LOCAL_HINT}`, {
-				cause: error,
-			});
+		// The user login gave no token: the message says what to do.
+		if (isC8ctlError(error) && error.details?.userLogin === true) {
+			throw withMessage(error, `${error.message}\n  Hint: ${LOCAL_HINT}`);
 		}
 		// The cluster's answer (status, title, detail) is the error's problem;
 		// without one, the cluster was not reached.
@@ -473,9 +482,7 @@ async function evaluateCluster({
 		);
 		const lines = [classified.title];
 		if (classified.hint) lines.push(`  Hint: ${classified.hint}`);
-		const wrapped = new Error(lines.join("\n"));
-		wrapped.cause = error;
-		throw wrapped;
+		throw withMessage(error, lines.join("\n"));
 	}
 }
 
@@ -751,7 +758,11 @@ async function feelHandler(
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		const logger = c8ctl.getLogger();
-		logger.error(`Failed to feel ${subcommand}: ${message}`);
+		// JSON output carries the stable code; text output has the message once.
+		logger.error(
+			`Failed to feel ${subcommand}: ${message}`,
+			logger.mode === "json" && isC8ctlError(error) ? error : undefined,
+		);
 		process.exitCode = 1;
 	}
 }
