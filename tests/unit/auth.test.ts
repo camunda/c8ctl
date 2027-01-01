@@ -34,6 +34,7 @@ import {
 	trustAuthHost,
 	updateProfile,
 } from "../../src/services/index.ts";
+import { BROWSER_STUB } from "../utils/browser-stub.ts";
 import { c8WithOptions, cliEntry } from "../utils/cli.ts";
 import { type FakeIdp, startFakeIdp } from "../utils/fake-idp.ts";
 
@@ -156,6 +157,36 @@ describe("allowed hosts", () => {
 		writeFileSync(file, '{"allowedHosts": {"https://idp": "oc"}}');
 		await assert.rejects(trust(), { code: "invalid-config" });
 		assert.match(readFileSync(file, "utf-8"), /"https:\/\/idp": "oc"/);
+	});
+
+	test("an approval waits for another writer and keeps its pair", async () => {
+		mkdirSync(dataDir, { recursive: true });
+		const file = join(dataDir, "auth-hosts.json");
+		writeFileSync(`${file}.lock`, "");
+		const approval = trust();
+		// The other writer finishes while this approval is under way.
+		const other = { "https://other.example.com": ["oc.example.com:443"] };
+		writeFileSync(file, JSON.stringify({ allowedHosts: other }));
+		rmSync(`${file}.lock`);
+		await approval;
+		assert.deepStrictEqual(JSON.parse(readFileSync(file, "utf-8")), {
+			allowedHosts: { ...other, [idp.url]: [idp.host] },
+		});
+		assert.deepStrictEqual(readdirSync(dataDir), ["auth-hosts.json"]);
+	});
+
+	test("waiting for another writer can be cancelled", async () => {
+		mkdirSync(dataDir, { recursive: true });
+		const lock = join(dataDir, "auth-hosts.json.lock");
+		writeFileSync(lock, "");
+		const controller = new AbortController();
+		const approval = trustAuthHost(
+			{ issuer: idp.url, host: idp.host },
+			{ ...ctx, signal: controller.signal },
+		);
+		controller.abort();
+		await assert.rejects(approval, { code: "cancelled" });
+		assert.deepStrictEqual(readdirSync(dataDir), ["auth-hosts.json.lock"]);
 	});
 
 	test("only one exact host with its port can be approved", async () => {
@@ -445,6 +476,77 @@ describe("login and logout services", () => {
 		assert.deepStrictEqual((await listProfiles({}, ctx)).items, []);
 	});
 
+	describe("a cancellation after the login was stored", () => {
+		const stored = () =>
+			existsSync(join(dataDir, "auth")) &&
+			readdirSync(join(dataDir, "auth")).some((f) => f.endsWith(".json"));
+
+		async function leavesNothing(cancelled: C8ctlContext) {
+			await trust();
+			await assert.rejects(authLogin({ url: idp.url }, cancelled), {
+				code: "cancelled",
+			});
+			assert.deepStrictEqual((await listAuthLogins({}, ctx)).logins, []);
+			assert.deepStrictEqual(idp.revoked, ["refresh-1"]);
+			assert.deepStrictEqual((await listProfiles({}, ctx)).items, []);
+		}
+
+		test("seen by the login client removes the login", async () => {
+			const { signal } = new AbortController();
+			Object.defineProperty(signal, "aborted", { get: stored });
+			await leavesNothing({ ...ctx, signal });
+		});
+
+		test("seen while saving the profile removes the login", async () => {
+			const controller = new AbortController();
+			await leavesNothing({
+				...ctx,
+				// Read again for each step: the first one after the login aborts.
+				get signal() {
+					if (stored()) controller.abort();
+					return controller.signal;
+				},
+			});
+		});
+	});
+
+	test("each Hub has its own login", async () => {
+		await trust();
+		const hubs = ["https://hub.camunda.io", "https://hub.dev.ultrawombat.com"];
+		// Hub is not reachable here: its requests go to the local provider.
+		const fetchHub: typeof fetch = (input, init) => {
+			const url = new URL(String(input));
+			return fetch(
+				hubs.includes(url.origin) ? `${idp.url}${url.pathname}` : input,
+				init,
+			);
+		};
+		for (const url of hubs) {
+			await trustAuthHost(
+				{ issuer: idp.url, host: `${new URL(url).host}:443` },
+				ctx,
+			);
+			await authLogin({ url }, { ...ctx, fetch: fetchHub });
+		}
+		assert.deepStrictEqual(
+			(await listAuthLogins({}, ctx)).logins.map((l) => l.url).sort(),
+			hubs,
+		);
+
+		await authLogout({ url: hubs[1] }, ctx);
+		assert.deepStrictEqual(idp.revoked, ["refresh-2"]);
+		assert.deepStrictEqual(
+			(await listAuthLogins({}, ctx)).logins.map((l) => l.url),
+			[hubs[0]],
+		);
+		// Without a URL, the target is the production Hub.
+		const { accessToken } = await getAuthAccessToken(
+			{ targetUrl: hubs[0] },
+			ctx,
+		);
+		assert.ok(accessToken);
+	});
+
 	test("a port out of range is refused", async () => {
 		await assert.rejects(authLogin({ url: idp.url, port: 70000 }, ctx), {
 			code: "invalid-input",
@@ -465,7 +567,13 @@ describe("login and logout services", () => {
 
 describe("auth commands", () => {
 	const c8 = (...args: string[]) =>
-		c8WithOptions({ env: { C8CTL_DATA_DIR: dataDir } }, ...args);
+		c8WithOptions(
+			{
+				nodeArgs: ["--import", BROWSER_STUB],
+				env: { C8CTL_DATA_DIR: dataDir },
+			},
+			...args,
+		);
 
 	/**
 	 * Run `auth login` and follow the login URL it prints, as a user without
@@ -476,6 +584,9 @@ describe("auth commands", () => {
 		const child = spawn(
 			process.execPath,
 			[
+				// Only this test follows the login URL.
+				"--import",
+				BROWSER_STUB,
 				...(answer === undefined ? [] : ["--import", FAKE_TTY]),
 				cliEntry(),
 				"auth",
@@ -489,8 +600,6 @@ describe("auth commands", () => {
 					C8CTL_DATA_DIR: dataDir,
 					// A CI variable turns every question off.
 					CI: "",
-					// No browser opener here, so only this test follows the URL.
-					PATH: join(dir, "no-bin"),
 				},
 				stdio: "pipe",
 				timeout: 30_000,
@@ -505,11 +614,10 @@ describe("auth commands", () => {
 				answered = true;
 				child.stdin.end(answer);
 			}
-			const url = /(http\S+\/authorize\?\S+)\r?\n/.exec(output)?.[1];
+			const url = /^(http\S+\/authorize\?\S+)\r?\n/m.exec(output)?.[1];
 			if (url && !browsed) {
 				browsed = true;
-				// Windows opens its browser anyway, which can be first.
-				idp.browse(url).catch(() => {});
+				void idp.browse(url);
 			}
 		};
 		child.stdout.on("data", read);
@@ -575,6 +683,48 @@ describe("auth commands", () => {
 		assert.strictEqual(info.command, "auth login");
 		assert.strictEqual(new URL(info.url).origin, idp.url);
 		assert.strictEqual(info.create, true);
+	});
+
+	test("a logout dry run never logs out, also when a profile appears meanwhile", async () => {
+		await trust();
+		await authLogin({ url: idp.url }, ctx);
+		const file = join(dataDir, "profiles.json");
+		const profiles = readFileSync(file, "utf-8");
+		// Another process saves the profile after the CLI opened the file
+		// `opens` times.
+		const appearAfter = (opens: number) =>
+			`data:text/javascript,${encodeURIComponent(`
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const file = ${JSON.stringify(file)};
+const { openSync } = fs;
+let opens = 0;
+fs.openSync = (path, ...rest) => {
+	if (path === file && opens++ === ${opens}) {
+		fs.writeFileSync(file, ${JSON.stringify(profiles)});
+	}
+	return openSync(path, ...rest);
+};
+syncBuiltinESMExports();
+`)}`;
+		for (const opens of [1, 2, 3, 4]) {
+			rmSync(file, { force: true });
+			await c8WithOptions(
+				{
+					nodeArgs: ["--import", appearAfter(opens)],
+					env: { C8CTL_DATA_DIR: dataDir },
+				},
+				"auth",
+				"logout",
+				idp.url,
+				"--dry-run",
+			);
+			assert.deepStrictEqual(idp.revoked, [], `after ${opens} opens`);
+		}
+		rmSync(file, { force: true });
+		const missing = await c8("auth", "logout", idp.url, "--dry-run");
+		assert.strictEqual(missing.status, 1);
+		assert.match(missing.stderr, /No profile uses/);
 	});
 
 	test("several clients and several profiles name the flag that selects one", async () => {

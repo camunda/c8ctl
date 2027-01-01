@@ -30,6 +30,7 @@ import {
 	authLogin,
 	authLogout,
 	authLogoutAll,
+	noProfileForUrl,
 	resolveAuthTarget,
 	trustAuthHost,
 } from "../services/index.ts";
@@ -282,7 +283,10 @@ export const authLogoutCommand = defineCommand(
 			},
 			service,
 		);
-		if (ctx.isDryRun && !target.create) {
+		if (ctx.isDryRun) {
+			// The service would resolve the target again and could then find a
+			// profile that another process just saved.
+			if (target.create) throw noProfileForUrl(target.url);
 			return {
 				kind: "dryRun",
 				info: { dryRun: true, command: "auth logout", ...target },

@@ -11,6 +11,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { BROWSER_STUB } from "../utils/browser-stub.ts";
 import { c8WithEnv, c8WithOptions } from "../utils/cli.ts";
 import { listenOnLoopback } from "../utils/http-server.ts";
 
@@ -126,27 +127,6 @@ describe("--quiet in help", () => {
 });
 
 const INSTANCE_KEY = "2251799813685249";
-
-/**
- * Preload for the CLI subprocess that replaces the browser launcher
- * (`open` / `xdg-open` / `rundll32.exe`) with a stub that reports its arguments
- * on stderr, so `open` can run its real path without opening a browser.
- */
-const BROWSER_STUB = `data:text/javascript,${encodeURIComponent(`
-import cp from "node:child_process";
-import { EventEmitter } from "node:events";
-import { writeSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-const realSpawn = cp.spawn;
-cp.spawn = (command, args, options) => {
-	if (!["open", "xdg-open", "rundll32.exe"].includes(command)) {
-		return realSpawn(command, args, options);
-	}
-	writeSync(2, "BROWSER-STUB " + JSON.stringify(args) + "\\n");
-	return Object.assign(new EventEmitter(), { unref() {} });
-};
-syncBuiltinESMExports();
-`)}`;
 
 /** A stub cluster: creates process instances and has user tasks with no form. */
 async function withStubCluster(

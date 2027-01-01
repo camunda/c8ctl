@@ -5,7 +5,7 @@
  * They wrap `@camunda8/security-client`, which runs the login and keeps one
  * token file per key in `<dataDir>/auth`. The key of a login is the id of
  * its profile, so a renamed profile stays logged in and two profiles on one
- * host have separate logins. Hub has a key of its own.
+ * host have separate logins. The Hub of each SaaS stage has its own key.
  */
 
 import { randomUUID } from "node:crypto";
@@ -47,8 +47,8 @@ import {
 	updateProfile,
 } from "./profiles.ts";
 
-/** The key of the Hub login. A profile id never has this form. */
-const HUB_KEY = "c8ctl:hub";
+/** The key of the login of one Hub. A profile id never has this form. */
+const hubKey = (url: string) => `c8ctl:hub:${url}`;
 
 /** The client loads on first use, so other commands never evaluate it. */
 const loadClient = () => import("@camunda8/security-client");
@@ -291,8 +291,8 @@ export async function resolveAuthTarget(
 }
 
 /** The login key of a target; `undefined` when the profile has no id yet. */
-function keyOf({ kind, summary }: ResolvedAuthTarget): string | undefined {
-	if (kind === "hub") return HUB_KEY;
+function keyOf({ kind, url, summary }: ResolvedAuthTarget): string | undefined {
+	if (kind === "hub") return hubKey(url);
 	return summary?.source === "modeler"
 		? summary.ref.slice(MODELER_PREFIX.length)
 		: summary?.id;
@@ -348,6 +348,14 @@ export async function authLogin(
 		await updateProfile({ name: summary.name, profile: { id: key } }, ctx);
 	}
 
+	// Without its profile, nothing could use or name a login. It can be
+	// stored already when the client reports a cancellation. The caller's
+	// signal must not stop this.
+	const discardNewLogin = () =>
+		callClient({ ...ctx, signal: undefined }, (client, authCtx) =>
+			client.logout({ key }, authCtx),
+		).catch(() => {});
+
 	let result: Awaited<ReturnType<Client["login"]>>;
 	try {
 		result = await callClient(ctx, (client, authCtx) =>
@@ -363,6 +371,13 @@ export async function authLogin(
 			),
 		);
 	} catch (error) {
+		if (
+			target.create &&
+			error instanceof C8ctlError &&
+			error.code === "cancelled"
+		) {
+			await discardNewLogin();
+		}
 		throw error instanceof C8ctlError && error.code === "host-not-allowed"
 			? hostNotAllowed(error, target.url, ctx)
 			: error;
@@ -384,10 +399,7 @@ export async function authLogin(
 				ctx,
 			);
 		} catch (error) {
-			// Without its profile, nothing could use or name this login.
-			await callClient(ctx, (client, authCtx) =>
-				client.logout({ key }, authCtx),
-			).catch(() => {});
+			await discardNewLogin();
 			throw error;
 		}
 	}
@@ -405,19 +417,22 @@ export interface AuthLogoutResult extends AuthTarget {
 	warnings: AuthWarning[];
 }
 
+/** The error of a logout whose URL no profile uses. */
+export function noProfileForUrl(url: string): C8ctlError {
+	return new C8ctlError(
+		"profile-not-found",
+		`No profile uses ${displayRequestUrl(url)}.`,
+		{ field: "url" },
+	);
+}
+
 /** Remove one login and revoke its refresh token. Never creates a profile. */
 export async function authLogout(
 	input: AuthTargetInput,
 	ctx: C8ctlContext = {},
 ): Promise<AuthLogoutResult> {
 	const { summary, ...target } = await resolveTargetOf(input, ctx);
-	if (target.create) {
-		throw new C8ctlError(
-			"profile-not-found",
-			`No profile uses ${displayRequestUrl(target.url)}.`,
-			{ field: "url" },
-		);
-	}
+	if (target.create) throw noProfileForUrl(target.url);
 	const key = keyOf({ ...target, summary });
 	if (key === undefined) {
 		return { ...target, status: "not-found", warnings: [] };

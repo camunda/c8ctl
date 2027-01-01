@@ -9,13 +9,16 @@
 
 import { randomUUID } from "node:crypto";
 import {
+	closeSync,
 	mkdirSync,
+	openSync,
 	readFileSync,
 	renameSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
 	type C8ctlContext,
 	C8ctlError,
@@ -165,6 +168,41 @@ export function allowedAuthHosts(ctx: C8ctlContext): Record<string, string[]> {
 	return Object.fromEntries(merged);
 }
 
+/** A holder only reads and writes one small file, so this is generous. */
+const LOCK_TIMEOUT_MS = 10_000;
+const LOCK_RETRY_MS = 25;
+
+/**
+ * Create the lock file of the hosts file, waiting while another process
+ * (the CLI or a host that shares the data directory) has it. Returns its path.
+ */
+async function acquireHostsLock(ctx: C8ctlContext): Promise<string> {
+	const path = authHostsFile(ctx);
+	const lock = `${path}.lock`;
+	const deadline = Date.now() + LOCK_TIMEOUT_MS;
+	for (;;) {
+		throwIfCancelled(ctx);
+		try {
+			closeSync(openSync(lock, "wx", 0o600));
+			return lock;
+		} catch (error) {
+			const code = isRecord(error) ? error.code : undefined;
+			// Windows reports EPERM while another process is removing the file.
+			const held =
+				code === "EEXIST" || (process.platform === "win32" && code === "EPERM");
+			if (!held) throw fsError(error, path, "write to");
+			if (Date.now() >= deadline) {
+				throw new C8ctlError(
+					"auth-storage-failed",
+					`Another process is changing ${path}. If none is running, remove ${lock}.`,
+					{ details: { authCode: "lock-timeout", path: lock }, cause: error },
+				);
+			}
+		}
+		await sleep(LOCK_RETRY_MS);
+	}
+}
+
 export interface TrustAuthHostInput {
 	/** The exact issuer, as `details.issuer` of `host-not-allowed` has it. */
 	issuer: string;
@@ -201,15 +239,34 @@ export async function trustAuthHost(
 			{ field: "host" },
 		);
 	}
-	const hosts = readUserHosts(ctx);
-	const current = hosts.get(issuer) ?? [];
-	if (current.includes(host)) return { issuer, host };
-	hosts.set(issuer, [...current, host]);
+	// Nothing to write, so this also works in a read-only directory.
+	if (readUserHosts(ctx).get(issuer)?.includes(host)) return { issuer, host };
 
 	const path = authHostsFile(ctx);
-	const tmp = `${path}.${randomUUID()}.tmp`;
 	try {
 		mkdirSync(ctx.dataDir ?? getUserDataDir(), { recursive: true });
+	} catch (error) {
+		throw fsError(error, path, "write to");
+	}
+	const lock = await acquireHostsLock(ctx);
+	try {
+		// Read again: another process may have added a pair before the lock.
+		const hosts = readUserHosts(ctx);
+		const current = hosts.get(issuer) ?? [];
+		if (!current.includes(host)) {
+			hosts.set(issuer, [...current, host]);
+			writeUserHosts(path, hosts);
+		}
+	} finally {
+		rmSync(lock, { force: true });
+	}
+	return { issuer, host };
+}
+
+/** Replace the hosts file in one step. The caller holds its lock. */
+function writeUserHosts(path: string, hosts: Map<string, string[]>): void {
+	const tmp = `${path}.${randomUUID()}.tmp`;
+	try {
 		writeFileSync(
 			tmp,
 			`${JSON.stringify({ allowedHosts: Object.fromEntries(hosts) }, null, 2)}\n`,
@@ -220,5 +277,4 @@ export async function trustAuthHost(
 		rmSync(tmp, { force: true });
 		throw fsError(error, path, "write to");
 	}
-	return { issuer, host };
 }
