@@ -553,6 +553,10 @@ describe("commands of a profile with a user login", () => {
 			["deploy", bpmn],
 			// Skips the version check, so the deployment request itself fails
 			["deploy", bpmn, "--force"],
+			// The version check at startup fails, so neither starts to watch;
+			// --force only continues after failed deployments
+			["watch", bpmn],
+			["watch", bpmn, "--force"],
 		];
 		const fails = async (code: string, message: RegExp) => {
 			for (const args of commands) {
