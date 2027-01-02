@@ -18,6 +18,7 @@ import {
 	connect,
 	emit,
 	isRecord,
+	isUserLoginFailure,
 	outcomeUnknownOf,
 	problemOf,
 	redactError,
@@ -183,7 +184,7 @@ function rejectFlagsForDescriptors(
 /**
  * Whether the cluster supports deploying extended file extensions (8.10+).
  * `false` on any error, so unsupported resource types are not sent to
- * older clusters.
+ * older clusters. Only a user login that gives no token is thrown.
  */
 export async function checkServerSupportsExtensions(
 	client: CamundaClient,
@@ -201,8 +202,12 @@ export async function checkServerSupportsExtensions(
 			return false;
 		}
 		return result;
-	} catch {
+	} catch (error) {
 		if (signal?.aborted) throw cancelledError(signal.reason);
+		// The user's login gave no token: nothing was sent, and the deployment
+		// would fail the same way.
+		const classified = classifyClusterError(error);
+		if (isUserLoginFailure(classified)) throw classified;
 		warn(
 			"Could not reach the server to check its version (topology call failed).",
 		);
@@ -219,7 +224,8 @@ export async function checkServerSupportsExtensions(
  * (8.10+). `false` on any error; the reason is a `warning` event.
  *
  * @throws {C8ctlError} `cancelled`; target resolution errors
- *   (`profile-not-found`, `invalid-connection`).
+ *   (`profile-not-found`, `invalid-connection`); the error of a user login
+ *   that gives no token (`details.userLogin`), e.g. `login-required`.
  */
 export async function serverSupportsExtensions(
 	input: { target: Target },
@@ -241,6 +247,8 @@ export async function serverSupportsExtensions(
  *   `duplicate-resource-names`, `profile-not-found` before any request;
  *   `connection-failed`, `unauthorized`, `forbidden`, `payload-too-large`,
  *   `deployment-rejected`, `unknown` for the request;
+ *   the error of a user login that gives no token (`details.userLogin`),
+ *   e.g. `login-required` or `host-not-allowed`;
  *   `incomplete-deployment` when the response does not cover every file
  *   sent; `cancelled`.
  */
@@ -540,6 +548,8 @@ function classifyDeploymentError(
 	// mapping reports it without the URL (it carries the password).
 	const generic = classifyClusterError(error);
 	if (generic.code === "invalid-connection") return generic;
+	// The user's login gave no token: keep its code and its advice.
+	if (isUserLoginFailure(generic)) return generic;
 	const raw = isRecord(error) ? error : {};
 	const rawProblem = problemOf(error);
 	const problem = rawProblem ? redactProblem(rawProblem) : undefined;

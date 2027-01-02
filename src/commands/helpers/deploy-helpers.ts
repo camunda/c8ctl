@@ -18,6 +18,7 @@ import {
 	getLogger,
 	isC8ctlError,
 	isRecord,
+	isUserLoginFailure,
 	normalizeToError,
 	redactText,
 	resolveClusterConfig,
@@ -81,7 +82,8 @@ export function logSkippedExtensions(
 
 /**
  * Check whether the profile's Camunda server supports extended file extensions.
- * Returns `true` for 8.10+, `false` for older versions or on any error.
+ * Returns `true` for 8.10+, `false` for older versions or on any error but a
+ * user login that gives no token, which is thrown.
  */
 export function checkServerSupportsExtensions(
 	profile?: string,
@@ -330,6 +332,9 @@ export async function deployResources(
 			// duplicate summary line.
 			throw new SilentError(error.message);
 		}
+		// Nothing was sent, so no advice about the files or the cluster: the
+		// message says what to do about the login.
+		if (isUserLoginFailure(error)) throw error;
 		if (REQUEST_ERROR_CODES.has(error.code)) {
 			handleDeploymentError(
 				error.cause ?? error,

@@ -262,6 +262,15 @@ export function clusterErrorCode(
 	return "unknown";
 }
 
+/**
+ * Whether a classified error says that the login of the profile gave no
+ * token, so the request was not sent. It is not a failure of the cluster or
+ * of what the request carried.
+ */
+export function isUserLoginFailure(error: unknown): boolean {
+	return isC8ctlError(error) && error.details?.userLogin === true;
+}
+
 function isErrorCode(code: unknown): code is C8ctlErrorCode {
 	return typeof code === "string" && Object.hasOwn(C8CTL_ERROR_CODES, code);
 }
