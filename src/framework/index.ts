@@ -9,6 +9,7 @@ export * from "./command-framework.ts";
 export * from "./command-registry.ts";
 export * from "./command-validation.ts";
 export * from "./extensions.ts";
+export * from "./login-target.ts";
 export * from "./plugins/plugin-compat.ts";
 export * from "./plugins/plugin-flags.ts";
 export * from "./plugins/plugin-loader.ts";

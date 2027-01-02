@@ -17,11 +17,18 @@ import {
 	DEFAULT_PROFILE,
 	getAllProfiles,
 	getProfileOrModeler,
+	profileToClusterConfig,
 	readSkipDeployConfirm,
 	resolveEnvBaseUrl,
 	saveSkipDeployConfirm,
 } from "../core/index.ts";
-import { defineCommand, isInteractive, select } from "../framework/index.ts";
+import {
+	defineCommand,
+	describeLoginTargets,
+	isInteractive,
+	loginTargetOf,
+	select,
+} from "../framework/index.ts";
 import {
 	ALL_DEPLOYABLE_EXTENSIONS,
 	DEPLOYABLE_EXTENSIONS,
@@ -323,13 +330,19 @@ export const deployCommand = defineCommand("deploy", "", async (ctx, flags) => {
 						profiles.findIndex((p) => p.name === effectiveName),
 					);
 
+					// The targets differ in their user too, where they use a login
+					const logins = await describeLoginTargets(
+						profiles.map((p) => loginTargetOf(profileToClusterConfig(p))),
+					);
 					const profileOptions: Array<{
 						label: string;
 						description: string | undefined;
 						value: string | symbol;
-					}> = profiles.map((p) => ({
+					}> = profiles.map((p, i) => ({
 						label: p.name,
-						description: p.baseUrl,
+						description: logins[i]
+							? `${p.baseUrl} (login of ${logins[i]})`
+							: p.baseUrl,
 						value: p.name,
 					}));
 					profileOptions.push({

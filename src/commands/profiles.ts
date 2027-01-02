@@ -11,6 +11,7 @@ import {
 	clearActiveProfile,
 	DEFAULT_PROFILE,
 	envVarsToProfile,
+	getAllProfiles,
 	getLogger,
 	getProfileOrModeler,
 	hasCamundaEnvVars,
@@ -19,12 +20,22 @@ import {
 	type Profile,
 	parseEnvFile,
 	parseHeaderFlags,
+	profileToClusterConfig,
 	redactUrl,
 	resolveEnvBaseUrl,
 	type SortOrder,
+	sanitizeTerminalText,
 	sortTableData,
 } from "../core/index.ts";
-import { confirm, defineCommand, select } from "../framework/index.ts";
+import {
+	confirm,
+	defineCommand,
+	describeLoginTargets,
+	loginTargetForProfile,
+	loginTargetOf,
+	select,
+	showLoginTarget,
+} from "../framework/index.ts";
 import {
 	addProfile as addProfileService,
 	listProfiles as listProfilesService,
@@ -110,6 +121,22 @@ async function listProfiles(options: ListProfilesOptions = {}): Promise<void> {
 	);
 
 	logger.table(tableData);
+
+	// On stderr, so the table and the JSON rows keep their columns.
+	const listed = new Set(limited.map((row) => row.Name));
+	const shown = getAllProfiles().filter((p) => listed.has(p.name));
+	const logins = await describeLoginTargets(
+		shown.map((p) => loginTargetOf(profileToClusterConfig(p))),
+	);
+	for (const [i, login] of logins.entries()) {
+		if (!login) continue;
+		logger.info(
+			sanitizeTerminalText(
+				`Profile '${shown[i].name}' uses the login of ${login}`,
+			),
+			{ stream: "stderr" },
+		);
+	}
 
 	// Show hint about read-only Modeler profiles
 	const hasModelerProfiles = profiles.some((p) => p.source === "modeler");
@@ -252,6 +279,10 @@ async function addProfile(
 		logger.success(`Profile '${name}' added`);
 	}
 
+	// A replaced profile keeps its login, which wins over the auth shown above.
+	if (options.envFile || options.fromEnv)
+		await showLoginTarget(logger, loginTargetForProfile(name));
+
 	if (profile.headers && Object.keys(profile.headers).length > 0) {
 		logger.info(`  Headers: ${Object.keys(profile.headers).join(", ")}`);
 	}
@@ -285,7 +316,7 @@ async function removeProfile(name: string): Promise<void> {
 /**
  * Show which profile is currently active
  */
-function whichProfile(): void {
+async function whichProfile(): Promise<void> {
 	const logger = getLogger();
 	// The profile name is the command's answer, so --quiet keeps it.
 	const say = (message: string) =>
@@ -295,16 +326,20 @@ function whichProfile(): void {
 		const hasBaseUrl = !!resolveEnvBaseUrl();
 		if (hasBaseUrl) {
 			say("(none — CAMUNDA_* env vars will be used)");
-		} else if (hasCamundaEnvVars()) {
+			return;
+		}
+		if (hasCamundaEnvVars()) {
 			say(
 				`${DEFAULT_PROFILE} (default — CAMUNDA_* env vars detected but incomplete; set CAMUNDA_BASE_URL or CAMUNDA_REST_ADDRESS to use them)`,
 			);
 		} else {
 			say(`${DEFAULT_PROFILE} (default)`);
 		}
+		await showLoginTarget(logger, loginTargetForProfile(DEFAULT_PROFILE));
 		return;
 	}
 	say(active);
+	await showLoginTarget(logger, loginTargetForProfile(active));
 }
 
 // ─── defineCommand wrappers ──────────────────────────────────────────────────
@@ -313,7 +348,7 @@ export const whichProfileCommand = defineCommand(
 	"which",
 	"profile",
 	async () => {
-		whichProfile();
+		await whichProfile();
 		return { kind: "none" };
 	},
 );

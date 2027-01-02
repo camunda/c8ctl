@@ -53,6 +53,11 @@ import {
 	type OperationCommandDef,
 	type PositionalDef,
 } from "./command-registry.ts";
+import {
+	type LoginTarget,
+	loginTargetForProfile,
+	showLoginTarget,
+} from "./login-target.ts";
 
 export type { PositionalDef };
 
@@ -212,6 +217,8 @@ export interface DryRunResult {
 	readonly kind: "dryRun";
 	/** Dry-run info object (passed to logger.json). */
 	readonly info: Record<string, unknown>;
+	/** Set when the previewed request would use a stored login; shown on stderr. */
+	readonly loginTarget?: LoginTarget;
 }
 
 /** Info message: no data to display, just a message (e.g. "User task has no form"). */
@@ -440,7 +447,7 @@ export function defineCommand<V extends keyof Registry, R extends string>(
 				// biome-ignore lint/plugin: framework-internal assertion — positionalDefs resolved from COMMAND_REGISTRY[V][R]
 				args as InferPositionals<ResolvedPositionals<V, R>>,
 			);
-			if (result) renderResult(result, ctx);
+			if (result) await renderCommandResult(result, ctx);
 		} catch (error) {
 			// Build the framework error prefix.
 			//
@@ -724,6 +731,19 @@ export function renderResult(result: CommandResult, ctx: CommandContext): void {
 	}
 }
 
+/**
+ * `renderResult`, after naming the login a previewed request would use.
+ */
+export async function renderCommandResult(
+	result: CommandResult,
+	ctx: CommandContext,
+): Promise<void> {
+	if (result.kind === "dryRun") {
+		await showLoginTarget(ctx.logger, result.loginTarget);
+	}
+	renderResult(result, ctx);
+}
+
 // ─── dryRun ──────────────────────────────────────────────────────────────────
 
 /** Query-string values a previewed request may carry. */
@@ -856,6 +876,7 @@ export function createDryRun(isDryRun: boolean): DryRunFn {
 		return {
 			kind: "dryRun",
 			info: { dryRun: true, command: opts.command, ...preview },
+			loginTarget: loginTargetForProfile(opts.profile),
 		};
 	};
 }
@@ -1038,6 +1059,7 @@ export function defineOperationCommand(
 					url,
 					...(body !== undefined && { body }),
 				},
+				loginTarget: loginTargetForProfile(ctx.profile),
 			};
 		}
 		const result = await callOperationByName(

@@ -24,7 +24,12 @@ import {
 	redactText,
 	redactUrl,
 } from "../core/index.ts";
-import { defineCommand, getVersion } from "../framework/index.ts";
+import {
+	defineCommand,
+	getVersion,
+	loginTargetForProfile,
+	showLoginTarget,
+} from "../framework/index.ts";
 import {
 	createCamundaFetch,
 	normalizeRemoteMcpUrl,
@@ -446,6 +451,7 @@ export const mcpProxyCommand = defineCommand(
 				mcpServerPath,
 				pollIntervalMs,
 			);
+			await showLoginTarget(logger, loginTargetForProfile(ctx.profile));
 			await proxy.start();
 
 			// Block until a shutdown signal is received, then stop the proxy

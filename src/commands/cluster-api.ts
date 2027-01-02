@@ -12,6 +12,7 @@ import {
 import {
 	type CommandContext,
 	clusterInputOf,
+	loginTargetForProfile,
 	showClusterApiHelp,
 } from "../framework/index.ts";
 import {
@@ -43,8 +44,8 @@ export const clusterApiCommand = defineApiCommand("cluster-api", {
 		);
 		return isRecord(completed) ? completed : input;
 	},
-	preview: (ctx, command, input) =>
-		callOperationRequest(
+	preview: (ctx, command, input) => ({
+		...callOperationRequest(
 			{
 				operation: command.clientMethod,
 				input,
@@ -56,6 +57,8 @@ export const clusterApiCommand = defineApiCommand("cluster-api", {
 				restAddressExact: restAddressExactForProfile(ctx.profile),
 			},
 		),
+		loginTarget: loginTargetForProfile(ctx.profile),
+	}),
 	serverVersion: async (ctx) => {
 		// A probe only: a slow or failing topology request skips the warning.
 		const topology = await getTopology(clusterInputOf(ctx), {
