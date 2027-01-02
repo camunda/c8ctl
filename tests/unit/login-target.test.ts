@@ -17,12 +17,14 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { C8ctlContext } from "../../src/core/index.ts";
 import {
 	addExtension,
 	addProfile,
 	authLogin,
+	authLogout,
 	trustAuthHost,
 } from "../../src/services/index.ts";
 import { c8WithOptions } from "../utils/cli.ts";
@@ -39,6 +41,17 @@ const HOOK = `import { registerHooks } from "node:module";
 		if (specifier.includes("security-client")) console.error("LOADED");
 		return next(specifier, context);
 	} });`;
+const READS = `import fs from "node:fs";
+	import { syncBuiltinESMExports } from "node:module";
+	for (const name of ["openSync", "readFileSync"]) {
+		const original = fs[name];
+		fs[name] = (path, ...rest) => {
+			const file = /(profiles|settings)\\.json$/.exec(String(path));
+			if (file) console.error("READ " + file[0]);
+			return original(path, ...rest);
+		};
+	}
+	syncBuiltinESMExports();`;
 
 let dir: string;
 let dataDir: string;
@@ -102,7 +115,7 @@ afterEach(async () => {
 async function login() {
 	await trustAuthHost({ issuer: idp.url, host: idp.host }, ctx);
 	await authLogin({ profile: "p" }, ctx);
-	idp.requests.length = 0;
+	idp.paths.length = 0;
 }
 
 /** Log in to a Modeler connection, which has no id in c8ctl's profiles. */
@@ -124,7 +137,7 @@ async function loginToModelerConnection() {
 	);
 	await trustAuthHost({ issuer: idp.url, host: idp.host }, ctx);
 	await authLogin({ profile: "modeler:Local" }, ctx);
-	idp.requests.length = 0;
+	idp.paths.length = 0;
 }
 
 const env = () => ({
@@ -147,15 +160,18 @@ const cli = (args: string[], extra: Record<string, string> = {}) =>
 		...args,
 	);
 
-/** The stored tokens: no output may contain one. */
+/** The stored access and refresh tokens: no output may contain one. */
 function storedTokens(): string[] {
 	const auth = join(dataDir, "auth");
 	return readdirSync(auth)
 		.filter((name) => name.endsWith(".json"))
-		.flatMap(
-			(name) =>
-				readFileSync(join(auth, name), "utf8").match(/ey[\w.-]{20,}/g) ?? [],
-		);
+		.flatMap((name) => {
+			const { tokens } = JSON.parse(readFileSync(join(auth, name), "utf8"));
+			for (const field of ["accessToken", "refreshToken"]) {
+				assert.ok(tokens[field], `the login stores its ${field}`);
+			}
+			return [tokens.accessToken, tokens.refreshToken];
+		});
 }
 
 const COMMANDS: Record<string, string[]> = {
@@ -219,9 +235,57 @@ describe("the login of a shown target", () => {
 					assert.ok(!(result.stdout + result.stderr).includes(token), name);
 				}
 			}
-			assert.deepStrictEqual(idp.requests, [], "nothing was sent");
+			assert.deepStrictEqual(idp.paths, [], "nothing was sent");
 		});
 	}
+
+	test("an expired login is named without a refresh", async () => {
+		await cli(["use", "profile", "p"]);
+		idp.tokenLifetime = 1;
+		await login();
+		await sleep(1100);
+		for (const [name, args] of Object.entries(COMMANDS)) {
+			const result = await cli(args);
+			assert.strictEqual(result.status, 0, `${name}: ${result.stderr}`);
+			assert.ok(
+				result.stderr.includes(`the login of user 'demo' at ${idp.url}`),
+				`${name}: ${result.stderr}`,
+			);
+			assert.deepStrictEqual(idp.paths, [], `${name}: nothing was sent`);
+		}
+	});
+
+	test("list profiles reads the profiles again only for a login", async () => {
+		const reads = async () => {
+			const result = await c8WithOptions(
+				{
+					isolatedEnv: true,
+					env: env(),
+					nodeArgs: [
+						"--import",
+						`data:text/javascript,${encodeURIComponent(READS)}`,
+					],
+				},
+				"list",
+				"profiles",
+			);
+			assert.strictEqual(result.status, 0, result.stderr);
+			return result.stderr.match(/READ \S+/g) ?? [];
+		};
+		// What the command reads for its table, as before logins were shown.
+		const table = [
+			"READ profiles.json",
+			"READ profiles.json",
+			"READ settings.json",
+			"READ settings.json",
+		];
+		await loginToModelerConnection();
+		assert.ok((await reads()).length > table.length, "with a login");
+		await authLogout({ profile: "modeler:Local" }, ctx);
+		assert.deepStrictEqual(await reads(), table, "after a logout");
+		rmSync(join(dataDir, "auth"), { recursive: true });
+		assert.deepStrictEqual(await reads(), table, "no auth directory");
+	});
 
 	test("an extension names its own host, not the one of its profile", async () => {
 		const args = ["ext", "things", "list", "--profile", "p", "--dry-run"];
@@ -311,7 +375,7 @@ describe("the login of a shown target", () => {
 				(stdout + stderr).includes(`(login of user 'demo' at ${idp.url})`),
 				stdout + stderr,
 			);
-			assert.deepStrictEqual(idp.requests, []);
+			assert.deepStrictEqual(idp.paths, []);
 		});
 
 		test(`the choices of '${args[0]}' name the login of a Modeler connection`, async () => {
@@ -321,7 +385,7 @@ describe("the login of a shown target", () => {
 				(stdout + stderr).includes(`(login of user 'demo' at ${idp.url}/m)`),
 				stdout + stderr,
 			);
-			assert.deepStrictEqual(idp.requests, []);
+			assert.deepStrictEqual(idp.paths, []);
 		});
 	}
 

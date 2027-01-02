@@ -7,7 +7,6 @@
  * A login that cannot be read never fails the command that shows it.
  */
 
-import { lstatSync } from "node:fs";
 import {
 	type ClusterConfig,
 	c8ctl,
@@ -17,12 +16,12 @@ import {
 	getProfile,
 	getProfileOrModeler,
 	getUserDataDir,
+	hasAnyStoredLogin,
 	type Logger,
 	profileToClusterConfig,
 	resolveEnvBaseUrl,
 	sanitizeTerminalText,
 	type UserLogin,
-	userLoginDir,
 } from "../core/index.ts";
 import { listAuthLogins } from "../services/index.ts";
 
@@ -51,8 +50,7 @@ export function loginTargetForProfile(
 ): LoginTarget | undefined {
 	try {
 		// Without any login, a command that reads no profiles still reads none.
-		const dir = userLoginDir(getUserDataDir());
-		if (!lstatSync(dir, { throwIfNoEntry: false })) return undefined;
+		if (!hasAnyStoredLogin(getUserDataDir())) return undefined;
 		const name = profileFlag ?? c8ctl.activeProfile;
 		if (!name && resolveEnvBaseUrl()) return undefined;
 		const profile = name

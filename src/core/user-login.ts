@@ -9,7 +9,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { lstatSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { C8ctlError } from "./c8ctl-error.ts";
 import type { FetchFn } from "./context.ts";
@@ -69,6 +69,21 @@ export function hasStoredLogin(key: string, dataDir: string): boolean {
 			lstatSync(dir, options) !== undefined &&
 			statSync(dir, options)?.isDirectory() !== true
 		);
+	} catch {
+		return true;
+	}
+}
+
+/**
+ * Whether any login may be stored in `dataDir`. It lets a command skip work
+ * that only matters with a login. As in `hasStoredLogin`, a directory that
+ * exists but cannot be read counts.
+ */
+export function hasAnyStoredLogin(dataDir: string): boolean {
+	const dir = userLoginDir(dataDir);
+	try {
+		if (!lstatSync(dir, { throwIfNoEntry: false })) return false;
+		return readdirSync(dir).some((name) => /^[0-9a-f]{64}\.json$/.test(name));
 	} catch {
 		return true;
 	}

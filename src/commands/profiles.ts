@@ -14,6 +14,8 @@ import {
 	getAllProfiles,
 	getLogger,
 	getProfileOrModeler,
+	getUserDataDir,
+	hasAnyStoredLogin,
 	hasCamundaEnvVars,
 	isActiveProfile,
 	MODELER_PREFIX,
@@ -122,9 +124,12 @@ async function listProfiles(options: ListProfilesOptions = {}): Promise<void> {
 
 	logger.table(tableData);
 
-	// On stderr, so the table and the JSON rows keep their columns.
+	// On stderr, so the table and the JSON rows keep their columns. Without any
+	// login, the profiles are not read again.
 	const listed = new Set(limited.map((row) => row.Name));
-	const shown = getAllProfiles().filter((p) => listed.has(p.name));
+	const shown = hasAnyStoredLogin(getUserDataDir())
+		? getAllProfiles().filter((p) => listed.has(p.name))
+		: [];
 	const logins = await describeLoginTargets(
 		shown.map((p) => loginTargetOf(profileToClusterConfig(p))),
 	);
