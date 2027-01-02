@@ -6,6 +6,7 @@
 import assert from "node:assert";
 import { spawn } from "node:child_process";
 import {
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -104,7 +105,34 @@ async function login() {
 	idp.requests.length = 0;
 }
 
-const env = () => ({ C8CTL_DATA_DIR: dataDir, HOME: dir, USERPROFILE: dir });
+/** Log in to a Modeler connection, which has no id in c8ctl's profiles. */
+async function loginToModelerConnection() {
+	const modelerDir = join(dir, "modeler");
+	mkdirSync(modelerDir);
+	writeFileSync(
+		join(modelerDir, "settings.json"),
+		JSON.stringify({
+			"connectionManagerPlugin.c8connections": [
+				{
+					id: "conn-1",
+					name: "Local",
+					targetType: "selfHosted",
+					contactPoint: `${idp.url}/m`,
+				},
+			],
+		}),
+	);
+	await trustAuthHost({ issuer: idp.url, host: idp.host }, ctx);
+	await authLogin({ profile: "modeler:Local" }, ctx);
+	idp.requests.length = 0;
+}
+
+const env = () => ({
+	C8CTL_DATA_DIR: dataDir,
+	C8CTL_MODELER_DIR: join(dir, "modeler"),
+	HOME: dir,
+	USERPROFILE: dir,
+});
 
 const cli = (args: string[], extra: Record<string, string> = {}) =>
 	c8WithOptions(
@@ -285,7 +313,30 @@ describe("the login of a shown target", () => {
 			);
 			assert.deepStrictEqual(idp.requests, []);
 		});
+
+		test(`the choices of '${args[0]}' name the login of a Modeler connection`, async () => {
+			await loginToModelerConnection();
+			const { stdout, stderr } = await interact(args, "(login of", true);
+			assert.ok(
+				(stdout + stderr).includes(`(login of user 'demo' at ${idp.url}/m)`),
+				stdout + stderr,
+			);
+			assert.deepStrictEqual(idp.requests, []);
+		});
 	}
+
+	test("list profiles names the login of a Modeler connection", async () => {
+		await loginToModelerConnection();
+		const result = await cli(["list", "profiles"]);
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.ok(
+			result.stderr.includes(
+				`Profile 'modeler:Local' uses the login of user 'demo' at ${idp.url}/m\n`,
+			),
+			result.stderr,
+		);
+		assert.doesNotMatch(result.stdout, /the login of/);
+	});
 });
 
 /** Run the CLI until it printed `until`, then stop it. */

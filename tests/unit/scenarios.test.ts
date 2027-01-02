@@ -130,6 +130,20 @@ describe("scenario parsing", () => {
 		);
 	});
 
+	test("login: needs a user and a profile of the setup", () => {
+		const parse = (login: string) =>
+			parseScenario(
+				"l.md",
+				`---\nprofile: p https://a.example.com/v2\nlogin: ${login}\n---\n# L\n\n### S\n\`\`\`sh\nc8 help\n\`\`\`\n`,
+			);
+		assert.deepStrictEqual(parse("p demo").logins, [
+			{ profile: "p", user: "demo" },
+		]);
+		for (const bad of ["p", "other demo", "p demo extra"]) {
+			assert.throws(() => parse(bad), /l\.md:3: login entry must be/);
+		}
+	});
+
 	test("camunda: sets the oldest Camunda version a scenario runs on", () => {
 		const body = "# V\n\n### S\n```sh\nc8 help\n```\n";
 		const s = parseScenario("v.md", `---\ncamunda: 8.9\n---\n${body}`);

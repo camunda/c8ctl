@@ -9,6 +9,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	cpSync,
 	mkdirSync,
@@ -20,7 +21,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { envVarsToProfile, type Profile } from "../../src/core/index.ts";
+import {
+	envVarsToProfile,
+	type Profile,
+	userLoginDir,
+} from "../../src/core/index.ts";
 import { c8WithOptions, DEFAULT_CLI_TIMEOUT } from "./cli.ts";
 
 export const ROOT = resolve(import.meta.dirname, "../..");
@@ -85,6 +90,8 @@ export interface Scenario {
 	 */
 	gitRepos: GitRepoFixture[];
 	profiles: { name: string; baseUrl?: string }[];
+	/** Stored user logins (`login: <profile> <user>`), one per profile. */
+	logins: { profile: string; user: string }[];
 	useProfile?: string;
 	tenant?: string;
 	/** Oldest Camunda minor version (e.g. `8.9`) the scenario runs on. */
@@ -170,6 +177,7 @@ const KNOWN_SETUP = new Set([
 	"fixtures",
 	"git-repo",
 	"profile",
+	"login",
 	"use-profile",
 	"tenant",
 	"camunda",
@@ -215,6 +223,25 @@ export function parseScenario(file: string, source: string): Scenario {
 		.map((p) => {
 			const [name, baseUrl] = p.trim().split(/\s+/);
 			return baseUrl ? { name, baseUrl } : { name };
+		});
+	const login = meta.get("login");
+	const logins = (login?.value ?? "")
+		.split("\n")
+		.filter((l) => l.trim() !== "")
+		.map((l) => {
+			const [profile, user, ...rest] = l.trim().split(/\s+/);
+			if (
+				user === undefined ||
+				rest.length > 0 ||
+				!profiles.some((p) => p.name === profile)
+			) {
+				throw new ScenarioSyntaxError(
+					file,
+					login?.line ?? 1,
+					`login entry must be <profile> <user>, for a profile of this setup: ${l}`,
+				);
+			}
+			return { profile, user };
 		});
 	const outputValue = meta.get("output")?.value ?? "text";
 	if (outputValue !== "text" && outputValue !== "json") {
@@ -269,6 +296,7 @@ export function parseScenario(file: string, source: string): Scenario {
 			.filter((f) => f !== ""),
 		gitRepos,
 		profiles,
+		logins,
 		useProfile: meta.get("use-profile")?.value,
 		tenant: meta.get("tenant")?.value,
 		...(camunda && { camunda: camunda.value }),
@@ -832,6 +860,43 @@ function buildGitRepo(cwd: string, repo: GitRepoFixture): void {
 	git("commit", "-q", "--no-gpg-sign", "-m", "scenario fixture");
 }
 
+/** The profile id, and so the login key, of a scenario profile with a login. */
+const loginKey = (profile: string) => `scenario-${profile}`;
+
+/**
+ * Store a login as `c8 auth login` does, for display only: its access token
+ * is expired and its URLs do not exist, so no request can use it.
+ */
+function storeLogin(
+	dataDir: string,
+	login: { profile: string; user: string },
+	baseUrl: string,
+): void {
+	const key = loginKey(login.profile);
+	const issuer = "https://idp.example.com";
+	const dir = userLoginDir(dataDir);
+	// The login client refuses files that other users can change.
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	writeFileSync(
+		join(dir, `${createHash("sha256").update(key).digest("hex")}.json`),
+		JSON.stringify({
+			version: 1,
+			key,
+			url: baseUrl.replace(/\/v2\/?$/, ""),
+			issuer,
+			clientId: "c8ctl",
+			requestParameters: {},
+			authorizationEndpoint: `${issuer}/authorize`,
+			tokenEndpoint: `${issuer}/token`,
+			acceptedAudiences: [],
+			allowHttp: false,
+			identity: { issuer, subject: login.user, username: login.user },
+			tokens: { accessToken: "scenario-access-token", expiresAt: 0 },
+		}),
+		{ mode: 0o600 },
+	);
+}
+
 /**
  * Prepare a scenario's isolated environment: a fresh data dir (session,
  * profiles), a working directory with its fixtures, and the env.
@@ -894,9 +959,16 @@ export function prepareScenario(
 					name: p.name,
 					baseUrl: p.baseUrl ?? baseUrl,
 					...(!p.baseUrl && profileAuth),
+					...(scenario.logins.some((l) => l.profile === p.name) && {
+						id: loginKey(p.name),
+					}),
 				})),
 			}),
 		);
+	}
+	for (const login of scenario.logins) {
+		const profile = scenario.profiles.find((p) => p.name === login.profile);
+		storeLogin(dataDir, login, profile?.baseUrl ?? baseUrl);
 	}
 	writeFileSync(
 		join(dataDir, "session.json"),
@@ -1134,6 +1206,9 @@ export function renderChecklist(scenarios: readonly Scenario[]): string {
 		}
 		if (s.profiles.length > 0) {
 			setup.push(`profiles: ${s.profiles.map((p) => p.name).join(", ")}`);
+		}
+		for (const l of s.logins) {
+			setup.push(`login: ${l.user} (profile ${l.profile})`);
 		}
 		if (s.useProfile) setup.push(`active profile: ${s.useProfile}`);
 		if (s.tenant) setup.push(`tenant: ${s.tenant}`);

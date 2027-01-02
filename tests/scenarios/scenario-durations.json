@@ -4,6 +4,7 @@
 	"tests/scenarios/api/console.md": 3.0,
 	"tests/scenarios/api/hub.md": 5.3,
 	"tests/scenarios/api/mcp-proxy.md": 2.6,
+	"tests/scenarios/auth/login-target.md": 2.5,
 	"tests/scenarios/auth/login.md": 1.5,
 	"tests/scenarios/cluster-variable/global.md": 15.8,
 	"tests/scenarios/cluster-variable/kind-metadata.md": 0,
