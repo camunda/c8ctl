@@ -29,6 +29,7 @@ import {
 	clientRestAddressExact,
 	connect,
 	DEFAULT_PAGE_SIZE,
+	type FetchFn,
 	fetchAllPages,
 	gatewayRoot,
 	getUserDataDir,
@@ -36,6 +37,7 @@ import {
 	isRecord,
 	type PagedResponse,
 	pathParamNames,
+	userLoginRefreshOf,
 } from "../core/index.ts";
 import {
 	type ApiSpecOperation,
@@ -329,8 +331,27 @@ export function withClientFetch(
 	client: CamundaClient,
 	ctx: C8ctlContext,
 ): C8ctlContext {
-	const fetch = clientFetchOf(client);
-	return fetch ? { ...ctx, fetch } : ctx;
+	const clientFetch = clientFetchOf(client);
+	const refresh = userLoginRefreshOf(client);
+	if (!refresh) {
+		return clientFetch ? { ...ctx, fetch: clientFetch } : ctx;
+	}
+	// Like the SDK: after a 401, refresh the user's token and send once more.
+	const send: FetchFn =
+		clientFetch ?? ctx.fetch ?? ((input, init) => fetch(input, init));
+	return {
+		...ctx,
+		fetch: async (input, init) => {
+			const response = await send(input, init);
+			if (response.status !== 401) return response;
+			// Not awaited: with an unread clone of the response, cancel()
+			// settles only once the clone is cancelled too.
+			void response.body?.cancel().catch(() => {});
+			const headers = new Headers(init?.headers);
+			headers.set("Authorization", await refresh(init?.signal ?? undefined));
+			return send(input, { ...init, headers });
+		},
+	};
 }
 
 export interface CallOperationByNameInput extends ClusterInput {

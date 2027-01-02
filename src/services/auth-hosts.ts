@@ -24,24 +24,15 @@ import {
 	C8ctlError,
 	getUserDataDir,
 	isRecord,
+	SAAS_DOMAINS,
 	throwIfCancelled,
 } from "../core/index.ts";
 
 /** The SaaS stages: the domain of each, and the issuer of its web login. */
-const SAAS_STAGES = [
-	{
-		domain: "camunda.io",
-		issuer: "https://weblogin.cloud.camunda.io/",
-	},
-	{
-		domain: "ultrawombat.com",
-		issuer: "https://weblogin.cloud.ultrawombat.com/",
-	},
-	{
-		domain: "dev.ultrawombat.com",
-		issuer: "https://weblogin.cloud.dev.ultrawombat.com/",
-	},
-] as const;
+const SAAS_STAGES = SAAS_DOMAINS.map((domain) => ({
+	domain,
+	issuer: `https://weblogin.cloud.${domain}/`,
+}));
 
 /** The SaaS Hub: the target of a login without a URL. */
 export const SAAS_HUB_URL = "https://hub.camunda.io";
@@ -75,20 +66,6 @@ export function isSaasClusterUrl(url: URL): boolean {
 	return SAAS_STAGES.some(({ domain }) =>
 		url.hostname.endsWith(`.api.${domain}`),
 	);
-}
-
-/**
- * The API host of a SaaS cluster whose URL uses the older
- * `<region>.zeebe.<domain>` form; any other host name unchanged.
- */
-export function saasApiHostname(hostname: string): string {
-	for (const { domain } of SAAS_STAGES) {
-		const suffix = `.zeebe.${domain}`;
-		if (hostname.endsWith(suffix)) {
-			return `${hostname.slice(0, -suffix.length)}.api.${domain}`;
-		}
-	}
-	return hostname;
 }
 
 /** `host:port` of a URL, with the default port of its protocol. */

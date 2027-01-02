@@ -10,6 +10,7 @@ import {
 	isRecord,
 	type Logger,
 	redactUrl,
+	userLoginRefreshOf,
 } from "../../core/index.ts";
 
 /**
@@ -34,6 +35,9 @@ export function createCamundaFetch(
 		input: string | URL | Request,
 		init?: RequestInit,
 	): Promise<Response> => {
+		// Getting the headers can refresh a token: not for a cancelled request.
+		init?.signal?.throwIfAborted();
+
 		// Get fresh auth headers from orchestration-cluster-api
 		const authHeaders = await camundaClient.getAuthHeaders();
 
@@ -64,8 +68,13 @@ export function createCamundaFetch(
 					"Received 401 (Unauthorized) response, attempting token refresh and retrying",
 				);
 
-				// Force token refresh and rebuild headers
-				await camundaClient.forceAuthRefresh();
+				// Force token refresh and rebuild headers, unless the request was
+				// cancelled. The timeout is cleared, so only the caller can abort.
+				signal.throwIfAborted();
+				const refreshLogin = userLoginRefreshOf(camundaClient);
+				await (refreshLogin
+					? refreshLogin(signal)
+					: camundaClient.forceAuthRefresh());
 				const freshHeaders = await camundaClient.getAuthHeaders();
 				const retryHeaders = new Headers(init?.headers);
 				Object.entries(freshHeaders).forEach(([key, value]) => {
@@ -98,6 +107,9 @@ export function createCamundaFetch(
 			return response;
 		} catch (error) {
 			clearTimeout(timeoutId);
+
+			// Cancelled by the caller: not a timeout.
+			if (init?.signal?.aborted) throw error;
 
 			// Convert AbortError to more descriptive timeout error
 			if (error instanceof Error && error.name === "AbortError") {

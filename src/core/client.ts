@@ -25,6 +25,7 @@ import {
 	sanitizeTerminalText,
 } from "./redact.ts";
 import { c8ctl } from "./runtime.ts";
+import { type UserLogin, userLoginAuthorization } from "./user-login.ts";
 
 /**
  * The SDK's client factory. The SDK's main entry is the largest module c8ctl
@@ -667,29 +668,44 @@ export function createClientFromConfig(
 	// config over process.env, so omitting them here would not stop it from
 	// picking the same CAMUNDA_* variables up itself, and leaving them in
 	// keeps the resolution visible in one place.
-	if (config.clientId) {
-		sdkConfig.CAMUNDA_CLIENT_ID = config.clientId;
+	// A user login replaces them all. A caller that brings its own connection
+	// or authentication does not use the profile's login either.
+	const userLogin =
+		additionalSdkConfig.config || additionalSdkConfig.authProvider
+			? undefined
+			: config.userLogin;
+	const machine: Partial<ClusterConfig> = userLogin ? {} : config;
+	if (machine.clientId) {
+		sdkConfig.CAMUNDA_CLIENT_ID = machine.clientId;
 	}
-	if (config.clientSecret) {
-		sdkConfig.CAMUNDA_CLIENT_SECRET = config.clientSecret;
+	if (machine.clientSecret) {
+		sdkConfig.CAMUNDA_CLIENT_SECRET = machine.clientSecret;
 	}
-	if (config.audience) {
-		sdkConfig.CAMUNDA_TOKEN_AUDIENCE = config.audience;
+	if (machine.audience) {
+		sdkConfig.CAMUNDA_TOKEN_AUDIENCE = machine.audience;
 	}
-	if (config.oAuthUrl) {
-		sdkConfig.CAMUNDA_OAUTH_URL = config.oAuthUrl;
+	if (machine.oAuthUrl) {
+		sdkConfig.CAMUNDA_OAUTH_URL = machine.oAuthUrl;
 	}
-	if (config.scope) {
-		sdkConfig.CAMUNDA_OAUTH_SCOPE = config.scope;
+	if (machine.scope) {
+		sdkConfig.CAMUNDA_OAUTH_SCOPE = machine.scope;
 	}
-	if (config.username) {
-		sdkConfig.CAMUNDA_BASIC_AUTH_USERNAME = config.username;
+	if (machine.username) {
+		sdkConfig.CAMUNDA_BASIC_AUTH_USERNAME = machine.username;
 	}
-	if (config.password) {
-		sdkConfig.CAMUNDA_BASIC_AUTH_PASSWORD = config.password;
+	if (machine.password) {
+		sdkConfig.CAMUNDA_BASIC_AUTH_PASSWORD = machine.password;
 	}
 
-	sdkConfig.CAMUNDA_AUTH_STRATEGY = effectiveAuthStrategy(config);
+	if (userLogin) {
+		// The SDK calls an `onAuthHeaders` hook, and calls it again after a
+		// 401, only with a strategy other than NONE. The hook replaces this
+		// value or throws before the request is sent.
+		sdkConfig.CAMUNDA_AUTH_STRATEGY = "BEARER";
+		sdkConfig.CAMUNDA_BEARER_TOKEN = "user-login";
+	} else {
+		sdkConfig.CAMUNDA_AUTH_STRATEGY = effectiveAuthStrategy(config);
+	}
 
 	if (logLevel) {
 		sdkConfig.CAMUNDA_SDK_LOG_LEVEL = logLevel;
@@ -740,12 +756,58 @@ export function createClientFromConfig(
 	}
 
 	const client = clusterSdk()(options);
+	if (userLogin) authenticateWithLogin(client, userLogin, delegate);
 	if (hasHeaders && config.headers) {
 		forwardCustomHeadersToAuth(client, config.headers);
 	}
 	if (options.fetch) gatewayFetches.set(client, options.fetch);
 	if (config.exactBaseUrl) exactBaseClients.add(client);
 	return client;
+}
+
+/** Refreshes the user's token and returns the new `Authorization` value. */
+export type UserLoginRefresh = (signal?: AbortSignal) => Promise<string>;
+
+/** The refresh of each client that authenticates with a user login. */
+const loginRefreshes = new WeakMap<CamundaClient, UserLoginRefresh>();
+
+/** The refresh of `client`, if it authenticates with a user login. */
+export function userLoginRefreshOf(
+	client: CamundaClient,
+): UserLoginRefresh | undefined {
+	return loginRefreshes.get(client);
+}
+
+/**
+ * Send the user's token with every request of the client. After a 401, the
+ * SDK calls the hook again and sends the request once more with the
+ * refreshed token.
+ */
+function authenticateWithLogin(
+	client: CamundaClient,
+	login: UserLogin,
+	tokenFetch: FetchFn | undefined,
+): void {
+	const authorization = (forceRefresh: boolean, signal?: AbortSignal) =>
+		userLoginAuthorization({
+			login,
+			targetUrl: client.getConfig().restAddress,
+			forceRefresh,
+			...(tokenFetch && { fetch: tokenFetch }),
+			...(signal && { signal }),
+		});
+	client.onAuthHeaders(async (headers, context) => ({
+		...headers,
+		Authorization: await authorization(context?.reason === "unauthorized"),
+	}));
+	// The SDK's own refresh only knows client credentials. A caller that sends
+	// requests itself (mcp-proxy) refreshes, then reads `getAuthHeaders()`.
+	Object.defineProperty(client, "forceAuthRefresh", {
+		configurable: true,
+		writable: true,
+		value: async () => (await authorization(true)).slice("Bearer ".length),
+	});
+	loginRefreshes.set(client, (signal) => authorization(true, signal));
 }
 
 /**
@@ -981,7 +1043,8 @@ export async function resolveAuthHeaders(
 /**
  * The request headers that authenticate as `config`: `Content-Type`, the
  * `Authorization` of its auth strategy (an OAuth client-credentials token
- * is fetched with `fetchImpl`), then its custom headers. Reads nothing but
+ * is fetched with `fetchImpl`) or the token of its user login for
+ * `request.targetUrl`, then its custom headers. Reads nothing but
  * `config`, so a caller that resolved a profile without the environment
  * (an extension) cannot pick up ambient `CAMUNDA_*` credentials.
  */
@@ -989,13 +1052,22 @@ export async function authHeadersForConfig(
 	config: ClusterConfig,
 	fetchImpl: FetchFn = (input, init) => fetch(input, init),
 	signal?: AbortSignal,
+	request: { targetUrl?: string; forceRefresh?: boolean } = {},
 ): Promise<Record<string, string>> {
 	const headers: Record<string, string> = {
 		"Content-Type": "application/json",
 	};
 
 	const strategy = effectiveAuthStrategy(config);
-	if (strategy === "OAUTH") {
+	if (config.userLogin) {
+		headers.Authorization = await userLoginAuthorization({
+			login: config.userLogin,
+			targetUrl: request.targetUrl ?? config.baseUrl,
+			forceRefresh: request.forceRefresh,
+			fetch: fetchImpl,
+			...(signal && { signal }),
+		});
+	} else if (strategy === "OAUTH") {
 		if (!config.clientId || !config.clientSecret) {
 			throw new Error(
 				"Auth strategy OAUTH is selected but CAMUNDA_CLIENT_ID / CAMUNDA_CLIENT_SECRET are missing",

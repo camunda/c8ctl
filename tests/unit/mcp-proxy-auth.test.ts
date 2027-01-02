@@ -404,6 +404,39 @@ describe("createCamundaFetch", () => {
 		);
 	});
 
+	test("a cancelled request refreshes no token and is no timeout", async () => {
+		const calls: string[] = [];
+		const client = makeMockClient({
+			getAuthHeaders: async () => {
+				calls.push("headers");
+				return {};
+			},
+			forceAuthRefresh: async () => {
+				calls.push("refresh");
+				return undefined;
+			},
+			getConfig: () => ({ restAddress: "http://localhost:8080" }),
+		});
+		const controller = new AbortController();
+		global.fetch = async () => {
+			calls.push("send");
+			controller.abort();
+			return new Response("Unauthorized", { status: 401 });
+		};
+		const send = createCamundaFetch(client, mockLogger);
+		const init = { signal: controller.signal };
+		const isAbort = { name: "AbortError" };
+
+		// Cancelled as the 401 arrives.
+		await assert.rejects(send("http://test.com/api", init), isAbort);
+		assert.deepStrictEqual(calls, ["headers", "send"]);
+
+		// Cancelled before it starts.
+		calls.length = 0;
+		await assert.rejects(send("http://test.com/api", init), isAbort);
+		assert.deepStrictEqual(calls, []);
+	});
+
 	test("clears timeout on successful response", async () => {
 		const mockCamundaClient = makeMockClient({
 			getAuthHeaders: async () => ({}),

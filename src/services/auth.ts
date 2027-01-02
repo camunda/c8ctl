@@ -9,7 +9,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type {
 	AnyAuthError,
 	AuthContext,
@@ -29,7 +29,10 @@ import {
 	gatewayRoot,
 	getUserDataDir,
 	MODELER_PREFIX,
+	registerUserTokenSource,
+	saasApiHostname,
 	throwIfCancelled,
+	userLoginDir,
 } from "../core/index.ts";
 import {
 	allowedAuthHosts,
@@ -40,7 +43,6 @@ import {
 	isSaasHubUrl,
 	isSaasIssuer,
 	SAAS_HUB_URL,
-	saasApiHostname,
 	withFileLock,
 } from "./auth-hosts.ts";
 import {
@@ -66,7 +68,7 @@ const loadClient = () => import("@camunda8/security-client");
  */
 function authContext(ctx: C8ctlContext): AuthContext {
 	return {
-		tokenDir: resolve(join(ctx.dataDir ?? getUserDataDir(), "auth")),
+		tokenDir: userLoginDir(ctx.dataDir ?? getUserDataDir()),
 		...(ctx.signal && { signal: ctx.signal }),
 		...(ctx.fetch && { fetch: ctx.fetch }),
 		...(ctx.openUrl && { openUrl: ctx.openUrl }),
@@ -532,6 +534,15 @@ export async function getAuthAccessToken(
 			},
 		);
 	}
+	return accessTokenOf(key, { targetUrl, forceRefresh }, ctx);
+}
+
+/** The access token of the login with this key. */
+function accessTokenOf(
+	key: string,
+	{ targetUrl, forceRefresh }: { targetUrl: string; forceRefresh?: boolean },
+	ctx: C8ctlContext,
+) {
 	return callClient(ctx, (client, authCtx) =>
 		client.getAccessToken(
 			{ key, targetUrl, ...(forceRefresh && { forceRefresh: true }) },
@@ -539,3 +550,46 @@ export async function getAuthAccessToken(
 		),
 	);
 }
+
+/**
+ * The token of a profile's login for a cluster request. Every failure names
+ * the profile and keeps its code. `details.userLogin` marks it, so a caller
+ * can tell it from a failure of the cluster.
+ */
+registerUserTokenSource(async (request) => {
+	const { login, targetUrl, forceRefresh, fetch, signal } = request;
+	const ctx: C8ctlContext = {
+		dataDir: login.dataDir,
+		...(fetch && { fetch }),
+		...(signal && { signal }),
+	};
+	try {
+		const { accessToken } = await accessTokenOf(
+			login.key,
+			{ targetUrl, forceRefresh },
+			ctx,
+		);
+		return accessToken;
+	} catch (error) {
+		if (!(error instanceof C8ctlError) || error.code === "cancelled") {
+			throw error;
+		}
+		const problem =
+			error.code === "host-not-allowed"
+				? hostNotAllowed(error, targetUrl, ctx)
+				: error;
+		const fix =
+			problem.code === "login-required"
+				? ` Run 'c8ctl auth login --profile "${login.profile}"' to log in again.`
+				: "";
+		// A forced refresh follows a 401: that request did reach the cluster.
+		const outcome = forceRefresh
+			? "gave no new token after the cluster rejected the last one (401), so the request was not sent again"
+			: "gave no token, so the request was not sent";
+		throw new C8ctlError(
+			problem.code,
+			`The login of profile '${login.profile}' ${outcome}: ${problem.message}${fix}`,
+			{ details: { ...problem.details, userLogin: true }, cause: problem },
+		);
+	}
+});

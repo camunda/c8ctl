@@ -46,9 +46,9 @@ export interface RawRequestInput {
 	/** Extra request headers (applied after authentication). */
 	headers?: Readonly<Record<string, string>>;
 	/**
-	 * Authenticate as this connection: its auth strategy (OAuth client
-	 * credentials, basic, none) and custom headers. Its `baseUrl` is not
-	 * used. Default: no authentication.
+	 * Authenticate as this connection: its user login or else its auth
+	 * strategy (OAuth client credentials, basic, none), and custom headers.
+	 * Its `baseUrl` is not used. Default: no authentication.
 	 */
 	auth?: ClusterConfig;
 	/**
@@ -274,8 +274,13 @@ async function sendOnce(
 	const { body, contentType } = encodeBody(input.body);
 	if (contentType) setHeader(headers, "content-type", contentType);
 	headers.set("accept", "application/json, */*;q=0.8");
-	if (input.auth && effectiveAuthStrategy(input.auth) !== "NONE") {
-		const auth = await authHeadersForConfig(input.auth, fetchImpl, signal);
+	if (
+		input.auth &&
+		(input.auth.userLogin || effectiveAuthStrategy(input.auth) !== "NONE")
+	) {
+		const auth = await authHeadersForConfig(input.auth, fetchImpl, signal, {
+			targetUrl: url,
+		});
 		for (const [name, value] of Object.entries(auth)) {
 			// The auth helper sets a JSON content type for its own callers.
 			if (name.toLowerCase() === "content-type") continue;
@@ -317,6 +322,27 @@ async function sendOnce(
 		});
 	let current = url;
 	let res = await send(current);
+	if (res.status === 401 && input.auth?.userLogin) {
+		// The server rejected the user's token: refresh it and send once more,
+		// unless the caller or the profile replaced it with its own header.
+		const auth = input.auth;
+		const replaced = [input.headers, auth.headers].some((custom) =>
+			Object.keys(custom ?? {}).some(
+				(name) => name.toLowerCase() === "authorization",
+			),
+		);
+		if (!replaced) {
+			// Not awaited: with an unread clone of the response, cancel()
+			// settles only once the clone is cancelled too.
+			void res.body?.cancel().catch(() => {});
+			const fresh = await authHeadersForConfig(auth, fetchImpl, signal, {
+				targetUrl: url,
+				forceRefresh: true,
+			});
+			headers.set("Authorization", fresh.Authorization);
+			res = await send(current);
+		}
+	}
 	if (!credentialed && input.refuseDowngradeRedirects === true) {
 		const redirectField =
 			input.redirectErrorField !== undefined

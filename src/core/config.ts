@@ -32,6 +32,11 @@ import { resolveEnvBaseUrl, resolveEnvBasicAuth } from "./env-address.ts";
 import type { OutputMode } from "./logger.ts";
 import { getLogger, isRecord } from "./logger.ts";
 import { c8ctl } from "./runtime.ts";
+import {
+	hasStoredLogin,
+	type UserLogin,
+	userLoginBaseUrl,
+} from "./user-login.ts";
 
 // ============================================================================
 // Constants - matching Camunda Modeler exactly
@@ -155,6 +160,12 @@ export interface Profile {
 	extensions?: Record<string, ProfileExtensionEndpoint>;
 }
 
+/** A profile as `getProfileOrModeler` finds it. */
+export interface ResolvedProfile extends Profile {
+	/** The id of the Modeler connection it was read from. Never stored. */
+	connectionId?: string;
+}
+
 /**
  * The credentials an extension endpoint authenticates with, in place of
  * its profile's (OAuth client credentials, basic auth, or none, plus
@@ -230,6 +241,11 @@ export interface ClusterConfig {
 	headers?: Record<string, string>;
 	/** See `Profile.exactBaseUrl`. */
 	exactBaseUrl?: boolean;
+	/**
+	 * The stored user login of the profile. Requests then authenticate with
+	 * its token only, and the credentials above are not used.
+	 */
+	userLogin?: UserLogin;
 }
 
 // ============================================================================
@@ -1416,7 +1432,7 @@ export function getAllProfiles(): Profile[] {
 export function getProfileOrModeler(
 	name: string,
 	dirs: DataDirs = {},
-): Profile | undefined {
+): ResolvedProfile | undefined {
 	// Try c8ctl profiles first
 	const c8ctlProfile = getProfile(name, dirs.dataDir);
 	if (c8ctlProfile) {
@@ -1445,6 +1461,7 @@ export function getProfileOrModeler(
 		return {
 			...profile,
 			name: `${MODELER_PREFIX}${profile.name}`,
+			connectionId: modelerConnection.id,
 		};
 	}
 
@@ -1529,11 +1546,31 @@ export function connectionToProfile(conn: Connection): Profile {
 }
 
 /**
- * Convert Profile to ClusterConfig for API client use
+ * The stored login of a profile. Its key is the profile's id, or the id of
+ * the Modeler connection, as in `services/auth.ts`.
  */
-export function profileToClusterConfig(profile: Profile): ClusterConfig {
+function userLoginOf(
+	profile: ResolvedProfile,
+	dataDir: string,
+): UserLogin | undefined {
+	const key = profile.connectionId ?? profile.id;
+	return key !== undefined && hasStoredLogin(key, dataDir)
+		? { key, dataDir, profile: profile.name }
+		: undefined;
+}
+
+/**
+ * Convert Profile to ClusterConfig for API client use. `dirs.dataDir` is
+ * where the profile's login is stored, if the user logged in.
+ */
+export function profileToClusterConfig(
+	profile: ResolvedProfile,
+	dirs: DataDirs = {},
+): ClusterConfig {
+	const userLogin = userLoginOf(profile, dirs.dataDir ?? getUserDataDir());
 	return {
-		baseUrl: profile.baseUrl,
+		...(userLogin && { userLogin }),
+		baseUrl: userLogin ? userLoginBaseUrl(profile.baseUrl) : profile.baseUrl,
 		clientId: profile.clientId,
 		clientSecret: profile.clientSecret,
 		audience: profile.audience,
@@ -2360,7 +2397,7 @@ function warnOnIgnoredSdkEnvVars(fallbackBaseUrl: string): void {
  * session). An unknown name is an error: silently falling back to another
  * cluster would run the command against the wrong target.
  */
-function requireExplicitProfile(name: string): Profile {
+function requireExplicitProfile(name: string): ResolvedProfile {
 	if (name.trim() === "") {
 		throw new C8ctlError(
 			"invalid-input",

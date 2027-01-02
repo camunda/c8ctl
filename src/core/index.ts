@@ -26,3 +26,4 @@ export * from "./redact.ts";
 export * from "./runtime.ts";
 export * from "./target.ts";
 export * from "./update-check.ts";
+export * from "./user-login.ts";

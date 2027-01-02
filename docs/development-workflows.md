@@ -471,7 +471,7 @@ Instead of passing environment variables, use a CLI profile to supply credential
 }
 ```
 
-This reads credentials from the named profile, including Modeler profiles (for example, `--profile=modeler:Cloud Cluster`).
+This reads credentials from the named profile, including Modeler profiles (for example, `--profile=modeler:Cloud Cluster`). If you [logged in to the profile](getting-started.md#log-in-as-a-user) with `c8 auth login`, the proxy sends your user token and refreshes it.
 
 ### Local development without authentication
 

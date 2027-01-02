@@ -79,3 +79,62 @@ c8 auth logout https://camunda.example.com
 ```
 
 Prints `Logged out of profile` with the profile's name and the URL.
+
+## Requests with a login
+
+These steps use a second profile that also has its own credentials. Give it
+credentials the cluster accepts, and use a user that may deploy.
+
+### manual: Add a profile with its own credentials
+
+```sh
+c8 add profile login-check --baseUrl https://camunda.example.com/v2 --username demo --password demo
+```
+
+`c8 get topology --profile login-check` prints the topology.
+
+### manual: Log in to that profile
+
+```sh
+c8 auth login --profile login-check
+```
+
+Prints `Logged in to profile` with `login-check` and your user name.
+
+### manual: Deploy as the user
+
+```sh
+c8 deploy simple.bpmn --profile login-check
+```
+
+The deployment succeeds (`simple.bpmn` is in `tests/fixtures/`). From
+Camunda 8.9 on, the cluster's audit log names your user, not `demo`.
+
+### manual: Search as the user
+
+```sh
+c8 list process-definitions --profile login-check
+```
+
+Lists the process definition `simple-process`, if your user may read it.
+
+### manual: A login that gives no token fails, without the other credentials
+
+Remove the host from `auth-hosts.json` in the data directory first.
+
+```sh
+c8 list process-definitions --profile login-check
+```
+
+Exits with 1 and prints `The login of profile 'login-check' gave no token, so
+the request was not sent`, although `demo` could run the search. Put the host
+back afterwards.
+
+### manual: After the logout, the profile uses its own credentials again
+
+```sh
+c8 auth logout --profile login-check
+```
+
+Prints `Logged out of profile` with `login-check`. Then
+`c8 list process-definitions --profile login-check` succeeds again, as `demo`.
