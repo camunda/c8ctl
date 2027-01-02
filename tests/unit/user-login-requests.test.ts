@@ -540,6 +540,57 @@ describe("commands of a profile with a user login", () => {
 		}
 	});
 
+	test("every kind of cluster command reports the login that gave no token, and nothing else", async () => {
+		await saveProfile("p");
+		await login("p");
+		const hosts = join(dataDir, "auth-hosts.json");
+		const trusted = readFileSync(hosts, "utf-8");
+		const bpmn = "tests/fixtures/simple.bpmn";
+		const commands = [
+			["get", "topology"],
+			["list", "process-definitions"],
+			["run", bpmn],
+			["deploy", bpmn],
+			// Skips the version check, so the deployment request itself fails
+			["deploy", bpmn, "--force"],
+		];
+		const fails = async (code: string, message: RegExp) => {
+			for (const args of commands) {
+				const label = args.join(" ");
+				idp.requests.length = 0;
+				const json = await cli(...args, "--profile", "p", "--json");
+				assert.strictEqual(json.status, 1, label);
+				const errors = json.stderr
+					.split("\n")
+					.filter((l) => l.startsWith(`{"status":"error"`))
+					.map((l): unknown => JSON.parse(l));
+				assert.strictEqual(errors.length, 1, `${label}: ${json.stderr}`);
+				assert.ok(isRecord(errors[0]), label);
+				assert.strictEqual(errors[0].code, code, label);
+				const text = await cli(...args, "--profile", "p");
+				assert.match(text.stderr, message, label);
+				assert.strictEqual(
+					text.stderr.split("The login of profile").length,
+					2,
+					`${label}: ${text.stderr}`,
+				);
+				// No advice about the server or the files: nothing was sent
+				assert.doesNotMatch(
+					text.stderr,
+					/fix the resource files|server is not yet ready/,
+					label,
+				);
+				assert.deepStrictEqual(sent(), [], label);
+			}
+		};
+		writeFileSync(hosts, JSON.stringify({ allowedHosts: {} }));
+		await fails("host-not-allowed", /auth-hosts\.json/);
+		writeFileSync(hosts, trusted);
+		await authLogout({ profile: "p" }, ctx);
+		await expiredLogin("p");
+		await fails("login-required", /c8ctl auth login --profile "p"/);
+	});
+
 	test("mcp-proxy sends the token, only to an allowed host", async () => {
 		await saveProfile("p");
 		await login("p");
