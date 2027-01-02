@@ -38,12 +38,12 @@ import {
 import {
 	addExtension,
 	callExtensionOperation,
-	callExtensionOperationRequest,
 	type ExtensionSpecSource,
 	type ExtensionSummary,
 	extensionOperationRequest,
 	type InstalledExtension,
 	listExtensions,
+	rawRequestPreview,
 	removeExtension,
 	resolveExtensionCall,
 	setExtensionEndpoint,
@@ -553,15 +553,15 @@ export async function runExtensionCommand(
 					showExtensionHelp(logger, extension, { ...options, operator }),
 				// The preview is shown, not sent: mask secrets in its URL.
 				preview: (_ctx, command, _input, parts) => {
-					const req = callExtensionOperationRequest(call(command, parts), svc);
-					const { auth } = extensionOperationRequest(call(command, parts), svc);
+					const request = extensionOperationRequest(call(command, parts), svc);
+					const req = rawRequestPreview(request);
 					return {
 						...req,
 						url: displayRequestUrl(req.url),
 						// An extension can have another host than its profile.
 						loginTarget: loginTargetOf({
 							baseUrl: new URL(req.url).origin,
-							userLogin: auth?.userLogin,
+							userLogin: request.auth?.userLogin,
 						}),
 					};
 				},

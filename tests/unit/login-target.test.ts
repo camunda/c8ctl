@@ -19,7 +19,9 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { COMMAND_DISPATCH } from "../../src/command-dispatch.ts";
 import type { C8ctlContext } from "../../src/core/index.ts";
+import { createDryRun } from "../../src/framework/command-framework.ts";
 import {
 	addExtension,
 	addProfile,
@@ -29,6 +31,7 @@ import {
 } from "../../src/services/index.ts";
 import { c8WithOptions } from "../utils/cli.ts";
 import { type FakeIdp, startFakeIdp } from "../utils/fake-idp.ts";
+import { makeMockClient, makeMockLogger } from "../utils/mocks.ts";
 
 // The login client refuses a directory that the group can write to.
 process.umask(0o022);
@@ -160,6 +163,23 @@ const cli = (args: string[], extra: Record<string, string> = {}) =>
 		...args,
 	);
 
+/** The reads of the profile files by a command, in order. */
+async function profileReads(args: string[]): Promise<string[]> {
+	const result = await c8WithOptions(
+		{
+			isolatedEnv: true,
+			env: env(),
+			nodeArgs: [
+				"--import",
+				`data:text/javascript,${encodeURIComponent(READS)}`,
+			],
+		},
+		...args,
+	);
+	assert.strictEqual(result.status, 0, result.stderr);
+	return result.stderr.match(/READ \S+/g) ?? [];
+}
+
 /** The stored access and refresh tokens: no output may contain one. */
 function storedTokens(): string[] {
 	const auth = join(dataDir, "auth");
@@ -256,22 +276,7 @@ describe("the login of a shown target", () => {
 	});
 
 	test("list profiles reads the profiles again only for a login", async () => {
-		const reads = async () => {
-			const result = await c8WithOptions(
-				{
-					isolatedEnv: true,
-					env: env(),
-					nodeArgs: [
-						"--import",
-						`data:text/javascript,${encodeURIComponent(READS)}`,
-					],
-				},
-				"list",
-				"profiles",
-			);
-			assert.strictEqual(result.status, 0, result.stderr);
-			return result.stderr.match(/READ \S+/g) ?? [];
-		};
+		const reads = () => profileReads(["list", "profiles"]);
 		// What the command reads for its table, as before logins were shown.
 		const table = [
 			"READ profiles.json",
@@ -299,6 +304,76 @@ describe("the login of a shown target", () => {
 			result.stderr,
 			/login of user 'demo' at https:\/\/ext\.example\.com\n/,
 		);
+	});
+
+	test("an extension dry run without a login reads the profiles as often as before", async () => {
+		const args = ["ext", "things", "list", "--profile", "p", "--dry-run"];
+		// What the command read before logins were shown; settings.json never.
+		assert.deepStrictEqual(
+			await profileReads(args),
+			Array(4).fill("READ profiles.json"),
+		);
+	});
+
+	test("a cluster-api preview run in-process names the login of its profile", async () => {
+		const load = COMMAND_DISPATCH.get("cluster-api:");
+		assert.ok(load, "no cluster-api command in the dispatch map");
+		const command = await load();
+		const preview = async () => {
+			const infos: unknown[][] = [];
+			const json: unknown[] = [];
+			await command.execute(
+				{
+					client: makeMockClient({ getConfig: () => ({}) }),
+					logger: makeMockLogger({
+						info: (...args: unknown[]) => void infos.push(args),
+						json: (data: unknown) => void json.push(data),
+					}),
+					tenantId: undefined,
+					resource: "topology",
+					positionals: ["get"],
+					sortOrder: "asc",
+					sortBy: undefined,
+					limit: undefined,
+					all: undefined,
+					between: undefined,
+					dateField: undefined,
+					isDryRun: true,
+					dryRun: createDryRun(true),
+					verbose: true,
+					quiet: false,
+					profile: "p",
+					yes: false,
+				},
+				{},
+				[],
+			);
+			return { infos, json };
+		};
+		const saved = process.env.C8CTL_DATA_DIR;
+		process.env.C8CTL_DATA_DIR = dataDir;
+		try {
+			const before = await preview();
+			assert.deepStrictEqual(before.infos, []);
+			assert.deepStrictEqual(before.json, [
+				{
+					dryRun: true,
+					command: "cluster-api topology get",
+					method: "GET",
+					url: `${idp.url}/v2/topology`,
+				},
+			]);
+			await login();
+			const after = await preview();
+			assert.deepStrictEqual(after.json, before.json);
+			assert.deepStrictEqual(after.infos, [
+				[`Uses the login of user 'demo' at ${idp.url}`, { stream: "stderr" }],
+			]);
+			assert.deepStrictEqual(idp.paths, [], "nothing was sent");
+		} finally {
+			if (saved === undefined) delete process.env.C8CTL_DATA_DIR;
+			else process.env.C8CTL_DATA_DIR = saved;
+		}
 	});
 
 	test("a connection from env vars and --quiet name no login", async () => {
