@@ -423,6 +423,7 @@ Commands that use a profile with a login send the user's token to the Orchestrat
 - **No fallback.** If the login cannot give a token, for example because it expired or the host is not trusted, the command fails and sends no request. The same applies if the cluster rejects the token and the login cannot give a new one: the request is not sent again. Log in again with `c8 auth login --profile <name>`: without a URL or `--profile`, the command logs in to SaaS Hub, not to the cluster whose login failed.
 - **After a logout,** the profile uses its own credentials again. `c8 auth logout` is the only way back to them; an expired login is not.
 - **No login, no change.** Profiles without a login, and connections from environment variables only, work as before.
+- **Who you are.** Where c8ctl shows the target of a command, it also names the user and the component of the login, for example `Uses the login of user 'demo' at https://camunda.example.com`. This applies to `--dry-run` requests, `use profile`, `which profile`, `list profiles`, `add profile --from-env`/`--from-file`, the profile choices of `deploy` and `use profile`, and the start of `mcp-proxy`. Outside the choices, the line goes to stderr, so stdout and the JSON output do not change; `--quiet` hides it. It never contains a token.
 - **`hub` commands** do not use logins yet. They use the API client credentials from the environment.
 
 More about logins:

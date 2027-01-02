@@ -10,17 +10,24 @@ import {
 	getLogger,
 	getProfileOrModeler,
 	MODELER_PREFIX,
+	profileToClusterConfig,
 	setActiveProfile,
 	setActiveTenant,
 	setOutputMode,
 } from "../core/index.ts";
-import { defineCommand, select } from "../framework/index.ts";
+import {
+	defineCommand,
+	describeLoginTargets,
+	loginTargetOf,
+	select,
+	showLoginTarget,
+} from "../framework/index.ts";
 import { profilePickerDescription } from "../utils/index.ts";
 
 /**
  * Set active profile
  */
-export function useProfile(name: string): void {
+export async function useProfile(name: string): Promise<void> {
 	const logger = getLogger();
 
 	// Handle --none to clear profile
@@ -38,6 +45,7 @@ export function useProfile(name: string): void {
 
 	setActiveProfile(name);
 	logger.success(`Now using profile: ${name}`);
+	await showLoginTarget(logger, loginTargetOf(profileToClusterConfig(profile)));
 }
 
 /**
@@ -103,7 +111,7 @@ export const useProfileCommand = defineCommand(
 	"profile",
 	async (_ctx, flags, args) => {
 		if (flags.none) {
-			useProfile("--none");
+			await useProfile("--none");
 			return { kind: "none" };
 		}
 		if (!args.name) {
@@ -127,14 +135,17 @@ export const useProfileCommand = defineCommand(
 				profiles.findIndex((p) => p.name === activeProfile),
 			);
 
+			const logins = await describeLoginTargets(
+				profiles.map((p) => loginTargetOf(profileToClusterConfig(p))),
+			);
 			const result = await select({
 				message: "Which profile do you want to use?",
-				options: profiles.map((p) => ({
+				options: profiles.map((p, i) => ({
 					label: p.name,
-					description: profilePickerDescription(
+					description: `${profilePickerDescription(
 						p.baseUrl,
 						p.name.startsWith(MODELER_PREFIX),
-					),
+					)}${logins[i] ? ` (login of ${logins[i]})` : ""}`,
 					value: p.name,
 				})),
 				initialIndex: defaultIndex,
@@ -146,10 +157,10 @@ export const useProfileCommand = defineCommand(
 			if (!result.interactive) {
 				throw new Error("Profile name required. Usage: c8 use profile <name>");
 			}
-			useProfile(result.value);
+			await useProfile(result.value);
 			return { kind: "none" };
 		}
-		useProfile(args.name);
+		await useProfile(args.name);
 		return { kind: "none" };
 	},
 );

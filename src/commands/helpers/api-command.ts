@@ -24,6 +24,7 @@ import {
 	type CommandOptions,
 	type CommandResult,
 	defineCommand,
+	type LoginTarget,
 } from "../../framework/index.ts";
 import {
 	type ApiBodyFlag,
@@ -46,6 +47,8 @@ export interface ApiRequestPreview {
 	readonly method: string;
 	readonly url: string;
 	readonly body?: unknown;
+	/** Set when the request would use a stored login. */
+	readonly loginTarget?: LoginTarget;
 }
 
 /** How one API's generated commands are completed, previewed and sent. */
@@ -585,7 +588,7 @@ export async function runApiCommand(
 	const input = descriptor.prepare?.(ctx, command, raw) ?? raw;
 	if (ctx.isDryRun) {
 		// The preview splits the same input the client is sent.
-		const { method, url, body } = await descriptor.preview(
+		const { method, url, body, loginTarget } = await descriptor.preview(
 			ctx,
 			command,
 			input,
@@ -600,6 +603,7 @@ export async function runApiCommand(
 				url,
 				...(body !== undefined && { body: previewBody(body) }),
 			},
+			loginTarget,
 		};
 	}
 	const secretFields = descriptor.secretFields?.(command) ?? [];

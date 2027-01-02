@@ -74,6 +74,7 @@ The instance is listed in Operate.
 | `git-repo: name branch source:path` | A git repository `name` in the working directory, with one commit on `branch` holding `source` (a file or directory, relative to the repository root) at `path` (repeat for more). Steps reach it at `{{cwdUrl}}/name`, e.g. to fetch from a local copy instead of the network. |
 | `env: NAME=value` | An environment variable for every command (repeat the line for more). |
 | `profile: name [baseUrl]` | A profile in the scenario's data dir (repeat for more). Without a base URL it uses the scenario's cluster and credentials. |
+| `login: profile user` | A stored login of `user` for a profile of this setup, as `c8 auth login` leaves it (repeat for more). It is for display only: its token is expired, so a request with it fails. |
 | `use-profile: name` | Makes that profile active, as `c8 use profile` would. |
 | `tenant: id` | The active tenant, as `c8 use tenant` would. |
 | `output: text \| json` | The session output mode (default `text`). |

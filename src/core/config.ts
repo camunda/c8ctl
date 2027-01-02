@@ -1404,21 +1404,27 @@ export function loadBridgedModelerConnections(
 	return loadModelerConnections(modelerDir).filter((c) => !ids.has(c.id));
 }
 
+/** A Modeler connection as the `modeler:` profile that commands resolve. */
+function modelerProfileOf(connection: Connection): ResolvedProfile {
+	const profile = connectionToProfile(connection);
+	return {
+		...profile,
+		name: `${MODELER_PREFIX}${profile.name}`,
+		connectionId: connection.id,
+	};
+}
+
 /**
  * Get all profiles including c8ctl profiles and Modeler connections
- * Modeler connections are prefixed with "modeler:"
+ * Modeler connections are prefixed with "modeler:" and keep their
+ * connection's id, which is the key of their stored login.
  */
-export function getAllProfiles(): Profile[] {
+export function getAllProfiles(): ResolvedProfile[] {
 	const c8ctlProfiles = loadProfiles();
 	const modelerConnections = loadBridgedModelerConnections(c8ctlProfiles);
 
 	// Convert Modeler connections to Profile format with "modeler:" prefix
-	const modelerProfiles = modelerConnections
-		.map(connectionToProfile)
-		.map((p) => ({
-			...p,
-			name: `${MODELER_PREFIX}${p.name}`,
-		}));
+	const modelerProfiles = modelerConnections.map(modelerProfileOf);
 
 	return [...c8ctlProfiles, ...modelerProfiles];
 }
@@ -1457,12 +1463,7 @@ export function getProfileOrModeler(
 			return undefined;
 		}
 
-		const profile = connectionToProfile(modelerConnection);
-		return {
-			...profile,
-			name: `${MODELER_PREFIX}${profile.name}`,
-			connectionId: modelerConnection.id,
-		};
+		return modelerProfileOf(modelerConnection);
 	}
 
 	return undefined;

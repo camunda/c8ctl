@@ -19,6 +19,10 @@ import type { Logger } from "../../src/core/logger.ts";
 import { displayRequestUrl } from "../../src/core/redact.ts";
 import type {} from "../../src/core/runtime.ts";
 import { previewRequest } from "../../src/framework/command-framework.ts";
+import {
+	loginTargetForProfile,
+	showLoginTarget,
+} from "../../src/framework/login-target.ts";
 import type {
 	PluginCommands,
 	PluginCtx,
@@ -632,6 +636,7 @@ async function evaluateSubcommand(
 			const { method, url } = previewRequest(request, profile);
 			// Display only: scheme, host and path (no user info or query).
 			const endpoint = `${method} ${displayRequestUrl(url)}`;
+			await showLoginTarget(logger, loginTargetForProfile(profile));
 			if (c8ctl.outputMode === "json") {
 				logger.json({
 					dryRun: true,

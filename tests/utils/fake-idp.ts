@@ -21,6 +21,8 @@ export interface FakeIdp {
 	advertisedIssuer?: string;
 	/** Requests to any other path, as the cluster behind the login got them. */
 	requests: { path: string; authorization?: string }[];
+	/** The path of every request, also those to the identity provider. */
+	paths: string[];
 	/** `Authorization` values the cluster answers with 401. */
 	rejected: Set<string>;
 	/** Whether the token endpoint refuses refresh tokens (`invalid_grant`). */
@@ -39,6 +41,7 @@ export async function startFakeIdp(): Promise<FakeIdp> {
 	let issued = 0;
 	const server = createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", idp.url);
+		idp.paths.push(url.pathname);
 		let body = "";
 		for await (const chunk of req) body += chunk;
 		const json = (value: unknown) => {
@@ -146,6 +149,7 @@ export async function startFakeIdp(): Promise<FakeIdp> {
 		revoked: [],
 		clientIds: ["c8ctl"],
 		requests: [],
+		paths: [],
 		rejected: new Set(),
 		refuseRefresh: false,
 		tokenLifetime: 3600,

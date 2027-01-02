@@ -29,19 +29,21 @@ import {
 	defineCommand,
 	extensionCatalog,
 	loadInstalledExtensions,
+	loginTargetOf,
 	refreshCompletionsIfStale,
-	renderResult,
+	renderCommandResult,
 	reservedExtensionNames,
 	showExtensionHelp,
 } from "../framework/index.ts";
 import {
 	addExtension,
 	callExtensionOperation,
-	callExtensionOperationRequest,
 	type ExtensionSpecSource,
 	type ExtensionSummary,
+	extensionOperationRequest,
 	type InstalledExtension,
 	listExtensions,
+	rawRequestPreview,
 	removeExtension,
 	resolveExtensionCall,
 	setExtensionEndpoint,
@@ -551,8 +553,17 @@ export async function runExtensionCommand(
 					showExtensionHelp(logger, extension, { ...options, operator }),
 				// The preview is shown, not sent: mask secrets in its URL.
 				preview: (_ctx, command, _input, parts) => {
-					const req = callExtensionOperationRequest(call(command, parts), svc);
-					return { ...req, url: displayRequestUrl(req.url) };
+					const request = extensionOperationRequest(call(command, parts), svc);
+					const req = rawRequestPreview(request);
+					return {
+						...req,
+						url: displayRequestUrl(req.url),
+						// An extension can have another host than its profile.
+						loginTarget: loginTargetOf({
+							baseUrl: new URL(req.url).origin,
+							userLogin: request.auth?.userLogin,
+						}),
+					};
 				},
 				send: (_ctx, command, _input, parts) =>
 					callExtensionOperation(call(command, parts), svc),
@@ -561,7 +572,7 @@ export async function runExtensionCommand(
 			words,
 			flags,
 		);
-		if (result) renderResult(result, ctx);
+		if (result) await renderCommandResult(result, ctx);
 	} catch (error) {
 		handleCommandError(ctx.logger ?? getLogger(), `Failed to ${name}`, error);
 	}
